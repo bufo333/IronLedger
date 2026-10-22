@@ -141,57 +141,76 @@ A package has one primary invariant or subsystem outcome.
   wholesale from the seller's capital; a hull bought off the base world cannot
   fight before it arrives; the base on the Merc companies report; no movement
   yet; schema v76 with a chained v71–v75 → v76 migration.
-- [ ] P5d.4d NPC hull condition and base repair: a persisted condition per NPC
-  hull written by battle and lost-field recovery; repair at base priced by the
-  player's maintenance owners; fieldable BV and readiness read condition.
-  Needs P5d.1h.
-- [ ] P5d.4e NPC parts procurement: a spares stock bought within base reach;
-  repair consumes spares; "awaiting parts" deferral. Needs P5d.4d.
-- [ ] P5d.1i NPC movement: one movement per company under the shared travel
-  rule; status derived by one owner; return home. Needs P5d.1h.
-- [ ] P5d.1j aggressor hires: commitments with employer and mandate made while
-  a conflict prepares, with the arrival-by test; pay, transport fee and share;
-  release and break. Needs P5d.1e and P5d.1i.
-- [ ] P5d.4f NPC operating ledger: commitment pay and transport share in;
-  player-equivalent upkeep, payroll and transport fees out; reserve floor of
-  months × burn. Needs P5d.1j and P5d.4e.
-- [ ] P5d.4g NPC cash-pressure ladder and sales: one sale owner at real
-  condition price; ladder steps in order; dissolution liquidates through it.
-  Needs P5d.4c and P5d.4f.
-- [ ] P5d.4h NPC post-contract recovery: release, travel home and refit; ready
-  day derived from the projected repair backlog; the no-passive-decay recovery
-  invariant. Needs P5d.1j, P5d.4d and P5d.4e.
-- [ ] P5d.1k present forces are the opposition: committed companies present on
-  the battle day feed the opposition pool and the briefing; the counter-hire
-  is deleted; late-arrival notice. Needs P5d.1f and P5d.1j.
+- [x] P5d R1 NPC outfit ownership (docs/p5d-conflict-world-design.md §L):
+  every unit and force carries its owner, the player or one merc company,
+  saved and validated; every player rule, view and command walk sees only
+  the player's (`ownedByPlayer`), and commands refuse another outfit's unit
+  or force as unknown; the program documentation revised to NPC parity;
+  schema v78 with a chained v71–v77 → v78 migration.
+- [ ] P5d R2 NPC hulls are units: each merc company holds its meks and reserves
+  as units with full slots in its own company force and lances; the roster
+  map and its table go; seed, buys, the paid draw and liquidation create and
+  remove units; strength reads units. Needs R1.
+- [ ] P5d R3 per-hit battle damage on both sides: the enemy line takes the
+  player's phase hits, applied by the same per-hit code to drawn NPC units;
+  the outcome-only merc draw and exclusion scan go. Needs R2 and P4.
+- [ ] P5d R4 wreck custody parity: whoever holds the field keeps the wrecks;
+  the merc re-home and merc dispersal go. Needs R3.
+- [ ] P5d R5 NPC crews: pilots and techs as people of the outfit, hired at seed
+  and founding; casualties apply; readiness is the player's crewed readiness.
+  Needs R2 and P2.
+- [ ] P5d R6 NPC base HQ: each company's base is an HQ of its outfit with the
+  P3 facilities; cash moves to its treasury; reach is its board and arrival
+  the player's delivery; `npc_base` and the arrival map go. Needs R2 and P3.
+- [ ] P5d R7 NPC field repair parity: weekly maintenance and repairs and the
+  post-battle repair push run for NPC outfits. Needs R5 and R6.
+- [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at
+  the base HQ by the player's bay owners. Needs R7.
+- [ ] P5d R9 NPC procurement parity: meks and parts bought through the
+  player's listing and part-order owners at the company's HQ or site, chosen
+  by band policy and spare and component demand. Needs R6 and R8.
+- [ ] P5d R10 NPC sale parity: every NPC sale, liquidation included, through
+  the player's sale owner at real condition. Needs R9.
+- [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
+  company forces as contracts under the player's acceptance, travel, pay and
+  release rules (replaces P5d.1i and P5d.1j). Needs R5, R6 and P5.
+- [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
+  payroll and HQ upkeep owners charge NPC outfits; dissolution by the
+  player's solvency rule (P6). Needs R11.
+- [ ] P5d R13 NPC policy growth: upgrades, the cash-pressure ladder, earned air
+  and promotion as policy calling the player's buy and sale owners; the
+  no-passive-decay recovery proof. Needs R12.
+- [ ] P5d.1k present forces are the opposition: the NPC companies on a
+  contract present on the battle day feed the opposition pool and the
+  briefing; the counter-hire is deleted; late-arrival notice. Needs P5d.1f
+  and R11.
 - [ ] P5d.5 NPC contract and battle parity, minus the opposition route met by
-  P5d.1k: committed companies fight their real roster, choose doctrine-based
-  withdrawals, concede or breach when unable to field, and never produce
+  P5d.1k: NPC companies on a contract fight with their own units, choose
+  doctrine-based withdrawals, concede or breach when unable to field, and
+  never produce
   zero-vs-zero victories; a rival met as opposing force is named in the
   briefing and AAR and its standing moves. Needs P5d.1k.
-- [ ] P5d.1l defender reaction and late hiring: discovery alerts, defender hires
-  and escalation hires, each with a cause. Needs P5d.1k.
+- [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
+  and escalation hires as NPC company contracts, each with a cause. Needs
+  P5d.1k.
 - [ ] P5d.1m quiet-contract threats: garrison and cadre threats as travelling
-  child conflicts; a stop on discovery. Needs P5d.1k.
-- [ ] P5d.4i NPC replacement reach and upgrades: replacement within base reach
-  and the reserve floor; one-for-one upgrades sold through the sale owner.
-  Needs P5d.4g.
-- [ ] P5d.4j NPC earned growth and air: band promotion and demotion with a
-  logged cause; the automatic aerospace reserve replaced by an earned optional
-  air lance. Needs P5d.4i and D26.
-- [ ] P5d.4k co-located recruiting: a rival based on or present at the player's
-  world recruits a discontented person through the existing retention rules;
-  the departure names the rival. Needs P5d.1h.
+  child conflicts whose NPC companies come on a contract; a stop on
+  discovery. Needs P5d.1k.
+- [ ] P5d.4k co-located recruiting: a rival whose base HQ is on, or whose
+  company is present at, the player's world recruits a discontented person
+  through the existing retention rules; the departure names the rival. Needs
+  R6 and P5d.1m.
 - [ ] P5d.1n intrigue and beats: beat and intrigue event families; scheduled
   beats. Needs P5d.1c and P5d.1g.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes
-  including arrival); a fill becomes a commitment. Needs P5d.1f and P5d.1j.
+  including arrival); a fill is an NPC company's contract. Needs P5d.1f and
+  R11.
 - [ ] P5d.1p political decisions: in-reach, stake-bearing happenings raise
   personage-owned inbox decisions with a deadline and default. Needs P5d.1g
   and P5d.1n.
-- [ ] P5d.4l NPC artillery: only if John chooses NPC artillery (D29); an
-  architecture plan for NPC artillery ownership, then earned artillery growth.
-  Needs P5d.4j.
+- [ ] P5d.4l NPC artillery: only if John chooses NPC artillery (D29); NPC
+  artillery uses the player's formation records under an outfit, then earned
+  artillery growth. Needs R13 and P5d.1p.
 - [ ] P5d content expansion: personage and scenario corpus growth toward the
   design's target; data only. Needs P5d.1d and P5d.1n.
 - [ ] P5d.6–P5d.7 employer patience and Desk runway: a house can drop the outfit

@@ -213,9 +213,18 @@ pub const Unit = struct {
     wreck: WreckCause = .none,
     /// The persisted hull this unit embodies (P3c); `.none` until linked.
     hull_instance_id: types.HullInstanceId = .none,
+    /// Who owns the hull (`types.Outfit`).
+    outfit: types.Outfit = .player,
 
     pub fn deinit(self: *Unit, alloc: std.mem.Allocator) void {
         self.slots.deinit(alloc);
+    }
+
+    /// The player owns this unit. The one player-scope test for units
+    /// (rule 3; ARCHITECTURE.md §5 "Ownership"): every player rule, view
+    /// and command walk of `GameState.units` skips a unit it rejects.
+    pub fn ownedByPlayer(self: *const Unit) bool {
+        return self.outfit == .player;
     }
 
     /// Combat effectiveness of this hull before crew/campaign modifiers,

@@ -88,7 +88,7 @@ pub fn monthlyConsumablesEstimate(gs: *GameState) types.CBills {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.status == .mothballed or u.kind == .infantry) continue;
+        if (!u.ownedByPlayer() or u.status == .mothballed or u.kind == .infantry) continue;
         total += weeklyConsumables(u);
     }
     total += artillery_service.weeklyConsumablesTotal(gs);
@@ -171,7 +171,7 @@ pub fn techWeeklyLoadHours(gs: *GameState, tech_id: types.PersonId) u32 {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.tech != tech_id or u.isParked()) continue;
+        if (!u.ownedByPlayer() or u.tech != tech_id or u.isParked()) continue;
         hours += if (tech) |t| techWeeklyHoursFor(gs, t, u) else hullHours(gs, u);
     }
     for (gs.artillery_formations.values()) |*f| {
@@ -253,7 +253,7 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.takesFieldWork()) continue;
+        if (!u.ownedByPlayer() or !u.takesFieldWork()) continue;
         if (u.kind == .infantry) continue; // platoons maintain their own kit
 
         // What this hull asks of this tech: quality, design and skill.
@@ -397,7 +397,7 @@ pub fn replaceTechReferences(gs: *GameState, tech_id: types.PersonId, ids: []con
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.tech != tech_id) continue;
+        if (!u.ownedByPlayer() or u.tech != tech_id) continue;
         const role = unit_mod.techRoleFor(u.kind) orelse continue;
         const hours = hullHours(gs, u);
         if (findFreeTech(gs, role, gs.companyOf(u.force), hours)) |replacement| {
@@ -450,7 +450,7 @@ fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook) !void {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.takesFieldWork()) continue;
+        if (!u.ownedByPlayer() or !u.takesFieldWork()) continue;
         const tech = activeTech(gs, u) orelse continue; // no tech, no repairs
         const base_load = techWeeklyLoadHours(gs, tech.id);
         const at_home = posture.isCompanyHome(gs, gs.companyOf(u.force)); // not merely off contract: a company returning or idling afield is away too
@@ -708,7 +708,7 @@ pub fn repairNeeds(gs: *GameState, alloc: std.mem.Allocator, company: types.Forc
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
         var jobs: std.ArrayListUnmanaged(SlotJob) = .empty;
         for (u.slots.items, 0..) |slot, i| {
             const tier = unit_mod.repairTier(slot.class, slot.condition) orelse continue;
@@ -739,7 +739,7 @@ pub fn repairBudget(gs: *GameState, alloc: std.mem.Allocator, company: types.For
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
         const tech = activeTech(gs, u) orelse continue;
         if ((try seen.getOrPut(alloc, tech.id)).found_existing) continue;
         spare_hours += techWeeklyHoursAvailable(gs, tech) -| techWeeklyLoadHours(gs, tech.id);

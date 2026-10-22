@@ -58,7 +58,7 @@ pub fn companyTruckCounts(gs: *GameState, company: types.ForceId) TruckCounts {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.standsInLine() or gs.companyOf(u.force) != company) continue;
+        if (!u.ownedByPlayer() or !u.standsInLine() or gs.companyOf(u.force) != company) continue;
         if (std.mem.eql(u8, u.chassis_key, "CGT-3")) cargo += 1;
         if (std.mem.eql(u8, u.chassis_key, "SVT-1")) salvage += 1;
     }

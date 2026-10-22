@@ -32,7 +32,7 @@ pub fn companiesAtHq(gs: *GameState, hq_id: types.HqId) u32 {
     var it = gs.forces.iterator();
     while (it.next()) |entry| {
         const f = entry.value_ptr;
-        if (f.echelon == .company and f.supplying_hq == hq_id) n += 1;
+        if (f.ownedByPlayer() and f.echelon == .company and f.supplying_hq == hq_id) n += 1;
     }
     return n;
 }
@@ -54,7 +54,7 @@ pub fn airCompaniesAtHq(gs: *GameState, hq_id: types.HqId) u32 {
     var it = gs.forces.iterator();
     while (it.next()) |entry| {
         const f = entry.value_ptr;
-        if (f.echelon != .air_company) continue;
+        if (!f.ownedByPlayer() or f.echelon != .air_company) continue;
         const co = gs.forces.getPtr(f.parent) orelse continue;
         if (co.supplying_hq == hq_id) n += 1;
     }
@@ -579,7 +579,7 @@ pub fn execSetEmblem(gs: *GameState, e: @FieldType(Command, "set_emblem")) Error
 pub fn execSetOutfitEmblem(gs: *GameState, image: @FieldType(Command, "set_outfit_emblem")) Error!Result {
     const copy = try gs.allocator().dupe(u8, image);
     var fit = gs.forces.iterator();
-    while (fit.next()) |e| if (e.value_ptr.echelon == .company) {
+    while (fit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.echelon == .company) {
         e.value_ptr.emblem = copy;
     };
     return .{};
@@ -632,7 +632,7 @@ pub fn disbandProceeds(gs: *GameState, alloc: std.mem.Allocator, co: types.Force
     const f = gs.forces.getPtr(co) orelse return Error.UnknownForce;
     var total: types.CBills = f.local_funds;
     var uit = gs.units.iterator();
-    while (uit.next()) |e| if (gs.companyOf(e.value_ptr.force) == co) {
+    while (uit.next()) |e| if (e.value_ptr.ownedByPlayer() and gs.companyOf(e.value_ptr.force) == co) {
         total += try market_mod.unitSaleValue(alloc, e.value_ptr);
     };
     return total;
@@ -652,13 +652,13 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
     defer uids.deinit(gs.scratch());
     const total: types.CBills = try disbandProceeds(gs, gs.scratch(), co);
     var uit = gs.units.iterator();
-    while (uit.next()) |e| if (gs.companyOf(e.value_ptr.force) == co) {
+    while (uit.next()) |e| if (e.value_ptr.ownedByPlayer() and gs.companyOf(e.value_ptr.force) == co) {
         try uids.append(gs.scratch(), e.value_ptr.id);
     };
     var fids: std.ArrayListUnmanaged(types.ForceId) = .empty;
     defer fids.deinit(gs.scratch());
     var fit = gs.forces.iterator();
-    while (fit.next()) |e| if (gs.companyOf(e.value_ptr.id) == co) try fids.append(gs.scratch(), e.value_ptr.id);
+    while (fit.next()) |e| if (e.value_ptr.ownedByPlayer() and gs.companyOf(e.value_ptr.id) == co) try fids.append(gs.scratch(), e.value_ptr.id);
     var n_depart: usize = 0;
     var pit = gs.people.iterator();
     while (pit.next()) |e| if (personInCompany(gs, e.value_ptr, co) and e.value_ptr.isOnBooks()) {

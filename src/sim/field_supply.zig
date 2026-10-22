@@ -108,7 +108,7 @@ pub fn plan(alloc: std.mem.Allocator, gs: *GameState, company: types.ForceId, tr
         var uit = gs.units.iterator();
         while (uit.next()) |e| {
             const u = e.value_ptr;
-            if (gs.companyOf(u.force) != company) continue;
+            if (!u.ownedByPlayer() or gs.companyOf(u.force) != company) continue;
             if (u.takesFieldArmor()) hulls += 1;
         }
         const share = @max(tuning.field_supply.armor_floor_tons, cap * armor_share_pct / 100);
@@ -387,7 +387,7 @@ pub fn rushQuote(alloc: std.mem.Allocator, gs: *GameState, c: *const @import("..
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (gs.companyOf(u.force) == company and u.takesFieldArmor() and u.armor_pct < 100) dented += 1;
+        if (u.ownedByPlayer() and gs.companyOf(u.force) == company and u.takesFieldArmor() and u.armor_pct < 100) dented += 1;
     }
     const armor_have = gs.stockCount(site, "armor");
     if (dented > armor_have) try lines.append(alloc, .{ .key = "armor", .qty = dented - armor_have });
@@ -426,7 +426,7 @@ pub fn munitionMounts(alloc: std.mem.Allocator, gs: *GameState, company: types.F
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (u.isParked() or gs.companyOf(u.force) != company) continue;
+        if (!u.ownedByPlayer() or u.isParked() or gs.companyOf(u.force) != company) continue;
         if (fighting) {
             const lance = gs.force(u.force) orelse continue;
             if (!lance.isCombatLance()) continue;

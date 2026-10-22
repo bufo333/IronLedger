@@ -275,7 +275,7 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     var courier_lands = false;
     for (gs.fund_couriers.items) |fc| courier_lands = courier_lands or fc.landsBy(next_day);
     var returning: std.ArrayListUnmanaged(types.ForceId) = .empty;
-    for (gs.forces.values()) |f| if (f.return_eta_day != null) try returning.append(alloc, f.id);
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.return_eta_day != null) try returning.append(alloc, f.id);
     var transfers: std.ArrayListUnmanaged(types.UnitId) = .empty;
     for (gs.unit_transfers.items) |t| try transfers.append(alloc, t.unit);
     var freight: std.ArrayListUnmanaged(types.ArtilleryFormationId) = .empty;
@@ -535,7 +535,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var uit = gs.units.iterator();
         while (uit.next()) |e| {
             const u = e.value_ptr;
-            if (u.isParked() or u.pilot == .none) continue;
+            if (!u.ownedByPlayer() or u.isParked() or u.pilot == .none) continue;
             if (gs.person(u.pilot)) |p| if (p.status == .active and p.isUnfit()) {
                 n += 1;
             };
@@ -554,7 +554,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     var fit = gs.forces.iterator();
     while (fit.next()) |fentry| {
         const f = fentry.value_ptr;
-        if (f.echelon != .company) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company) continue;
         var no_pilot: u32 = 0;
         var no_tech: u32 = 0;
         var wait_pilot: u32 = 0;
@@ -563,7 +563,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var uit = gs.units.iterator();
         while (uit.next()) |uentry| {
             const u = uentry.value_ptr;
-            if (gs.companyOf(u.force) != f.id or u.isParked()) continue;
+            if (!u.ownedByPlayer() or gs.companyOf(u.force) != f.id or u.isParked()) continue;
             const pilot = gs.person(u.pilot);
             switch (if (pilot) |p| p.seatState(day) else .away) {
                 .fit => {},
@@ -646,7 +646,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     var idle_it = gs.forces.iterator();
     while (idle_it.next()) |fentry| {
         const f = fentry.value_ptr;
-        if (f.echelon != .company or posture.companyPosture(gs, f.id) != .idle_afield) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company or posture.companyPosture(gs, f.id) != .idle_afield) continue;
         try out.append(alloc, .{ .kind = .company_idle_afield, .text = try std.fmt.allocPrint(alloc, "{s} is idling on {s} eating its trucks — accept work from the field or `recall co:{d}`", .{ try table.plain(alloc, f.name), f.location_planet.?, @intFromEnum(f.id) }) });
     }
 
@@ -702,7 +702,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
             // is not a backlog yet (it shows in the Lab instead).
             // Cold storage and the unassigned pool are parked on purpose:
             // their damage is the player's to schedule, not a backlog.
-            if (u.status == .mothballed or u.force == .none) continue;
+            if (!u.ownedByPlayer() or u.status == .mothballed or u.force == .none) continue;
             if (gs.homeHqFor(u.force) != hq.id) continue; // this HQ's bay, its hulls
             if (u.needsDepot() and u.status != .repairing and posture.isCompanyHome(gs, gs.companyOf(u.force)) and !hq_ops.hasJobForUnit(gs, u.id)) waiting += 1;
         }
@@ -710,13 +710,13 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var rit = gs.forces.iterator();
         while (rit.next()) |ce| {
             const co = ce.value_ptr;
-            if (co.echelon != .company or gs.homeHqFor(co.id) != hq.id) continue;
+            if (!co.ownedByPlayer() or co.echelon != .company or gs.homeHqFor(co.id) != hq.id) continue;
             var heavy: u32 = 0;
             var assault: u32 = 0;
             var rut = gs.units.iterator();
             while (rut.next()) |he| {
                 const hu = he.value_ptr;
-                if (hu.kind != .mek or gs.companyOf(hu.force) != co.id) continue;
+                if (!hu.ownedByPlayer() or hu.kind != .mek or gs.companyOf(hu.force) != co.id) continue;
                 if (hq_ops.bayCanRebuild(gs, hq.id, hu.chassis_key)) continue;
                 const class = (@import("../domain/chassis.zig").find(hu.chassis_key) orelse continue).weightClass();
                 if (class == .assault) assault += 1 else heavy += 1;
@@ -1339,7 +1339,7 @@ fn reasonOf(stop: ?Stop) ?StopReason {
 }
 
 fn firstCompany(gs: *GameState) types.ForceId {
-    for (gs.forces.values()) |f| if (f.echelon == .company) return f.id;
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.echelon == .company) return f.id;
     return .none;
 }
 

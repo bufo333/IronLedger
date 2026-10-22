@@ -44,7 +44,7 @@ pub fn fieldableBv(gs: *GameState, company: types.ForceId) i64 {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (gs.companyOf(u.force) != company or !u.kind.isCombat()) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.kind.isCombat()) continue;
         if (!readiness_m.unitOperational(gs, u)) continue;
         const design = chassis_mod.find(u.chassis_key) orelse continue;
         total += design.bv;
@@ -381,7 +381,7 @@ pub fn releaseCarriers(gs: *GameState, company: types.ForceId) !u32 {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.kind.isTransport() or u.force != company) continue;
+        if (!u.ownedByPlayer() or !u.kind.isTransport() or u.force != company) continue;
         if (gs.force(company)) |f| {
             for (f.units.items, 0..) |id, i| if (id == u.id) {
                 _ = f.units.orderedRemove(i);
@@ -411,6 +411,7 @@ pub fn runReturns(gs: *GameState) !void {
     var it = gs.forces.iterator();
     while (it.next()) |entry| {
         const f = entry.value_ptr;
+        if (!f.ownedByPlayer()) continue;
         if (f.return_eta_day) |eta| if (gs.clock.day_index >= eta) {
             f.return_eta_day = null;
             f.location_planet = null;

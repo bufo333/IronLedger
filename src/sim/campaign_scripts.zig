@@ -122,7 +122,7 @@ pub fn clearHoldsForTest(gs: *GameState, al: std.mem.Allocator) !void {
 /// An engagement due today for the campaign's first company, for client
 /// tests that need the battle screen.
 pub fn dueEngagementForTest(gs: *GameState) !types.ContractId {
-    for (gs.forces.values()) |f| if (f.echelon == .company) return @import("battle.zig").dueEngagementForCompanyForTest(gs, f.id);
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.echelon == .company) return @import("battle.zig").dueEngagementForCompanyForTest(gs, f.id);
     return error.NoCompany;
 }
 
@@ -132,7 +132,7 @@ pub fn dueEngagementForTest(gs: *GameState) !types.ContractId {
 pub fn companiesForTest(gs: *GameState, count: usize) !void {
     var have: usize = 0;
     for (gs.forces.values()) |f| {
-        if (f.echelon == .company) have += 1;
+        if (f.ownedByPlayer() and f.echelon == .company) have += 1;
     }
     while (have < count) : (have += 1) _ = try gs.createForce("Test Company", .company, .none);
 }
@@ -144,7 +144,7 @@ pub const ContractForTest = struct { id: u32, planet_key: []const u8, status: co
 /// worlds and statuses, for client tests that need companies on contract.
 pub fn contractsForTest(gs: *GameState, specs: []const ContractForTest) !void {
     const co = for (gs.forces.values()) |f| {
-        if (f.echelon == .company) break f.id;
+        if (f.ownedByPlayer() and f.echelon == .company) break f.id;
     } else return error.NoCompany;
     for (specs) |s| {
         const id: types.ContractId = @enumFromInt(s.id);
@@ -160,6 +160,77 @@ pub fn hqForTest(gs: *GameState, planet_key: []const u8) !types.HqId {
     return gs.commitHq(.{ .id = .none, .name = "Local", .tier = .field, .planet_key = planet_key, .funds = 0 });
 }
 
+/// Another outfit's entities for tests that prove the player's systems
+/// leave them alone (ARCHITECTURE.md §5 "Ownership"): the first merc
+/// company's company force, a lance under it, and two of its units in the
+/// lance, each embodying a hull from the company's roster — one damaged
+/// (armour 60, one damaged slot), one destroyed.
+pub const ForeignOutfitForTest = struct {
+    company: types.MercCompanyId,
+    force: types.ForceId,
+    lance: types.ForceId,
+    units: [2]types.UnitId,
+
+    /// Take the fixture's ids from the counters without inserting anything,
+    /// so a twin advances its counters exactly as `insert` does.
+    pub fn reserve(gs: *GameState) ForeignOutfitForTest {
+        const first_unit = gs.next_unit_id;
+        const first_force = gs.next_force_id;
+        gs.next_unit_id += 2;
+        gs.next_force_id += 2;
+        return .{
+            .company = gs.merc_companies.keys()[0],
+            .force = @enumFromInt(first_force),
+            .lance = @enumFromInt(first_force + 1),
+            .units = .{ @enumFromInt(first_unit), @enumFromInt(first_unit + 1) },
+        };
+    }
+
+    /// `reserve`, then insert the entities under those ids.
+    pub fn insert(gs: *GameState) !ForeignOutfitForTest {
+        const fx = reserve(gs);
+        const alloc = gs.allocator();
+        const outfit: types.Outfit = .{ .merc_company = fx.company };
+        const hulls = gs.merc_company_rosters.get(fx.company).?.items[0..2];
+        try gs.forces.put(alloc, fx.force, .{ .id = fx.force, .name = "Foreign Company", .echelon = .company, .outfit = outfit });
+        try gs.forces.put(alloc, fx.lance, .{ .id = fx.lance, .parent = fx.force, .name = "Foreign Lance", .echelon = .lance, .outfit = outfit });
+        try gs.force(fx.force).?.children.append(alloc, fx.lance);
+        for (fx.units, hulls, 0..) |id, hull, i| {
+            const chassis = gs.hull_instances.get(hull).?.base_key;
+            var prepared = try gs.prepareUnit(chassis);
+            prepared.unit.id = id;
+            prepared.unit.force = fx.lance;
+            prepared.unit.hull_instance_id = hull;
+            prepared.unit.outfit = outfit;
+            if (i == 0) {
+                prepared.unit.armor_pct = 60;
+                prepared.unit.status = .damaged;
+                prepared.unit.slots.items[prepared.unit.slots.items.len - 1].condition = .damaged;
+            } else prepared.unit.markWrecked();
+            gs.units.putAssumeCapacity(id, prepared.unit);
+            try gs.force(fx.lance).?.units.append(alloc, id);
+        }
+        return fx;
+    }
+
+    /// Remove the inserted entities, leaving every other entry in order.
+    pub fn remove(self: ForeignOutfitForTest, gs: *GameState) void {
+        for (self.units) |id| std.debug.assert(gs.units.orderedRemove(id));
+        std.debug.assert(gs.forces.orderedRemove(self.lance));
+        std.debug.assert(gs.forces.orderedRemove(self.force));
+    }
+
+    /// A digest of the inserted entities as they stand.
+    pub fn hash(self: ForeignOutfitForTest, gs: *GameState) u64 {
+        const digest = @import("digest.zig");
+        var h = std.hash.Wyhash.init(0);
+        for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
+        digest.update(&h, gs.force(self.force).?.*);
+        digest.update(&h, gs.force(self.lance).?.*);
+        return h.final();
+    }
+};
+
 /// Twelve reachable wrecks: a salvage decision long enough to scroll in the
 /// smallest supported modal.
 const many_wrecks = blk: {
@@ -173,7 +244,7 @@ const many_wrecks = blk: {
 /// for client tests that need a decision taller than its modal; returns its id.
 pub fn salvageDecisionForTest(gs: *GameState) !types.EventId {
     const co = for (gs.forces.values()) |f| {
-        if (f.echelon == .company) break f.id;
+        if (f.ownedByPlayer() and f.echelon == .company) break f.id;
     } else return error.NoCompany;
     const battle_id = gs.nextBattleId();
     try gs.battle_reports.record(gs.allocator(), .{
@@ -459,4 +530,58 @@ test "campaign styles diverge in ending and hull loss" {
 
     // Force-preservation loses no more hulls than aggressive.
     try std.testing.expect(fp.hull_loss <= aggressive.hull_loss);
+}
+
+/// Twin campaigns on one seed, founded with a company of the player's
+/// (deployed on a raid whose engagements fall due when `deployed`): twin A
+/// holds another outfit's entities (`ForeignOutfitForTest`), twin B only
+/// advances its counters the same way. Both play `days` days, holds cleared
+/// by their default answers. A's foreign entities must come out as they went
+/// in, and with them removed A must equal B: a player rule that billed,
+/// repaired, maintained, rolled for or counted them would split the twins.
+fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
+    const digest = @import("digest.zig");
+    const tick = @import("tick.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = seed }), GameState.init(std.testing.allocator, .{ .seed = seed }) };
+    defer for (&twins) |*g| g.deinit();
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        const co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
+        if (deployed) _ = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
+    }
+    const a = &twins[0];
+    const b = &twins[1];
+    const fx = try ForeignOutfitForTest.insert(a);
+    try std.testing.expectEqual(fx, ForeignOutfitForTest.reserve(b));
+    const inserted = fx.hash(a);
+    const start = a.clock.day_index;
+    var reports: usize = 0;
+    var paydays: usize = 0;
+    for (&twins) |*g| {
+        while (g.clock.day_index < start + days) {
+            try tick.clearHolds(g);
+            _ = try commands.execute(g, .advance_day);
+            if (g.clock.date.day == 1) paydays += 1;
+        }
+        try tick.clearHolds(g);
+        reports += g.battle_reports.kept.items.len;
+    }
+    // Both twins crossed a payday and its month start, and the deployed
+    // company fought.
+    try std.testing.expect(paydays >= 2);
+    if (deployed) try std.testing.expect(reports >= 2);
+    try std.testing.expectEqual(inserted, fx.hash(a));
+    for (fx.units) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(id).?.outfit);
+    fx.remove(a);
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(a, b, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(b), digest.stateHash(a));
+}
+
+test "another outfit's units and forces are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
+    try expectForeignOutfitIgnoredForTest(7801, false, 45);
+}
+
+test "another outfit's units and forces are untouched and unseen while the player's company is deployed and fights" {
+    try expectForeignOutfitIgnoredForTest(7802, true, 45);
 }

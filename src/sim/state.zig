@@ -1084,11 +1084,11 @@ pub const GameState = struct {
         return &self.refit_plans.items[self.refit_plans.items.len - 1];
     }
 
-    /// The hull a pilot currently sits in.
+    /// The player hull a pilot currently sits in.
     pub fn pilotSeat(self: *GameState, person_id: types.PersonId) types.UnitId {
         var it = self.units.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.pilot == person_id) return entry.value_ptr.id;
+            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.pilot == person_id) return entry.value_ptr.id;
         }
         return .none;
     }

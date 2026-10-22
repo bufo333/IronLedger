@@ -241,7 +241,7 @@ pub fn acceptedGarrisonForTest(gs: *GameState) !types.ContractId {
 /// Plant a garrison contract for the campaign's first company and raise
 /// its first situation; returns the decision's id (client test fixture).
 pub fn raisedSituationForTest(gs: *GameState) !types.EventId {
-    for (gs.forces.values()) |f| if (f.echelon == .company) {
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.echelon == .company) {
         const c = try plantGarrisonForTest(gs, f.id, "galatea");
         try testing.expect(try queueDue(gs, c));
         return pendingForTest(gs, "crates_off_the_books").?;

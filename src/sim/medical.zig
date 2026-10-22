@@ -109,7 +109,7 @@ pub fn companyFieldsMash(gs: *GameState, company: types.ForceId) bool {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) return true;
+        if (u.ownedByPlayer() and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) return true;
     }
     return false;
 }
@@ -171,7 +171,7 @@ pub fn bedCapacity(gs: *GameState, company: types.ForceId) u32 {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) beds += tuning.medical.beds_per_mash;
+        if (u.ownedByPlayer() and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) beds += tuning.medical.beds_per_mash;
     }
     // Medics: staffing the MASH trucks, a bed each up to
     // doubling the trucks; without trucks, an aid station of one bed
@@ -479,7 +479,7 @@ pub fn runWeeklyRest(gs: *GameState) !void {
     var fit = gs.forces.iterator();
     while (fit.next()) |entry| {
         const f = entry.value_ptr;
-        if (f.echelon != .company or f.contracts_since_rotation == 0) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company or f.contracts_since_rotation == 0) continue;
         if (posture.isCompanyDeployed(gs, f.id)) continue;
 
         const crew = @import("personnel.zig").companyCrewStats(gs, f.id);

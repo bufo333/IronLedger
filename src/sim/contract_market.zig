@@ -88,7 +88,7 @@ pub fn bestTransitDays(gs: *GameState, world: *const planet.Planet, dist_ly: u32
     var fit = gs.forces.iterator();
     while (fit.next()) |e| {
         const co = e.value_ptr;
-        if (co.echelon != .company or posture.isCompanyDeployed(gs, co.id) or co.return_eta_day != null) continue;
+        if (!co.ownedByPlayer() or co.echelon != .company or posture.isCompanyDeployed(gs, co.id) or co.return_eta_day != null) continue;
         const from = planet.find(sites.sitePlanetKey(gs, .{ .company = co.id }) orelse continue) orelse continue;
         const days = logistics.daysBetween(from, world);
         if (best == null or days < best.?) best = days;
@@ -822,7 +822,7 @@ fn shortRole(gs: *GameState, hq: *const hq_mod.Hq) ?person_mod.Role {
     var fit = gs.forces.iterator();
     while (fit.next()) |e| {
         const f = e.value_ptr;
-        if (f.echelon != .company or f.supplying_hq != hq.id) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company or f.supplying_hq != hq.id) continue;
         for (personnel.manningNeeds(gs, f.id)) |n| {
             if (personnel.isPooledRole(n.role)) continue;
             const gap = n.need -| personnel.manningHave(gs, f.id, n.role);
@@ -915,7 +915,7 @@ pub fn perCompanyOpsCost(gs: *GameState) types.CBills {
     const ops_cost = treasury.monthlyPayroll(gs) + treasury.monthlyHullUpkeep(gs) + maintenanceEstimate(gs);
     var companies: i64 = 0;
     var it = gs.forces.iterator();
-    while (it.next()) |e| if (e.value_ptr.echelon == .company) {
+    while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.echelon == .company) {
         companies += 1;
     };
     return @divTrunc(ops_cost, @max(1, companies));
@@ -1872,7 +1872,7 @@ pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
             if (listing.condition) |cond| market.applyHullCondition(&unit.unit, cond, staged_rng.random(.market));
             prepared_unit = unit;
             var forces = gs.forces.iterator();
-            while (forces.next()) |entry| try entry.value_ptr.units.ensureUnusedCapacity(gs.allocator(), 1);
+            while (forces.next()) |entry| if (entry.value_ptr.ownedByPlayer()) try entry.value_ptr.units.ensureUnusedCapacity(gs.allocator(), 1);
         }
         const house_now = if (house_change) |change| change.value else 0;
         const pirate_now = if (pirate_change) |change| change.value else 0;

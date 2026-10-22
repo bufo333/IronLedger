@@ -58,7 +58,7 @@ pub fn newsReach(gs: *GameState, planet_key: []const u8) error{CorruptSave}!?Rea
         consider(&best, .{ .reach = .{ .distance_ly = planet.distanceLy(world, at), .from = .hq, .from_planet_key = at.key }, .id = @intFromEnum(h.id) });
     }
     for (gs.forces.values()) |*f| {
-        if (f.echelon != .company) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company) continue;
         const key = posture.companyWorld(gs, f.id) orelse continue;
         const at = planet.find(key) orelse return error.CorruptSave;
         consider(&best, .{ .reach = .{ .distance_ly = planet.distanceLy(world, at), .from = .company, .from_planet_key = at.key }, .id = @intFromEnum(f.id) });

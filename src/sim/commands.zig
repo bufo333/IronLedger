@@ -664,6 +664,7 @@ pub const hull_fraud_text = "the black-market fence vanished with the money — 
 
 pub fn execute(gs: *GameState, cmd: Command) Error!Result {
     if (battle_phases.inProgress(gs) != null and !battle_phases.commandAllowedDuringBattle(cmd)) return Error.BattleInProgress;
+    try refuseForeignEntities(gs, cmd);
     switch (cmd) {
         .battle_order => |o| return battle.execBattleOrder(gs, o),
         .advance_day => return tick.advance(gs, 1),
@@ -777,6 +778,170 @@ pub fn execute(gs: *GameState, cmd: Command) Error!Result {
         .read_report => |id| return tick.execReadReport(gs, id),
         .resolve_decision => |r| return contract_events.execResolveDecision(gs, r),
     }
+}
+
+/// Commands are the player's (ARCHITECTURE.md §5 "Ownership"; rules 7, 32):
+/// a payload `UnitId` or `ForceId` naming another outfit's unit or force is
+/// refused as `UnknownUnit` / `UnknownForce`, the refusal an id naming
+/// nothing gets. Every id of either type in the active payload is checked,
+/// directly or inside a payload struct, tagged union (`Site`, `Treasury`)
+/// or optional. Reads only: no state, ID or RNG changes (rules 11–13).
+fn refuseForeignEntities(gs: *GameState, cmd: Command) Error!void {
+    switch (cmd) {
+        inline else => |payload| try refuseForeignIn(gs, payload),
+    }
+}
+
+fn refuseForeignIn(gs: *GameState, value: anytype) Error!void {
+    const T = @TypeOf(value);
+    if (T == types.UnitId) {
+        if (gs.unit(value)) |u| if (!u.ownedByPlayer()) return Error.UnknownUnit;
+        return;
+    }
+    if (T == types.ForceId) {
+        if (gs.force(value)) |f| if (!f.ownedByPlayer()) return Error.UnknownForce;
+        return;
+    }
+    switch (@typeInfo(T)) {
+        .@"struct" => |s| inline for (s.fields) |field| try refuseForeignIn(gs, @field(value, field.name)),
+        .@"union" => |u| if (u.tag_type != null) switch (value) {
+            inline else => |payload| try refuseForeignIn(gs, payload),
+        },
+        .optional => if (value) |v| try refuseForeignIn(gs, v),
+        else => {},
+    }
+}
+
+/// Whether a command payload of type `T` can carry a `UnitId` or `ForceId`
+/// (the shapes `refuseForeignIn` checks), for the refusal test's coverage.
+fn carriesEntityIdForTest(comptime T: type) bool {
+    if (T == types.UnitId or T == types.ForceId) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct" => |s| inline for (s.fields) |f| {
+            if (carriesEntityIdForTest(f.type)) break true;
+        } else false,
+        .@"union" => |u| inline for (u.fields) |f| {
+            if (carriesEntityIdForTest(f.type)) break true;
+        } else false,
+        .optional => |o| carriesEntityIdForTest(o.child),
+        else => false,
+    };
+}
+
+test "every command naming another outfit's unit or force is refused as unknown and changes nothing" {
+    // ARCHITECTURE.md §5 "Ownership"; rules 7, 13, 32.
+    const campaign_scripts = @import("campaign_scripts.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7803 }), GameState.init(std.testing.allocator, .{ .seed = 7803 }) };
+    defer for (&twins) |*g| g.deinit();
+    var co: types.ForceId = .none;
+    for (&twins) |*g| {
+        _ = try execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        co = (try execute(g, .{ .new_company = "Alpha" })).created_force;
+    }
+    const a = &twins[0];
+    const b = &twins[1];
+    const fx = try campaign_scripts.ForeignOutfitForTest.insert(a);
+    _ = campaign_scripts.ForeignOutfitForTest.reserve(b);
+    const inserted = fx.hash(a);
+    const unit = fx.units[0];
+    const force = fx.force;
+    const lance = fx.lance;
+    const contract: types.ContractId = @enumFromInt(1);
+    const operation: types.OperationId = @enumFromInt(1);
+    const formation: types.ArtilleryFormationId = @enumFromInt(1);
+    const foreign = [_]Command{
+        .{ .attach_artillery = .{ .formation = formation, .company = force } },
+        .{ .ship_artillery_to_company = .{ .formation = formation, .company = force } },
+        .{ .rename_force = .{ .force = lance, .name = "x" } },
+        .{ .set_emblem = .{ .force = force, .image = "x" } },
+        .{ .accept_contract = .{ .offer = contract, .company = force } },
+        .{ .order_part = .{ .part_key = "mlas", .quantity = 1, .dest = .{ .company = force } } },
+        .{ .ship_stock = .{ .part_key = "mlas", .quantity = 1, .from = .{ .hq = a.seat() }, .to = .{ .company = force } } },
+        .{ .buy_listing = .{ .listing = .none, .buyer = .{ .company = force } } },
+        .{ .mothball = unit },
+        .{ .reactivate = unit },
+        .{ .train_company = .{ .company = force } },
+        .{ .transfer = .{ .from = .{ .company = force }, .to = .outfit, .amount = 1 } },
+        .{ .set_policy = .{ .entity = .{ .company = force }, .floor = 1, .monthly_cap = 1 } },
+        .{ .assign = .{ .unit = unit, .slot = .pilot, .person = .none } },
+        .{ .unassign = .{ .unit = unit, .slot = .tech } },
+        .{ .auto_assign = force },
+        .{ .assign_company = .{ .company = force, .hq = a.seat() } },
+        .{ .transfer_unit = .{ .unit = unit, .to_company = co } },
+        .{ .transfer_person = .{ .person = .none, .to_force = lance } },
+        .{ .recall_company = force },
+        .{ .refit_remove = .{ .unit = unit, .slot_key = "x" } },
+        .{ .refit_install = .{ .unit = unit, .location = .ct, .part_key = "mlas" } },
+        .{ .refit_clear = unit },
+        .{ .refit_commit = unit },
+        .{ .sell_unit = unit },
+        .{ .strip_unit = fx.units[1] },
+        .{ .disband_company = force },
+        .{ .depot = unit },
+        .{ .replace_gear = unit },
+        .{ .set_role = .{ .force = lance, .role = .defense } },
+        .{ .set_roe = .{ .company = force, .roe = .hold } },
+        .{ .set_supply_policy = .{ .company = force, .min_days = 1, .tons = 1 } },
+        .{ .move_unit = .{ .unit = unit, .force = .none } },
+        .{ .new_lance = .{ .company = force, .name = "x" } },
+        .{ .raise_air_company = force },
+        .{ .buy_hull_for = .{ .listing = 0, .company = co, .lance = lance } },
+        .{ .crew_company = force },
+        .{ .trim_stock = force },
+        .{ .buy_support_hull = .{ .company = force, .kind = .salvage } },
+        .{ .ship_components_home = force },
+        .{ .replace_mount = .{ .unit = unit, .slot_key = "x" } },
+        .{ .toggle_mothball = unit },
+        .{ .cycle_roe = force },
+        .{ .cycle_role = lance },
+        .{ .recall_idle = force },
+        .{ .task_lance = .{ .contract = contract, .operation = operation, .lance = lance, .task = .reserve } },
+        .{ .clear_lance_task = .{ .contract = contract, .operation = operation, .lance = lance } },
+    };
+    // The table holds exactly one case for every command whose payload can
+    // carry a unit or force id.
+    var covered = std.enums.EnumSet(std.meta.Tag(Command)).initEmpty();
+    for (foreign) |cmd| {
+        try std.testing.expect(!covered.contains(std.meta.activeTag(cmd)));
+        covered.insert(std.meta.activeTag(cmd));
+    }
+    inline for (@typeInfo(Command).@"union".fields) |field| {
+        const tag = @field(std.meta.Tag(Command), field.name);
+        errdefer std.debug.print("command {s}\n", .{field.name});
+        try std.testing.expectEqual(carriesEntityIdForTest(field.type), covered.contains(tag));
+    }
+    const before = digest.stateHash(a);
+    for (foreign) |cmd| {
+        errdefer std.debug.print("command {s}\n", .{@tagName(cmd)});
+        const names_unit = switch (cmd) {
+            .mothball, .reactivate, .assign, .unassign, .transfer_unit, .refit_remove, .refit_install, .refit_clear, .refit_commit, .sell_unit, .strip_unit, .depot, .replace_gear, .move_unit, .replace_mount, .toggle_mothball => true,
+            else => false,
+        };
+        try std.testing.expectError(if (names_unit) Error.UnknownUnit else Error.UnknownForce, execute(a, cmd));
+        try std.testing.expectEqual(before, digest.stateHash(a));
+    }
+    // One player-id case per payload shape (a bare unit or force, a struct
+    // holding one, a site and a treasury) answers as it does in the twin
+    // without the foreign entities.
+    const player_unit = a.force(a.force(co).?.children.items[0]).?.units.items[0];
+    const player_cases = [_]Command{
+        .{ .mothball = player_unit },
+        .{ .cycle_roe = co },
+        .{ .unassign = .{ .unit = player_unit, .slot = .pilot } },
+        .{ .rename_force = .{ .force = co, .name = "Bravo" } },
+        .{ .order_part = .{ .part_key = "mlas", .quantity = 1, .dest = .{ .company = co } } },
+        .{ .buy_listing = .{ .listing = .none, .buyer = .{ .company = co } } },
+        .{ .transfer = .{ .from = .{ .company = co }, .to = .outfit, .amount = 1 } },
+    };
+    for (player_cases) |cmd| {
+        errdefer std.debug.print("player command {s}\n", .{@tagName(cmd)});
+        const with_foreign = execute(a, cmd);
+        const without = execute(b, cmd);
+        if (without) |_| _ = try with_foreign else |err| try std.testing.expectError(err, with_foreign);
+    }
+    try std.testing.expectEqual(inserted, fx.hash(a));
+    fx.remove(a);
+    try std.testing.expectEqual(digest.stateHash(b), digest.stateHash(a));
 }
 
 test "golden master: same seed + same script = same state hash" {

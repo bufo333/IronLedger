@@ -50,7 +50,7 @@ pub fn technicianTargets(alloc: std.mem.Allocator, gs: *const GameState, id: typ
     var targets: std.ArrayListUnmanaged(TechnicianTarget) = .empty;
     errdefer targets.deinit(alloc);
     if (id != .none) {
-        for (gs.units.values()) |u| if (u.tech == id) try targets.append(alloc, .{ .unit = u.id });
+        for (gs.units.values()) |u| if (u.ownedByPlayer() and u.tech == id) try targets.append(alloc, .{ .unit = u.id });
         for (gs.artillery_formations.values()) |f| if (f.tech == id) try targets.append(alloc, .{ .artillery = f.id });
     }
     std.mem.sort(TechnicianTarget, targets.items, {}, struct {
@@ -70,7 +70,7 @@ pub fn technicianTargets(alloc: std.mem.Allocator, gs: *const GameState, id: typ
 pub fn hasAssetAssignment(gs: *GameState, id: types.PersonId) bool {
     if (id == .none) return false;
     if (operatingAssignment(gs, id) != null) return true;
-    for (gs.units.values()) |u| if (u.tech == id) return true;
+    for (gs.units.values()) |u| if (u.ownedByPlayer() and u.tech == id) return true;
     for (gs.artillery_formations.values()) |f| if (f.tech == id) return true;
     return false;
 }
@@ -132,7 +132,7 @@ pub fn assignSlot(gs: *GameState, unit_id: types.UnitId, slot: Slot, person_id: 
             // One seat per pilot.
             var it = gs.units.iterator();
             while (it.next()) |entry| {
-                if (entry.value_ptr.pilot == person_id) entry.value_ptr.pilot = .none;
+                if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.pilot == person_id) entry.value_ptr.pilot = .none;
             }
             u.pilot = person_id;
             p.assigned_force = u.force;
@@ -165,7 +165,7 @@ fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
     var uit = gs.units.iterator();
     while (uit.next()) |entry| {
         const u = entry.value_ptr;
-        if (gs.companyOf(u.force) != company or u.isParked()) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or u.isParked()) continue;
 
         // A seat needs filling when empty or its pilot is away; a spent
         // pilot is benched only when someone fresher is free.

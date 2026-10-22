@@ -259,6 +259,7 @@ fn vacateSeats(gs: *GameState, person_id: types.PersonId) void {
     }
     var uit = gs.units.iterator();
     while (uit.next()) |ue| {
+        if (!ue.value_ptr.ownedByPlayer()) continue;
         if (ue.value_ptr.pilot == person_id) ue.value_ptr.pilot = .none;
         if (ue.value_ptr.tech == person_id) ue.value_ptr.tech = .none;
     }
@@ -321,7 +322,7 @@ pub fn manningNeeds(gs: *GameState, company: types.ForceId) [14]Need {
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (u.status == .destroyed) continue;
+        if (!u.ownedByPlayer() or u.status == .destroyed) continue;
         var ours = gs.companyOf(u.force) == company;
         if (!ours) for (gs.unit_transfers.items) |t| if (t.unit == u.id and t.to_company == company) {
             ours = true;
@@ -415,7 +416,7 @@ pub fn techHours(gs: *GameState, company: types.ForceId) TechHours {
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (u.isParked() or u.kind == .infantry or gs.companyOf(u.force) != company) continue;
+        if (!u.ownedByPlayer() or u.isParked() or u.kind == .infantry or gs.companyOf(u.force) != company) continue;
         needed += if (gs.person(u.tech)) |t| maintenance.techWeeklyHoursFor(gs, t, u) else maintenance.hullHours(gs, u);
     }
     for (gs.artillery_formations.values()) |*f| {
@@ -625,7 +626,7 @@ pub fn refreshRanks(gs: *GameState) !u32 {
     var fit = gs.forces.iterator();
     while (fit.next()) |fe| {
         const f = fe.value_ptr;
-        if (f.echelon != .company) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company) continue;
         var company_best: types.PersonId = .none;
         var company_best_skill: u8 = 99;
         for (f.children.items) |cid| {

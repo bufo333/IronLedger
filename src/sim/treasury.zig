@@ -176,10 +176,11 @@ pub const CompanySplit = struct {
     per_company: []CompanyAmount,
 };
 
-/// One zero bucket per company, in `gs.forces` order, allocated from `alloc`.
+/// One zero bucket per player company, in `gs.forces` order, allocated from
+/// `alloc`.
 pub fn companyBuckets(alloc: std.mem.Allocator, gs: *GameState) ![]CompanyAmount {
     var out: std.ArrayListUnmanaged(CompanyAmount) = .empty;
-    for (gs.forces.values()) |f| if (f.echelon == .company) try out.append(alloc, .{ .company = f.id, .amount = 0 });
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.echelon == .company) try out.append(alloc, .{ .company = f.id, .amount = 0 });
     return out.toOwnedSlice(alloc);
 }
 
@@ -246,12 +247,14 @@ pub fn postAttributedCharge(
 
 // ------------------------------------------------------ monthly costs
 
-/// The hangar ledger (ARCH §9.8): every hull bills, running or not.
+/// The hangar ledger (ARCH §9.8): every player hull bills, running or not.
 /// The payday, the employer's cost reckoning and the forecast all read it.
 pub fn monthlyHullUpkeep(gs: *GameState) types.CBills {
     var total: types.CBills = 0;
     var it = gs.units.iterator();
-    while (it.next()) |entry| total += entry.value_ptr.monthlyBill();
+    while (it.next()) |entry| if (entry.value_ptr.ownedByPlayer()) {
+        total += entry.value_ptr.monthlyBill();
+    };
     total += artillery.monthlyCarry(gs);
     return total;
 }
@@ -262,7 +265,7 @@ pub fn monthlyHullUpkeep(gs: *GameState) types.CBills {
 pub fn hullUpkeepSplit(alloc: std.mem.Allocator, gs: *GameState) !CompanySplit {
     const buckets = try companyBuckets(alloc, gs);
     var it = gs.units.iterator();
-    while (it.next()) |entry| addToBucket(buckets, gs.companyOf(entry.value_ptr.force), entry.value_ptr.monthlyBill());
+    while (it.next()) |entry| if (entry.value_ptr.ownedByPlayer()) addToBucket(buckets, gs.companyOf(entry.value_ptr.force), entry.value_ptr.monthlyBill());
     for (buckets) |*b| b.amount += artillery.companyMonthlyCarry(gs, b.company);
     return .{ .raw_total = monthlyHullUpkeep(gs), .per_company = buckets };
 }
@@ -332,12 +335,14 @@ pub fn isInsolvent(alloc: std.mem.Allocator, gs: *GameState) !bool {
     return gs.funds + try liquidationValue(alloc, gs) + try creditRemaining(alloc, gs) < 0;
 }
 
-/// Everything the outfit could raise by selling hulls, stock and all HQs
+/// Everything the outfit could raise by selling its hulls, stock and all HQs
 /// but the first.
 pub fn liquidationValue(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
     var total: types.CBills = 0;
     var uit = gs.units.iterator();
-    while (uit.next()) |e| total += try market.unitSaleValue(alloc, e.value_ptr);
+    while (uit.next()) |e| if (e.value_ptr.ownedByPlayer()) {
+        total += try market.unitSaleValue(alloc, e.value_ptr);
+    };
     for (gs.artillery_formations.values()) |*f| total += artillery.saleValue(f);
     var sit = gs.spare_parts.iterator();
     while (sit.next()) |e| total += market.stockSaleValue(e.key_ptr.*, e.value_ptr.*);

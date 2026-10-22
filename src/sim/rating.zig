@@ -154,7 +154,7 @@ pub fn report(gs: *GameState) !Report {
         var fit = gs.forces.iterator();
         while (fit.next()) |e| {
             const f = e.value_ptr;
-            if (f.echelon != .company) continue;
+            if (!f.ownedByPlayer() or f.echelon != .company) continue;
             companies += 1;
             const plan = try @import("lift.zig").planLiftQuery(gs, f.id);
             covered_sum += plan.covered_bp;
@@ -173,7 +173,7 @@ pub fn report(gs: *GameState) !Report {
         var fit = gs.forces.iterator();
         while (fit.next()) |e| {
             const f = e.value_ptr;
-            if (f.echelon != .company) continue;
+            if (!f.ownedByPlayer() or f.echelon != .company) continue;
             for (personnel.manningNeeds(gs, f.id)) |n| {
                 if (!(n.role.isTech() or n.role == .astech or n.role == .doctor or n.role == .medic)) continue;
                 need += n.need;

@@ -704,7 +704,7 @@ fn applyEffectsFor(gs: *GameState, effects: []const events.Effect, contract: ?*c
                 var uit = gs.units.iterator();
                 while (uit.next()) |e| {
                     const u = e.value_ptr;
-                    if (gs.companyOf(u.force) != company or !u.kind.isCombat() or u.isParked()) continue;
+                    if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.kind.isCombat() or u.isParked()) continue;
                     if (worst == null or u.conditionPct() < worst.?.conditionPct()) worst = u;
                 }
                 if (worst) |u| {
@@ -1102,14 +1102,17 @@ fn inEchelon(gs: *GameState, u: *const unit_mod.Unit, which: Echelon) bool {
 
 /// Abstract wear from an event: armor loss, and on a bad roll a broken
 /// slot. Line-lance hulls by default; the support echelon is in reserve
-/// and is only touched by convoy events.
+/// and is only touched by convoy events. Each draw picks among the
+/// player's units in collection order, so another outfit's units never
+/// change which hull a draw lands on.
 pub fn damageRandomUnits(gs: *GameState, company: types.ForceId, n: u8, which: Echelon) void {
-    if (gs.units.count() == 0) return;
-    const values = gs.units.values();
+    var player_units: usize = 0;
+    for (gs.units.values()) |*u| player_units += @intFromBool(u.ownedByPlayer());
+    if (player_units == 0) return;
     var applied: u8 = 0;
     var attempts: u32 = 0;
     while (applied < n and attempts < 40) : (attempts += 1) {
-        const u = &values[gs.rng.random(.events).uintLessThan(usize, values.len)];
+        const u = nthPlayerUnit(gs, gs.rng.random(.events).uintLessThan(usize, player_units));
         if (gs.companyOf(u.force) != company or u.isParked()) continue;
         if (!inEchelon(gs, u, which)) continue;
         const wear = gs.rng.roll2d6(.events);
@@ -1120,6 +1123,43 @@ pub fn damageRandomUnits(gs: *GameState, company: types.ForceId, n: u8, which: E
         }
         applied += 1;
     }
+}
+
+/// The player unit at position `index` among the player's units, in
+/// `GameState.units` order; `index` is below their count.
+fn nthPlayerUnit(gs: *GameState, index: usize) *unit_mod.Unit {
+    var seen: usize = 0;
+    for (gs.units.values()) |*u| {
+        if (!u.ownedByPlayer()) continue;
+        if (seen == index) return u;
+        seen += 1;
+    }
+    unreachable;
+}
+
+test "event wear draws among the player's units only: another outfit's units change neither which hull a draw lands on nor themselves" {
+    // ARCHITECTURE.md §5 "Ownership". Twin A holds another outfit's units
+    // (`ForeignOutfitForTest`), twin B only advanced its counters; the same
+    // draws must wear the same hulls in both.
+    const digest = @import("digest.zig");
+    const campaign_scripts = @import("campaign_scripts.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7805 }), GameState.init(std.testing.allocator, .{ .seed = 7805 }) };
+    defer for (&twins) |*g| g.deinit();
+    var co: types.ForceId = .none;
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "E", .origin = .CC, .profession = .paymaster } });
+        co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
+    }
+    const fx = try campaign_scripts.ForeignOutfitForTest.insert(&twins[0]);
+    _ = campaign_scripts.ForeignOutfitForTest.reserve(&twins[1]);
+    const inserted = fx.hash(&twins[0]);
+    for (&twins) |*g| for (0..30) |_| {
+        damageRandomUnits(g, co, 2, .line);
+        damageRandomUnits(g, co, 1, .support);
+    };
+    try std.testing.expectEqual(inserted, fx.hash(&twins[0]));
+    fx.remove(&twins[0]);
+    try std.testing.expectEqual(digest.stateHash(&twins[1]), digest.stateHash(&twins[0]));
 }
 
 test "event wear lands on the line lances; only convoy events touch the support train" {

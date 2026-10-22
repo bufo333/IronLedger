@@ -1,15 +1,15 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 77, the current store and campaign format. Schema
--- 71 is the oldest supported format: a v71, v72, v73, v74, v75 or v76 store
--- reaches 77 on open through each migration in turn, all in one transaction
--- (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73 adds
+-- Matches schema_version 78, the current store and campaign format. Schema
+-- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76 or v77
+-- store reaches 78 on open through each migration in turn, all in one
+-- transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73 adds
 -- `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75 adds
 -- `news_item`, v75 → v76 rebuilds `merc_company` and adds
--- `merc_hull_arrival`, v76 → v77 adds the `theme` setting; see each at its
--- table).
+-- `merc_hull_arrival`, v76 → v77 adds the `theme` setting, v77 → v78 adds
+-- `merc_company_unit` and `merc_company_force`; see each at its table).
 -- Older and newer formats are refused before persistent mutation under
--- docs/engineering-contract.md rule 51; only empty stores initialize schema 77.
+-- docs/engineering-contract.md rule 51; only empty stores initialize schema 78.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -78,7 +78,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 75 (a v71–v74 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 78 (a v71–v77 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -1381,6 +1381,38 @@ CREATE TABLE merc_hull_arrival (
     FOREIGN KEY (cid, hull_instance_id) REFERENCES hull_instance(cid, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_merc_hull_arrival_cid ON merc_hull_arrival(cid);
+
+-- merc_company_unit / merc_company_force: the owner of every unit and force
+-- a merc company owns (ARCHITECTURE.md §5 "Ownership",
+-- docs/p5d-conflict-world-design.md §L; v78). One row per such entity; a
+-- player unit or force has no row, and a held hull is always the player's.
+-- The load refuses a row for no unit (a held hull included) or force, an id
+-- outside 1..u32, a non-integer and a company that does not exist;
+-- validateReferences refuses every reference across owners.
+--
+-- Migration v77 → v78: every v77 unit and force is the player's, so both
+-- tables are created empty.
+CREATE TABLE merc_company_unit (
+    cid              INTEGER NOT NULL,
+    unit_id          INTEGER NOT NULL CHECK (typeof(unit_id)='integer' AND unit_id BETWEEN 1 AND 4294967295), -- -> unit.id (not a held hull)
+    merc_company_id  INTEGER NOT NULL CHECK (typeof(merc_company_id)='integer' AND merc_company_id BETWEEN 1 AND 4294967295), -- -> merc_company.id, the owner
+    PRIMARY KEY (cid, unit_id),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, unit_id) REFERENCES unit(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_merc_company_unit_cid ON merc_company_unit(cid);
+
+CREATE TABLE merc_company_force (
+    cid              INTEGER NOT NULL,
+    force_id         INTEGER NOT NULL CHECK (typeof(force_id)='integer' AND force_id BETWEEN 1 AND 4294967295), -- -> force.id
+    merc_company_id  INTEGER NOT NULL CHECK (typeof(merc_company_id)='integer' AND merc_company_id BETWEEN 1 AND 4294967295), -- -> merc_company.id, the owner
+    PRIMARY KEY (cid, force_id),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, force_id) REFERENCES force(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_merc_company_force_cid ON merc_company_force(cid);
 
 -- merc_company_roster: living merc-company hull pools (P3e entity split; replaces rival_roster).
 -- One row per owned hull per merc company. Same ord/order semantics as faction_roster.

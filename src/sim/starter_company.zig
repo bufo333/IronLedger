@@ -115,7 +115,7 @@ pub fn generateInto(gs: *GameState, name: []const u8) !types.ForceId {
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (gs.companyOf(u.force) != company_id) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company_id) continue;
         if (u.hull_instance_id != .none) continue;
         const n: u8 = if (day0) company_gen.rollSeededInspections(&gs.rng, .generation) else 0;
         try gs.seedPreCampaignHull(u, owner_key, day0, n);

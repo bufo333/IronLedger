@@ -270,7 +270,7 @@ pub fn spareDemand(alloc: std.mem.Allocator, gs: *GameState, site: types.Site) !
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (u.wreck == .scrap or !std.meta.eql(spareSiteFor(gs, u), site)) continue;
+        if (!u.ownedByPlayer() or u.wreck == .scrap or !std.meta.eql(spareSiteFor(gs, u), site)) continue;
         for (u.slots.items) |s| {
             if (!slotNeedsSpare(s)) continue;
             const g = try need.getOrPut(alloc, s.part_key);
@@ -299,7 +299,7 @@ pub fn spareSitesOf(alloc: std.mem.Allocator, gs: *GameState, hq_id: types.HqId)
     var fit = gs.forces.iterator();
     while (fit.next()) |e| {
         const f = e.value_ptr;
-        if (f.echelon != .company or gs.homeHqFor(f.id) != hq_id or posture.isCompanyHome(gs, f.id)) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company or gs.homeHqFor(f.id) != hq_id or posture.isCompanyHome(gs, f.id)) continue;
         try out.append(alloc, .{ .company = f.id });
     }
     return out.toOwnedSlice(alloc);
@@ -327,7 +327,7 @@ pub fn componentDemand(alloc: std.mem.Allocator, gs: *GameState, hq_id: types.Hq
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (depotHqFor(gs, u) != hq_id or hasJobForUnit(gs, u.id)) continue;
+        if (!u.ownedByPlayer() or depotHqFor(gs, u) != hq_id or hasJobForUnit(gs, u.id)) continue;
         if (company) |c| if (gs.companyOf(u.force) != c) continue;
         for (try depotNeeds(alloc, u)) |n| {
             const g = try need.getOrPut(alloc, n.component);
@@ -1198,7 +1198,7 @@ pub fn sellHq(gs: *GameState, hq_id: types.HqId) !void {
     if (gs.hqs.count() <= 1) return error.LastHq;
     if (toe.companiesAtHq(gs, hq_id) > 0) return error.HqInUse;
     if (artillery.hqHasCarriers(gs, hq_id)) return error.HqInUse;
-    for (gs.forces.values()) |f| if (f.supplying_hq == hq_id) return error.HqInUse;
+    for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.supplying_hq == hq_id) return error.HqInUse;
     if (gs.retired_hqs.contains(hq_id)) return error.CorruptSave;
     // Names are campaign-arena owned (founding/load); removing a map entry
     // never frees its bytes. The archive retains those exact lifetime-safe bytes.
@@ -1269,7 +1269,7 @@ fn cleanupSoldHq(gs: *GameState, hq_id: types.HqId, surviving_seat: types.HqId) 
     }
     _ = gs.hqs.orderedRemove(hq_id);
     var uit2 = gs.units.iterator();
-    while (uit2.next()) |e| if (e.value_ptr.berth_hq == hq_id) {
+    while (uit2.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.berth_hq == hq_id) {
         e.value_ptr.berth_hq = surviving_seat;
     };
     refreshHqStaffing(gs);

@@ -49,6 +49,7 @@ pub fn salvageTrucks(gs: *GameState, company: types.ForceId) i64 {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
+        if (!u.ownedByPlayer()) continue;
         if (readiness.unitOperational(gs, u) and std.mem.eql(u8, u.chassis_key, "SVT-1") and gs.companyOf(u.force) == company) trucks += 1;
     }
     return trucks;
@@ -1510,7 +1511,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 12360350312068517582) else @as(u64, 7047923483382500479), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 10686402682185158192) else @as(u64, 10759827648915189336), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 

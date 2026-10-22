@@ -2044,9 +2044,10 @@ matter until something does.
     on-station and close days; `TooLateToArrive` and `OppositeSide`.
   - P5d.1g news reach and Newswire.
   - P5d.1h NPC operating base and location (after P5d.2, P5d.3 and P5d.4b).
-  - P5d.1i NPC movement under the shared travel rule.
-  - P5d.1j aggressor hires: commitments with employer, mandate, pay and
-    transport.
+  - P5d.1i and P5d.1j are replaced by P5d.4 R11 (decision P5): an NPC hire is
+    a contract of the player's type, taken from a conflict's posted position
+    by the NPC company's force, travelling, paid and released under the
+    player's rules.
   - P5d.1k present forces are the opposition; the counter-hire is deleted.
     P5d.5 follows it.
   - P5d.1l defender reaction and late hiring.
@@ -2065,33 +2066,40 @@ matter until something does.
   play is unverified; a regression test comes first); a replacement company
   holds a roster row from spawn so `mercCompanyInsolvent` always has one to
   judge. Player financing is out of scope.
-- P5d.4 NPC company operations, designed in
-  `docs/p5d-conflict-world-design.md` §L: every NPC company is a business with
-  an operating base, damaged hulls repaired at base by the player's
-  maintenance owners, a spares stock, post-contract refit, replacement and
-  upgrades, sales at real condition under an ordered cash-pressure ladder,
-  roster bands from 1–2 skull through 5 skull with four fighting lances and
-  earned air, and no durable passive decay. The owner-approved new-campaign
-  target of 12 companies with 16 active mechs and 50M C-bills is kept (P5d.4b),
-  as is liquidation only after no cash, understrength and no active contract
-  (P5d.4c, P5d.4g). Added rule kept: a rival based on or present at the
+- P5d.4 NPC companies run on the player's systems, designed in
+  `docs/p5d-conflict-world-design.md` §L (decisions P1–P7): each NPC company
+  owns units, forces, people and a base HQ of the player's kinds, and every
+  player system — battle damage, wreck custody, field and mechbay repair,
+  procurement, sale, contracts and travel, upkeep and solvency — runs on
+  them, with NPC choices (bands, doctrine, what to buy, sell or repair
+  first) as policy that only calls player owners. No NPC-only copy of a
+  player rule exists. The owner-approved new-campaign target of 12 companies
+  with 16 active mechs and 50M C-bills at `band_4` is kept; an NPC company
+  folds by the player's solvency rule (P6) and liquidates through the
+  player's sale owner. Added rule kept: a rival based on or present at the
   player's world can recruit a discontented person from the player's roster
   through the existing retention rules; the departure names the rival
-  (P5d.4k). Increments in dependency order:
-  - P5d.4a paid NPC black-market buys (regression first).
-  - P5d.4b roster bands: 12 companies, four lances, band-scaled capital; shared
-    mech-market replacement reads band targets.
-  - P5d.4c dissolution safeguard: the 12-month understrength runway.
-  - P5d.4d hull condition and base repair (after P5d.1h).
-  - P5d.4e parts procurement.
-  - P5d.4f operating ledger: player-equivalent operating costs and contract
-    income (after P5d.1j).
-  - P5d.4g cash-pressure ladder and sales.
-  - P5d.4h post-contract recovery.
-  - P5d.4i replacement reach and upgrades.
-  - P5d.4j earned growth and air.
-  - P5d.4k co-located recruiting.
-  - P5d.4l NPC artillery, only if John chooses it (D29).
+  (P5d.4k). Delivered so far: P5d.4a paid black-market buys, P5d.4b roster
+  bands, P5d.4c dissolution safeguard (replaced by P6 in R12). The parity
+  increments, in order:
+  - R1 outfit ownership: every unit and force carries its owner; every
+    player walk is player-scoped; commands refuse another outfit's ids;
+    schema v78.
+  - R2 NPC hulls are units in the company's own force.
+  - R3 per-hit battle damage on both sides.
+  - R4 wreck custody parity.
+  - R5 NPC crews as people.
+  - R6 NPC base HQ and treasury.
+  - R7 field repair parity.
+  - R8 mechbay parity.
+  - R9 procurement parity.
+  - R10 sale parity.
+  - R11 NPC contracts and travel (replaces P5d.1i and P5d.1j).
+  - R12 operating costs and solvency.
+  - R13 NPC policy growth (upgrades, the cash-pressure ladder, earned air,
+    promotion).
+  - P5d.4k co-located recruiting and P5d.4l NPC artillery (only if John
+    chooses it, D29) follow in the political chain.
 - P5d.5 NPC contract and battle parity: committed companies fight their real
   roster, choose doctrine-based withdrawals, concede or breach when unable to
   field, and never produce zero-vs-zero victories. Added rule: a rival met as

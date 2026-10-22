@@ -18,7 +18,7 @@ pub fn transportsBerthedAt(gs: *GameState, hq_id: types.HqId, kind: unit_mod.Uni
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.kind == kind and u.berth_hq == hq_id and u.status != .destroyed) n += 1;
+        if (u.ownedByPlayer() and u.kind == kind and u.berth_hq == hq_id and u.status != .destroyed) n += 1;
     }
     return n;
 }
@@ -44,7 +44,7 @@ pub fn ownsCrewedJumpshipAt(gs: *GameState, a: types.HqId, b: types.HqId) bool {
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.kind != .jumpship or (u.berth_hq != a and u.berth_hq != b)) continue;
+        if (!u.ownedByPlayer() or u.kind != .jumpship or (u.berth_hq != a and u.berth_hq != b)) continue;
         if (u.status == .destroyed) continue;
         if (crewFit(gs, u)) return true;
     }
@@ -57,7 +57,7 @@ pub fn hasCrewedDropship(gs: *GameState, company: types.ForceId) bool {
     var it = gs.units.iterator();
     while (it.next()) |e| {
         const u = e.value_ptr;
-        if (u.kind == .dropship and u.force == company and !u.isParked() and crewFit(gs, u)) return true;
+        if (u.ownedByPlayer() and u.kind == .dropship and u.force == company and !u.isParked() and crewFit(gs, u)) return true;
     }
     return false;
 }
@@ -69,7 +69,7 @@ pub fn companyLiftDemand(gs: *GameState, company_id: types.ForceId) [3]u32 {
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (gs.companyOf(u.force) != company_id or u.isParked() or u.status == .in_transit) continue;
+        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company_id or u.isParked() or u.status == .in_transit) continue;
         const bay = u.kind.bayKind() orelse continue;
         need[@intFromEnum(bay)] += 1;
     }
@@ -124,7 +124,7 @@ pub fn planLiftQuery(gs: *GameState, company_id: types.ForceId) error{OutOfMemor
     var sit = gs.units.iterator();
     while (sit.next()) |e| {
         const u = e.value_ptr;
-        if (!u.kind.isTransport() or u.status == .destroyed) continue;
+        if (!u.ownedByPlayer() or !u.kind.isTransport() or u.status == .destroyed) continue;
         const usable = if (at_home) (u.berth_hq == home and transportAvailable(gs, u)) else u.force == company_id;
         if (!usable) continue;
         const design = chassis_mod.find(u.chassis_key) orelse continue;
@@ -164,7 +164,7 @@ pub fn planLift(gs: *GameState, company_id: types.ForceId, commit: bool) !LiftPl
     var sit = gs.units.iterator();
     while (sit.next()) |e| {
         const u = e.value_ptr;
-        if (!u.kind.isTransport() or u.status == .destroyed) continue;
+        if (!u.ownedByPlayer() or !u.kind.isTransport() or u.status == .destroyed) continue;
         const usable = if (at_home) (u.berth_hq == home and transportAvailable(gs, u)) else u.force == company_id;
         if (!usable) continue;
         const design = chassis_mod.find(u.chassis_key) orelse continue;

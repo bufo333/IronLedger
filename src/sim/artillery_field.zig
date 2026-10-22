@@ -115,7 +115,7 @@ pub fn ship(gs: *GameState, request: @FieldType(commands.Command, "ship_artiller
     f.placement = .{ .field_freight = .{ .from_hq = q.from_hq, .company = q.company, .dispatch_day = gs.clock.day_index, .eta_day = q.eta_day, .paid_cost = q.cost } };
     holdTravellers(gs, f, q.eta_day);
     if (f.tech != .none) {
-        for (gs.units.values()) |*u| if (u.tech == f.tech) {
+        for (gs.units.values()) |*u| if (u.ownedByPlayer() and u.tech == f.tech) {
             u.tech = .none;
         };
         for (gs.artillery_formations.values()) |*other| if (other.id != f.id and other.tech == f.tech) {
@@ -725,5 +725,5 @@ test "fixed seed field dispatch, diversion and arrival script has a pinned diges
     try artillery.validate(&gs);
     try std.testing.expect(first.artillery_freight_cost > 0);
     try std.testing.expectEqual(dom.Placement{ .company = fx.company }, gs.artillery_formations.get(fx.formation).?.placement);
-    try std.testing.expectEqual(@as(u64, 8277212803837021655), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 4943685804367916144), digest.stateHash(&gs));
 }

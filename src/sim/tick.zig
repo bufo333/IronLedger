@@ -512,7 +512,7 @@ fn runSupplyConsumption(gs: *GameState) !void {
     var fit = gs.forces.iterator();
     while (fit.next()) |fentry| {
         const f = fentry.value_ptr;
-        if (f.echelon != .company or posture.isCompanyHome(gs, f.id) or f.return_eta_day != null) continue;
+        if (!f.ownedByPlayer() or f.echelon != .company or posture.isCompanyHome(gs, f.id) or f.return_eta_day != null) continue;
         const c = gs.deploymentContract(f.id);
         // Idling with no known world: no market to buy from.
         if (c == null and f.location_planet == null) continue;

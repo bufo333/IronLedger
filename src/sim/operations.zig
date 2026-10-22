@@ -798,7 +798,7 @@ pub fn interventionGate(gs: *GameState, c: *const contract_mod.Contract, op: *co
             var uit = gs.units.iterator();
             while (uit.next()) |entry| {
                 const u = entry.value_ptr;
-                if (gs.companyOf(u.force) != c.assigned_company) continue;
+                if (!u.ownedByPlayer() or gs.companyOf(u.force) != c.assigned_company) continue;
                 if (u.tech == .none) continue;
                 const tech = gs.person(u.tech) orelse continue;
                 if (tech.isAvailable(gs.clock.day_index)) break :blk true;

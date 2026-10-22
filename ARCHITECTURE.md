@@ -266,6 +266,24 @@ cheap, copyable, and impossible to mix up.
   in the save, shown on rosters, AARs, and reports); the outfit name is
   campaign state and its displayed crest comes from the company emblems.
   Deployed companies also hold **local operating funds** (§9.8).
+- **Ownership** — every `Unit` and `Force` carries its owner, a
+  `types.Outfit`: `.player` or `.merc_company` naming one company in
+  `GameState.merc_companies` (docs/p5d-conflict-world-design.md §L, decision
+  P1). Units and forces of every owner share the one `units` and `forces`
+  collections and their ID counters, so every accessor and every player
+  function that takes an id works on either. Player scope is one predicate
+  per kind, `Unit.ownedByPlayer` and `Force.ownedByPlayer`: every rule,
+  query, checklist, rating, payroll, maintenance, repair, carry-bill, supply,
+  transfer, starter and contract walk skips an entity it rejects. Only
+  persistence save and load, the digest, campaign backup and restore,
+  prepared storage copies, `GameState.deinit` and integrity validation see
+  every owner. `commands.execute` refuses a payload `UnitId` or `ForceId`
+  naming another outfit's entity as `UnknownUnit` / `UnknownForce`, the
+  refusal an unknown id gets, so no command reaches it. A unit's force, a
+  force's parent, children and units, and a non-player unit's hull instance
+  share one owner; people and HQs are the player's, so another outfit's unit
+  holds no pilot, tech or berth and its force no commander or supplying HQ.
+  No code path creates a non-player unit or force yet (P5d R2 does).
 - **Contract** — type (one of the 12 AtB types below), employer, enemy,
   planet, dates, financial terms, assigned company, required force size,
   score/success state, generated scenario & event schedule. Every offer and
@@ -1564,8 +1582,8 @@ a test that differs names the first value that did not survive
 (`digest.firstStateDifference`).
 
 **Current format boundary.** New empty stores
-initialize schema 77 transactionally. Existing store and campaign versions
-must both be 77 once the store is open; a schema 71 to 76 store is
+initialize schema 78 transactionally. Existing store and campaign versions
+must both be 78 once the store is open; a schema 71 to 77 store is
 migrated on open (below), older formats (70 included) are refused intact and newer
 formats retain their distinct refusal before persistent mutation. A nonempty unversioned
 database is not a new store, and a current store is validated without healing
@@ -1666,9 +1684,10 @@ campaign holds is not checked: the start year is not saved.
 **Older stores migrate on open** through a chain of migrations, each from
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
-→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76 and v76 → v77; a v72
-store the last five; a v73 store the last four; a v74 store the last three;
-a v75 store the last two; a v76 store only v76 → v77. The whole chain
+→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77 and v77 → v78;
+a v72 store the last six; a v73 store the last five; a v74 store the last
+four; a v75 store the last three; a v76 store the last two; a v77 store
+only v77 → v78. The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
 foreign_key_check` (else `CorruptStore`) and the current schema check
 before COMMIT; any failure rolls back with the file at its original
@@ -1677,13 +1696,16 @@ validates it before its own statements: a malformed or mixed-version store
 is `CorruptStore`, untouched. `ddl_v72` and `index_ddl_v72` are schema
 v72's DDL byte for byte, and `conflict_v73_ddl` is the `conflict` table
 v73 added, and `ddl_v74` and `index_ddl_v74` are schema v74's,
-`ddl_v75` and `index_ddl_v75` schema v75's and `ddl_v76` and
-`index_ddl_v76` schema v76's (a test pins their SHA-256);
+`ddl_v75` and `index_ddl_v75` schema v75's, `ddl_v76` and
+`index_ddl_v76` schema v76's and `ddl_v77` and `index_ddl_v77` schema
+v77's (a test pins their SHA-256);
 `ddl_v71` is derived from `ddl_v72`, `ddl_v73` is v72's plus
 `conflict_v73_ddl`, `ddl_v74` is v73's with `contract` and `conflict` in
 their v74 definitions, `ddl_v75` is v74's plus `news_item`, `ddl_v76` is
 v75's with `merc_company` in its v76 definition plus `merc_hull_arrival`,
-and the current `ddl` and `index_ddl` are v76's unchanged.
+`ddl_v77` and `index_ddl_v77` are v76's unchanged, and the current `ddl`
+and `index_ddl` are v77's plus `merc_company_unit` and `merc_company_force`
+and their `cid` indexes.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -1745,9 +1767,34 @@ and the current `ddl` and `index_ddl` are v76's unchanged.
   documented compatibility value) and sets every campaign and the store to
   77. No table changes; the theme is client state outside every campaign,
   so no gameplay value, id, counter or stream changes.
+- **v77 → v78** (`migrateV77ToV78`). The source check: every v77 table and
+  column (`ddl_v77`), every v77 index (`index_ddl_v77`), neither
+  `merc_company_unit` nor `merc_company_force` nor their indexes, and only
+  v77 campaigns. It creates both tables empty, because every v77 unit and
+  force is the player's, and their `cid` indexes, and sets every campaign
+  and the store to 78. It reads no seed and draws no RNG; every other
+  value, id, counter and stream is unchanged.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v77 and plays on as it would have.
+at v78 and plays on as it would have.
+
+**Unit and force owners** (schema 78; §5 "Ownership"): `merc_company_unit`
+and `merc_company_force` hold one row per unit or force a merc company
+owns, `(cid, unit_id | force_id, merc_company_id)`, keyed by the entity and
+referencing it and its company. A player unit or force has no row; a held
+hull is always the player's and never has one. The load sets each owner
+from its row and refuses, as `CorruptSave`, a value not stored as an
+integer, an id outside 1..`u32`, a row for no unit or force (a held hull
+included), and an owner naming no company; the schema refuses a second row
+for one entity. `validateReferences` then refuses any reference across
+owners: a unit whose force, or a force whose parent, child or listed unit,
+has another owner; another outfit's unit with a pilot, tech or berth, or a
+hull instance not owned by the same company; another outfit's force with a
+commander or supplying HQ; and a player-only record naming another
+outfit's unit or force (a contract's or offer's company or tasked lance, a
+person's force, a bay job, a unit transfer, a refit plan, a held hull's
+lance, a supply policy, a fund courier or standing policy, a ledger
+transaction, a pending event, an artillery placement).
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`

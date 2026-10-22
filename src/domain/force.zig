@@ -175,6 +175,16 @@ pub const Force = struct {
     return_eta_day: ?u32 = null,
     units: std.ArrayListUnmanaged(types.UnitId) = .empty,
     children: std.ArrayListUnmanaged(types.ForceId) = .empty,
+    /// Who owns the force (`types.Outfit`); its units, parent and children
+    /// share it.
+    outfit: types.Outfit = .player,
+
+    /// The player owns this force. The one player-scope test for forces
+    /// (rule 3; ARCHITECTURE.md §5 "Ownership"): every player rule, view
+    /// and command walk of `GameState.forces` skips a force it rejects.
+    pub fn ownedByPlayer(self: *const Force) bool {
+        return self.outfit == .player;
+    }
 
     /// A line lance the battle fields: mek or air.
     pub fn isCombatLance(self: *const Force) bool {

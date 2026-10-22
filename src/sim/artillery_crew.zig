@@ -69,7 +69,7 @@ pub fn crewEligibility(gs: *GameState, f: *const dom.Formation, seat: rules.Seat
     }
     if (!personPresent(gs, p, site)) return error.ArtilleryPersonAbsent;
     if (isSeated(gs, p.id)) return error.ArtilleryPersonSeated;
-    for (gs.units.values()) |u| if (u.tech == p.id) return error.ArtilleryPersonSeated;
+    for (gs.units.values()) |u| if (u.ownedByPlayer() and u.tech == p.id) return error.ArtilleryPersonSeated;
     for (gs.artillery_formations.values()) |carrier| if (carrier.tech == p.id) return error.ArtilleryPersonSeated;
 }
 
