@@ -170,12 +170,13 @@ fn playerForce(gs: *GameState, id: types.ForceId) ?*force_dom.Force {
     return if (f.ownedByPlayer()) f else null;
 }
 
-/// A company id as a view hands it to the posture and home-HQ owners: the
-/// id itself, or `.none` for another outfit's force, which those owners
-/// read exactly as an id naming no force.
+/// A company id as a view hands it to the rule owners: the id itself, or
+/// for another outfit's force the next force id, which names no force (the
+/// loader refuses a counter at or below any force id). Never `.none`: that
+/// is the unassigned pool to `companyOf`, not a missing company.
 fn playerCompanyId(gs: *GameState, id: types.ForceId) types.ForceId {
     const f = gs.force(id) orelse return id;
-    return if (f.ownedByPlayer()) id else .none;
+    return if (f.ownedByPlayer()) id else @enumFromInt(gs.next_force_id);
 }
 
 /// A site as a view hands it on: another outfit's company site becomes a
@@ -12470,6 +12471,11 @@ test "every player view reads the same with another outfit's units and forces pr
         co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
         g.hqs.getPtr(g.seat()).?.funds += artillery.purchasePrice();
         formation = (try commands.execute(g, .{ .buy_artillery = .{ .hq = g.seat(), .offer = g.artillery_offers.items[0].id } })).artillery_formation;
+        // The unassigned pool (company `.none`) holds a ready cargo truck
+        // and an armed mek, so a view that read another outfit's company as
+        // the pool would count them where a missing company counts nothing.
+        _ = try g.addUnit("CGT-3");
+        _ = try g.addUnit("SHD-2H");
     }
     const fx = try campaign_scripts.ForeignOutfitForTest.insert(&twins[0]);
     try std.testing.expectEqual(fx, campaign_scripts.ForeignOutfitForTest.reserve(&twins[1]));
