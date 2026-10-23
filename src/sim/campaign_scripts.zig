@@ -164,8 +164,14 @@ pub fn hqForTest(gs: *GameState, planet_key: []const u8) !types.HqId {
 /// leave them alone (ARCHITECTURE.md §5 "Ownership"): the first merc
 /// company's company force, a lance under it, and two of its units in the
 /// lance, each embodying a hull from the company's roster — one damaged
-/// (armour 60, one damaged slot), one destroyed.
+/// (armour 60, one damaged slot), one destroyed. The company force holds
+/// local funds and field stores of medical supplies and armor, so a read
+/// that reaches its treasury or stock differs from one naming no force.
 pub const ForeignOutfitForTest = struct {
+    pub const local_funds: types.CBills = 250_000;
+    pub const medical_supplies: u32 = 7;
+    pub const armor: u32 = 11;
+
     company: types.MercCompanyId,
     force: types.ForceId,
     lance: types.ForceId,
@@ -192,7 +198,9 @@ pub const ForeignOutfitForTest = struct {
         const alloc = gs.allocator();
         const outfit: types.Outfit = .{ .merc_company = fx.company };
         const hulls = gs.merc_company_rosters.get(fx.company).?.items[0..2];
-        try gs.forces.put(alloc, fx.force, .{ .id = fx.force, .name = "Foreign Company", .echelon = .company, .outfit = outfit });
+        try gs.forces.put(alloc, fx.force, .{ .id = fx.force, .name = "Foreign Company", .echelon = .company, .outfit = outfit, .local_funds = local_funds });
+        try gs.addStock(.{ .company = fx.force }, "medical_supplies", medical_supplies);
+        try gs.addStock(.{ .company = fx.force }, "armor", armor);
         try gs.forces.put(alloc, fx.lance, .{ .id = fx.lance, .parent = fx.force, .name = "Foreign Lance", .echelon = .lance, .outfit = outfit });
         try gs.force(fx.force).?.children.append(alloc, fx.lance);
         for (fx.units, hulls, 0..) |id, hull, i| {

@@ -178,13 +178,18 @@ fn playerCompanyId(gs: *GameState, id: types.ForceId) types.ForceId {
     return if (f.ownedByPlayer()) id else .none;
 }
 
-/// A site as a view reads its stock: another outfit's company site holds
-/// nothing, as a company site naming no force.
-fn playerStock(gs: *GameState, site: types.Site) ?*const std.StringArrayHashMapUnmanaged(u32) {
+/// A site as a view hands it on: another outfit's company site becomes a
+/// company site naming no force, so its stock and plan read as nothing.
+fn playerSite(gs: *GameState, site: types.Site) types.Site {
     return switch (site) {
-        .company => |id| if (playerForce(gs, id)) |f| &f.stock else null,
-        else => gs.stockMap(site),
+        .company => |id| .{ .company = playerCompanyId(gs, id) },
+        else => site,
     };
+}
+
+/// A site's stock as a view reads it (`playerSite`).
+fn playerStock(gs: *GameState, site: types.Site) ?*const std.StringArrayHashMapUnmanaged(u32) {
+    return gs.stockMap(playerSite(gs, site));
 }
 
 // ------------------------------------------------------------------ status
@@ -2287,10 +2292,11 @@ pub fn neededMunitions(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]
 /// Stock at one site as a table: part, quantity, tonnage. Lines a site is
 /// expected to hold (provisions, medical, armor, the munitions its
 /// company's weapons fire) stay listed at zero, in red, instead of vanishing.
-pub fn stockTable(alloc: Alloc, gs: *GameState, site: types.Site) ![]const []const u8 {
+pub fn stockTable(alloc: Alloc, gs: *GameState, view_site: types.Site) ![]const []const u8 {
     const part_mod = @import("../domain/part.zig");
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const stock = playerStock(gs, site);
+    const site = playerSite(gs, view_site);
+    const stock = gs.stockMap(site);
     const stock_cols: []const table.Col = &.{ .{ .name = "part" }, .{ .name = "qty", .justify = .right }, .{ .name = "tons", .justify = .right }, .{ .name = "kind" } };
     var srows: std.ArrayListUnmanaged(table.Row) = .empty;
     var total: u32 = 0;
@@ -3002,7 +3008,7 @@ pub fn marketBoards(alloc: Alloc, gs: *GameState) ![]MarketBoard {
     var raw_id: u32 = 1;
     while (raw_id < gs.next_force_id) : (raw_id += 1) {
         const company: types.ForceId = @enumFromInt(raw_id);
-        const force = gs.force(company) orelse continue;
+        const force = playerForce(gs, company) orelse continue;
         const contract = gs.deploymentContract(company) orelse continue;
         if (force.echelon == .company and contract.status == .active) {
             try boards.append(alloc, .{ .company = company });
@@ -8139,8 +8145,12 @@ pub fn demandLines(alloc: Alloc, gs: *GameState) ![]const []const u8 {
 // ---- reads the terminal client makes instead of touching GameState ----
 
 /// The HQ's own funds (the Market title and the upgrade note quote it).
+/// Another outfit's company treasury reads as one naming no force.
 pub fn balance(gs: *GameState, t: state_mod.Treasury) types.CBills {
-    return gs.treasuryBalance(t);
+    return gs.treasuryBalance(switch (t) {
+        .company => |id| .{ .company = playerCompanyId(gs, id) },
+        else => t,
+    });
 }
 
 /// Stock of one part at a site (pickers size their quantity forms by it).
@@ -12444,8 +12454,9 @@ test "a news row whose day lies before the calendar's first date is corrupt, not
 test "every player view reads the same with another outfit's units and forces present as without them, and reads their ids as unknown ones" {
     // ARCHITECTURE.md §5 "Ownership": each view below walks units or forces
     // and admits only the player's, or resolves a unit or force id to the
-    // player's only. Twin A holds another outfit's company force, lance and
-    // two units (one damaged, one wrecked); twin B only advanced its
+    // player's only. Twin A holds another outfit's company force (with local
+    // funds and field stores), lance and two units (one damaged, one
+    // wrecked); twin B only advanced its
     // counters, so every id agrees and A's foreign ids name nothing in B.
     // Both hold a pooled artillery carrier, so its company picker walks.
     const commands = @import("commands.zig");
@@ -12598,6 +12609,11 @@ test "every player view reads the same with another outfit's units and forces pr
         struct {
             fn run(_: Alloc, gs: *GameState, _: Ctx) !?[]const u8 {
                 return outfitEmblem(gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]MarketBoard {
+                return marketBoards(al, gs);
             }
         },
         struct {
@@ -12759,6 +12775,33 @@ test "every player view reads the same with another outfit's units and forces pr
         struct {
             fn run(al: Alloc, gs: *GameState, c: Ctx) ![]types.ForceId {
                 return combatLances(al, gs, c.co);
+            }
+        },
+        // The views taking a treasury, and a stock line the other outfit's
+        // company holds.
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.CBills {
+                return balance(gs, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return treasuryLabel(al, gs, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Ledger {
+                return ledger(al, gs, .{ .company = c.co }, 30, 20);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !?state_mod.StandingPolicy {
+                return policyFor(gs, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !u32 {
+                return stockCount(gs, .{ .company = c.co }, "medical_supplies");
             }
         },
     };

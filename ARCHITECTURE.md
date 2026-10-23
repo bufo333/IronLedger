@@ -280,7 +280,8 @@ cheap, copyable, and impossible to mix up.
   every owner. `commands.execute` refuses a payload `UnitId` or `ForceId`
   naming another outfit's entity as `UnknownUnit` / `UnknownForce`, the
   refusal an unknown id gets, so no command reaches it. Likewise every query
-  taking a unit, force or company-site id resolves it to the player's only,
+  taking a unit, force, company-site or company-treasury id resolves it to
+  the player's only,
   so a view reads another outfit's id exactly as an unknown one. A unit's force, a
   force's parent, children and units, and a non-player unit's hull instance
   share one owner; people and HQs are the player's, so another outfit's unit
