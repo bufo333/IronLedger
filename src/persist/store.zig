@@ -14898,8 +14898,16 @@ test "a broken owner row, an owner naming no company, and a reference across own
         .{ .name = "a unit owner naming no company", .sql = "PRAGMA foreign_keys=OFF; UPDATE merc_company_unit SET merc_company_id = 4000000" },
         .{ .name = "a unit owner row whose unit is stored as a fraction", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_unit SET unit_id = unit_id + 0.5" },
         .{ .name = "a force owner of company 0", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = 0" },
+        .{ .name = "a force owner of a negative company", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = -1" },
+        .{ .name = "a force owner of a company above u32", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = 4294967296" },
         .{ .name = "a force owner company stored as text", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = 'first'" },
+        .{ .name = "a force owner company stored as a fraction", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = merc_company_id + 0.5" },
         .{ .name = "a force owner naming no company", .sql = "PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET merc_company_id = 4000000" },
+        .{ .name = "a force owner row whose force is stored as a fraction", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET force_id = force_id + 0.5" },
+        // A second row for one entity, in a table rebuilt without the key
+        // that refuses it (rules 47, 50): the loader still refuses it.
+        .{ .name = "a second owner row for one unit", .sql = "CREATE TABLE loose AS SELECT * FROM merc_company_unit; DROP TABLE merc_company_unit; ALTER TABLE loose RENAME TO merc_company_unit; INSERT INTO merc_company_unit SELECT * FROM merc_company_unit WHERE unit_id = (SELECT min(unit_id) FROM merc_company_unit)" },
+        .{ .name = "a second owner row for one force", .sql = "CREATE TABLE loose AS SELECT * FROM merc_company_force; DROP TABLE merc_company_force; ALTER TABLE loose RENAME TO merc_company_force; INSERT INTO merc_company_force SELECT * FROM merc_company_force WHERE force_id = (SELECT min(force_id) FROM merc_company_force)" },
         // References across owners (validateOutfits).
         .{ .name = "a foreign unit in a player lance", .sql = try std.fmt.bufPrintZ(&sql[2], "UPDATE unit SET force = {d} WHERE id = {d}", .{ @intFromEnum(owned.lance), foreign_unit }) },
         .{ .name = "a player lance listing a foreign unit", .sql = try std.fmt.bufPrintZ(&sql[3], "UPDATE force_unit SET force_id = {d} WHERE unit_id = {d}", .{ @intFromEnum(owned.lance), foreign_unit }) },

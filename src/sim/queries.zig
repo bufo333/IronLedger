@@ -152,7 +152,39 @@ pub fn hqName(alloc: Alloc, gs: *GameState, id: types.HqId) ![]const u8 {
 }
 
 pub fn forceName(alloc: Alloc, gs: *GameState, id: types.ForceId) ![]const u8 {
-    return if (gs.forces.getPtr(id)) |f| table.plain(alloc, f.name) else "—";
+    return if (playerForce(gs, id)) |f| table.plain(alloc, f.name) else "—";
+}
+
+/// The player's unit `id`, or null for an id naming no unit or another
+/// outfit's: every view taking a unit id resolves it here, so it reads
+/// another outfit's unit as an id it does not know (ARCHITECTURE.md §5
+/// "Ownership").
+fn playerUnit(gs: *GameState, id: types.UnitId) ?*unit_mod.Unit {
+    const u = gs.unit(id) orelse return null;
+    return if (u.ownedByPlayer()) u else null;
+}
+
+/// `playerUnit` for a force id.
+fn playerForce(gs: *GameState, id: types.ForceId) ?*force_dom.Force {
+    const f = gs.force(id) orelse return null;
+    return if (f.ownedByPlayer()) f else null;
+}
+
+/// A company id as a view hands it to the posture and home-HQ owners: the
+/// id itself, or `.none` for another outfit's force, which those owners
+/// read exactly as an id naming no force.
+fn playerCompanyId(gs: *GameState, id: types.ForceId) types.ForceId {
+    const f = gs.force(id) orelse return id;
+    return if (f.ownedByPlayer()) id else .none;
+}
+
+/// A site as a view reads its stock: another outfit's company site holds
+/// nothing, as a company site naming no force.
+fn playerStock(gs: *GameState, site: types.Site) ?*const std.StringArrayHashMapUnmanaged(u32) {
+    return switch (site) {
+        .company => |id| if (playerForce(gs, id)) |f| &f.stock else null,
+        else => gs.stockMap(site),
+    };
 }
 
 // ------------------------------------------------------------------ status
@@ -2031,7 +2063,7 @@ pub fn companyDamage(alloc: Alloc, gs: *GameState, company: types.ForceId) !Comp
 /// Detail lines for one hull.
 pub fn hull(alloc: Alloc, gs: *GameState, uid: types.UnitId) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const u = gs.unit(uid) orelse return out.toOwnedSlice(alloc);
+    const u = playerUnit(gs, uid) orelse return out.toOwnedSlice(alloc);
     const ch = chassis_mod.find(u.chassis_key);
     try out.append(alloc, try std.fmt.allocPrint(alloc, "{{a}}#{d} {s} {s}{{/}}  {d}t · quality {s} · armor {s} · status {s} · value {s}", .{
         @intFromEnum(uid), u.chassis_key, if (ch) |c| c.name else "?", if (ch) |c| c.tonnage else 0, @tagName(u.quality), try armorBar(alloc, u.armor_pct), @tagName(u.status), try money(alloc, u.purchase_price),
@@ -2065,7 +2097,7 @@ pub fn hull(alloc: Alloc, gs: *GameState, uid: types.UnitId) ![]const []const u8
 /// bridge so neither the TUI nor the REPL reconstructs it inline — rule 3/20).
 /// Returns `.none` when the unit is unknown or has no linked instance.
 pub fn hullInstanceForUnit(gs: *GameState, uid: types.UnitId) types.HullInstanceId {
-    const u = gs.unit(uid) orelse return .none;
+    const u = playerUnit(gs, uid) orelse return .none;
     return u.hull_instance_id;
 }
 
@@ -2258,11 +2290,7 @@ pub fn neededMunitions(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]
 pub fn stockTable(alloc: Alloc, gs: *GameState, site: types.Site) ![]const []const u8 {
     const part_mod = @import("../domain/part.zig");
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const stock: ?*const std.StringArrayHashMapUnmanaged(u32) = switch (site) {
-        .outfit => &gs.spare_parts,
-        .hq => |id| if (gs.hqs.getPtr(id)) |h| &h.stock else null,
-        .company => |id| if (gs.forces.getPtr(id)) |f| &f.stock else null,
-    };
+    const stock = playerStock(gs, site);
     const stock_cols: []const table.Col = &.{ .{ .name = "part" }, .{ .name = "qty", .justify = .right }, .{ .name = "tons", .justify = .right }, .{ .name = "kind" } };
     var srows: std.ArrayListUnmanaged(table.Row) = .empty;
     var total: u32 = 0;
@@ -2420,11 +2448,7 @@ fn siteLines(alloc: Alloc, gs: *GameState, out: *std.ArrayListUnmanaged([]const 
     try out.append(alloc, try std.fmt.allocPrint(alloc, "{s}  {s}{s}{{/}} {d}t / {d}t", .{ title, mk, table.bar(&bar_buf, tons, cap), tons, cap }));
     var line: std.ArrayListUnmanaged(u8) = .empty;
     try line.appendSlice(alloc, "   ");
-    const stock: ?*const std.StringArrayHashMapUnmanaged(u32) = switch (site) {
-        .outfit => &gs.spare_parts,
-        .hq => |id| if (gs.hqs.getPtr(id)) |h| &h.stock else null,
-        .company => |id| if (gs.forces.getPtr(id)) |f| &f.stock else null,
-    };
+    const stock = playerStock(gs, site);
     if (stock) |m| {
         var it = m.iterator();
         var n: usize = 0;
@@ -4242,7 +4266,7 @@ pub const InstallCandidate = struct {
 pub fn installCandidates(alloc: Alloc, gs: *GameState, uid: types.UnitId) ![]InstallCandidate {
     const part_mod = @import("../domain/part.zig");
     var out: std.ArrayListUnmanaged(InstallCandidate) = .empty;
-    const u = gs.unit(uid) orelse return out.toOwnedSlice(alloc);
+    const u = playerUnit(gs, uid) orelse return out.toOwnedSlice(alloc);
     const home = gs.homeHqFor(u.force);
     for (part_mod.catalog) |p| {
         if (!p.mountable()) continue;
@@ -4271,7 +4295,7 @@ pub const InstallLocation = struct {
 /// (a trial validation on top of the current plan).
 pub fn installLocations(alloc: Alloc, gs: *GameState, uid: types.UnitId, part_key: []const u8) ![]InstallLocation {
     var out: std.ArrayListUnmanaged(InstallLocation) = .empty;
-    if (gs.unit(uid) == null) return out.toOwnedSlice(alloc);
+    if (playerUnit(gs, uid) == null) return out.toOwnedSlice(alloc);
     inline for (@typeInfo(meklab.Location).@"enum".fields) |f| {
         const loc: meklab.Location = @enumFromInt(f.value);
         const r = refit_m.tryInstall(gs, alloc, uid, loc, part_key) catch return out.toOwnedSlice(alloc);
@@ -4373,7 +4397,7 @@ fn slotKindFromMount(mount: part_dom.MountType) SlotKind {
 /// loadout rows expanded to one row per crit (multi-crit parts carry a
 /// group_index/group_count counter), then free rows. Pure, allocator-owned.
 pub fn labLayout(alloc: Alloc, gs: *GameState, uid: types.UnitId) ![]LocationBox {
-    const u = gs.unit(uid) orelse return &.{};
+    const u = playerUnit(gs, uid) orelse return &.{};
     const design = chassis_mod.find(u.chassis_key) orelse return &.{};
     if (u.kind != .mek) return &.{};
 
@@ -4608,7 +4632,7 @@ pub fn partsFittingLocation(alloc: Alloc, gs: *GameState, uid: types.UnitId, loc
 /// catalogue loadout (a "custom variant"). Pure read — no persistence.
 /// The marker survives save/load because it is derived from the persisted slots.
 pub fn variantMarker(gs: *GameState, uid: types.UnitId) bool {
-    const u = gs.unit(uid) orelse return false;
+    const u = playerUnit(gs, uid) orelse return false;
     const design = chassis_mod.find(u.chassis_key) orelse return false;
     // Count live non-structure slots.
     var live_count: usize = 0;
@@ -4665,7 +4689,7 @@ pub fn lab(alloc: Alloc, gs: *GameState, uid: types.UnitId) !Lab {
     var budget: std.ArrayListUnmanaged([]const u8) = .empty;
     var mounts: std.ArrayListUnmanaged(MountRow) = .empty;
     var plan: std.ArrayListUnmanaged([]const u8) = .empty;
-    const u = gs.unit(uid) orelse return .{ .title = "no hull", .budget = &.{}, .mounts = &.{}, .plan = &.{}, .legal = true, .meks = meks };
+    const u = playerUnit(gs, uid) orelse return .{ .title = "no hull", .budget = &.{}, .mounts = &.{}, .plan = &.{}, .legal = true, .meks = meks };
     const design = chassis_mod.find(u.chassis_key) orelse return .{ .title = "unknown chassis", .budget = &.{}, .mounts = &.{}, .plan = &.{}, .legal = true, .meks = meks };
     const custom = variantMarker(gs, uid);
     const title = try std.fmt.allocPrint(alloc, "#{d} {s}{s} {s} · {d}t", .{ @intFromEnum(uid), design.key, if (custom) "*" else "", design.name, design.tonnage });
@@ -6123,7 +6147,8 @@ pub const unassign_pick_cols: []const table.Col = &.{ .{ .name = "slot" }, .{ .n
 pub const part_pick_cols: []const table.Col = &.{ .{ .name = "part" }, .{ .name = "name" }, .{ .name = "cost", .justify = .right }, .{ .name = "tons", .justify = .right }, .{ .name = "on hand", .justify = .right }, .{ .name = "source" } };
 
 /// Where a company stands, in a few words (`posture.companyPosture`).
-pub fn companyStands(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]const u8 {
+pub fn companyStands(alloc: Alloc, gs: *GameState, id: types.ForceId) ![]const u8 {
+    const company = playerCompanyId(gs, id);
     return switch (posture.companyPosture(gs, company)) {
         .en_route, .deployed => |c| std.fmt.allocPrint(alloc, "on contract, {s}", .{planetName(c.planet_key)}),
         .returning => "in transit home",
@@ -6164,7 +6189,7 @@ pub fn companyChoices(alloc: Alloc, gs: *GameState, what: enum { unit, person, s
             from_key = h.planet_key;
         },
         .unit => {
-            u = gs.unit(@enumFromInt(subject)) orelse return out.toOwnedSlice(alloc);
+            u = playerUnit(gs, @enumFromInt(subject)) orelse return out.toOwnedSlice(alloc);
             from = gs.companyOf(u.?.force);
             blocked = @import("toe.zig").transferBlock(gs, u.?) orelse "";
         },
@@ -6257,7 +6282,7 @@ pub fn hqChoices(alloc: Alloc, gs: *GameState, person_id: types.PersonId) ![]Pic
 pub fn crewChoices(alloc: Alloc, gs: *GameState, unit_id: types.UnitId) ![]PickRow {
     var out: std.ArrayListUnmanaged(PickRow) = .empty;
     const unit_dom = @import("../domain/unit.zig");
-    const u = gs.unit(unit_id) orelse return out.toOwnedSlice(alloc);
+    const u = playerUnit(gs, unit_id) orelse return out.toOwnedSlice(alloc);
     const own = gs.companyOf(u.force);
     const pilot_role = unit_dom.crewRoleFor(u.kind);
     const tech_role = unit_dom.techRoleFor(u.kind);
@@ -6312,7 +6337,7 @@ pub fn crewChoices(alloc: Alloc, gs: *GameState, unit_id: types.UnitId) ![]PickR
 /// What can be cleared from a hull: its pilot, its tech, or both.
 pub fn unassignChoices(alloc: Alloc, gs: *GameState, unit_id: types.UnitId) ![]PickRow {
     var out: std.ArrayListUnmanaged(PickRow) = .empty;
-    const u = gs.unit(unit_id) orelse return out.toOwnedSlice(alloc);
+    const u = playerUnit(gs, unit_id) orelse return out.toOwnedSlice(alloc);
     if (gs.person(u.pilot)) |p| try out.append(alloc, .{ .sel = .{ .slot = .pilot }, .eligible = true, .slot = .pilot, .cells = try table.row(alloc, &.{ "{a}pilot{/}", try std.fmt.allocPrint(alloc, "{s}", .{try personText(alloc, p)}) }) });
     if (gs.person(u.tech)) |t| try out.append(alloc, .{ .sel = .{ .slot = .tech }, .eligible = true, .slot = .tech, .cells = try table.row(alloc, &.{ "{a}tech{/}", try std.fmt.allocPrint(alloc, "{s}", .{try personText(alloc, t)}) }) });
     if (out.items.len == 2) try out.append(alloc, .{ .sel = .{ .slot = .any }, .eligible = true, .slot = .any, .cells = try table.row(alloc, &.{ "{a}both{/}", "" }) });
@@ -6621,7 +6646,7 @@ pub fn partChoices(alloc: Alloc, gs: *GameState, purpose: PartPurpose, site: typ
     const part_mod = @import("../domain/part.zig");
     for (part_mod.catalog) |p| {
         const component = part_mod.isComponent(p.key);
-        const on_hand = gs.stockCount(site, p.key);
+        const on_hand = stockCount(gs, site, p.key);
         const keep = switch (purpose) {
             .order, .keep => true,
             .ship, .sell => on_hand > 0,
@@ -6641,8 +6666,8 @@ pub fn partChoices(alloc: Alloc, gs: *GameState, purpose: PartPurpose, site: typ
     const Ctx = struct { gs: *GameState, site: types.Site, fullest_first: bool };
     std.mem.sort(PickRow, out.items, Ctx{ .gs = gs, .site = site, .fullest_first = purpose == .ship or purpose == .sell }, struct {
         fn lt(c: Ctx, a: PickRow, b: PickRow) bool {
-            const qa = c.gs.stockCount(c.site, a.key);
-            const qb = c.gs.stockCount(c.site, b.key);
+            const qa = stockCount(c.gs, c.site, a.key);
+            const qb = stockCount(c.gs, c.site, b.key);
             if (qa != qb) return if (c.fullest_first) qa > qb else qa < qb;
             return std.mem.lessThan(u8, a.key, b.key);
         }
@@ -7393,7 +7418,7 @@ pub fn backOffice(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]OfficeRow 
 /// the crews without a seat.
 pub fn companyRoster(alloc: Alloc, gs: *GameState, co: types.ForceId) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const f = gs.force(co) orelse return out.toOwnedSlice(alloc);
+    const f = playerForce(gs, co) orelse return out.toOwnedSlice(alloc);
     const day = gs.clock.day_index;
     try out.append(alloc, try std.fmt.allocPrint(alloc, "[{d}] {s} — hulls and crews:", .{ @intFromEnum(co), try table.plain(alloc, f.name) }));
     var uit = gs.units.iterator();
@@ -8008,7 +8033,7 @@ pub fn firstContractPlanet(gs: *GameState) ?[]const u8 {
 }
 
 pub fn companyAtHome(gs: *GameState, company: types.ForceId) bool {
-    return posture.isCompanyHome(gs, company);
+    return posture.isCompanyHome(gs, playerCompanyId(gs, company));
 }
 
 /// "Commander Erik Kalmar (Capellan Confederation, ex-quartermaster: …)".
@@ -8120,7 +8145,8 @@ pub fn balance(gs: *GameState, t: state_mod.Treasury) types.CBills {
 
 /// Stock of one part at a site (pickers size their quantity forms by it).
 pub fn stockCount(gs: *GameState, site: types.Site, key: []const u8) u32 {
-    return gs.stockCount(site, key);
+    const stock = playerStock(gs, site) orelse return 0;
+    return stock.get(key) orelse 0;
 }
 
 /// Where an order lands when no site is under the cursor.
@@ -8130,7 +8156,7 @@ pub fn defaultSite(gs: *GameState) types.Site {
 
 /// A company's home HQ (`.none` for the pool).
 pub fn homeHq(gs: *GameState, company: types.ForceId) types.HqId {
-    return gs.homeHqFor(company);
+    return gs.homeHqFor(playerCompanyId(gs, company));
 }
 
 /// The first HQ founded (the wizard's starter HQ), `.none` before one exists.
@@ -8210,7 +8236,7 @@ pub const SellQuote = struct {
 };
 
 pub fn sellQuote(alloc: Alloc, gs: *GameState, uid: types.UnitId) !?SellQuote {
-    const u = gs.unit(uid) orelse return null;
+    const u = playerUnit(gs, uid) orelse return null;
     const lines = try market_mod.stripParts(alloc, u);
     var buf: std.ArrayListUnmanaged(u8) = .empty;
     for (lines, 0..) |l, i| try buf.print(alloc, "{s}{d}× {s}", .{ if (i > 0) ", " else "", l.qty, l.key });
@@ -8226,8 +8252,10 @@ pub fn hqSaleQuote(gs: *GameState, hq_id: types.HqId) ?HqSaleQuote {
 }
 
 /// Full proceeds of disbanding a company: local funds plus hull sales.
-/// Delegates to the single owner `toe.disbandProceeds` (C11b).
+/// Delegates to the single owner `toe.disbandProceeds` (C11b); another
+/// outfit's force is `UnknownForce`, as an id naming none.
 pub fn disbandQuote(alloc: Alloc, gs: *GameState, company: types.ForceId) !types.CBills {
+    if (playerForce(gs, company) == null) return error.UnknownForce;
     return toe_mod.disbandProceeds(gs, alloc, company);
 }
 
@@ -8258,7 +8286,7 @@ pub const LanceSlot = struct {
 
 pub fn raiseLances(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]LanceSlot {
     var out: std.ArrayListUnmanaged(LanceSlot) = .empty;
-    const co = gs.force(company) orelse return out.toOwnedSlice(alloc);
+    const co = playerForce(gs, company) orelse return out.toOwnedSlice(alloc);
     for (co.children.items) |cid| if (gs.force(cid)) |l| if (l.echelon == .lance) {
         try out.append(alloc, .{ .id = cid, .name = .{ .raw = l.name }, .used = l.units.items.len, .cap = force_dom.lance_size, .full = l.units.items.len >= force_dom.lance_size });
     };
@@ -8269,7 +8297,7 @@ pub fn raiseLances(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]Lanc
 /// task-pick modal (P4e); rule 8: all GameState access goes through queries.
 pub fn combatLances(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]types.ForceId {
     var out: std.ArrayListUnmanaged(types.ForceId) = .empty;
-    const co = gs.force(company) orelse return out.toOwnedSlice(alloc);
+    const co = playerForce(gs, company) orelse return out.toOwnedSlice(alloc);
     for (co.children.items) |cid| {
         if (gs.force(cid)) |l| if (l.isCombatLance()) {
             try out.append(alloc, cid);
@@ -8330,7 +8358,7 @@ pub const LanceChoice = struct { force: types.ForceId, name: []const u8, text: [
 
 pub fn lanceChoices(alloc: Alloc, gs: *GameState, uid: types.UnitId) ![]LanceChoice {
     var out: std.ArrayListUnmanaged(LanceChoice) = .empty;
-    const u = gs.unit(uid) orelse return out.toOwnedSlice(alloc);
+    const u = playerUnit(gs, uid) orelse return out.toOwnedSlice(alloc);
     const co = gs.companyOf(u.force);
     if (co != .none) {
         try lancesOf(alloc, gs, &out, co, u);
@@ -12413,19 +12441,24 @@ test "a news row whose day lies before the calendar's first date is corrupt, not
     try std.testing.expectError(error.CorruptSave, newsRows(a, &gs, newswire_rows));
 }
 
-test "every player view reads the same with another outfit's units and forces present as without them" {
+test "every player view reads the same with another outfit's units and forces present as without them, and reads their ids as unknown ones" {
     // ARCHITECTURE.md §5 "Ownership": each view below walks units or forces
-    // and admits only the player's. Twin A holds another outfit's company
-    // force, lance and two units (one damaged, one wrecked); twin B only
-    // advanced its counters, so every id agrees.
+    // and admits only the player's, or resolves a unit or force id to the
+    // player's only. Twin A holds another outfit's company force, lance and
+    // two units (one damaged, one wrecked); twin B only advanced its
+    // counters, so every id agrees and A's foreign ids name nothing in B.
+    // Both hold a pooled artillery carrier, so its company picker walks.
     const commands = @import("commands.zig");
     const campaign_scripts = @import("campaign_scripts.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7804 }), GameState.init(std.testing.allocator, .{ .seed = 7804 }) };
     defer for (&twins) |*g| g.deinit();
     var co: types.ForceId = .none;
+    var formation: types.ArtilleryFormationId = .none;
     for (&twins) |*g| {
         _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
         co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
+        g.hqs.getPtr(g.seat()).?.funds += artillery.purchasePrice();
+        formation = (try commands.execute(g, .{ .buy_artillery = .{ .hq = g.seat(), .offer = g.artillery_offers.items[0].id } })).artillery_formation;
     }
     const fx = try campaign_scripts.ForeignOutfitForTest.insert(&twins[0]);
     try std.testing.expectEqual(fx, campaign_scripts.ForeignOutfitForTest.reserve(&twins[1]));
@@ -12434,8 +12467,13 @@ test "every player view reads the same with another outfit's units and forces pr
     const lance = g0.force(co).?.children.items[0];
     const unit = g0.force(lance).?.units.items[0];
     const person = g0.unit(unit).?.pilot;
-    const Ctx = struct { co: types.ForceId, hq: types.HqId, unit: types.UnitId, person: types.PersonId };
-    const ctx: Ctx = .{ .co = co, .hq = hq, .unit = unit, .person = person };
+    const part_key = @import("../domain/part.zig").catalog[0].key;
+    const Ctx = struct { co: types.ForceId, lance: types.ForceId, hq: types.HqId, unit: types.UnitId, person: types.PersonId, formation: types.ArtilleryFormationId, part: []const u8 };
+    const player: Ctx = .{ .co = co, .lance = lance, .hq = hq, .unit = unit, .person = person, .formation = formation, .part = part_key };
+    // The other outfit's ids, each in the place of the player's: its damaged
+    // unit with its company and lance, then its wreck with the two swapped.
+    const foreign_damaged: Ctx = .{ .co = fx.force, .lance = fx.lance, .hq = hq, .unit = fx.units[0], .person = person, .formation = formation, .part = part_key };
+    const foreign_wreck: Ctx = .{ .co = fx.lance, .lance = fx.force, .hq = hq, .unit = fx.units[1], .person = person, .formation = formation, .part = part_key };
     const views = .{
         struct {
             fn run(al: Alloc, gs: *GameState, _: Ctx) !Status {
@@ -12533,8 +12571,8 @@ test "every player view reads the same with another outfit's units and forces pr
             }
         },
         struct {
-            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]PickRow {
-                return artilleryCompanyChoices(al, gs, @enumFromInt(1));
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return artilleryCompanyChoices(al, gs, c.formation);
             }
         },
         struct {
@@ -12582,13 +12620,162 @@ test "every player view reads the same with another outfit's units and forces pr
                 return completionCandidates(al, gs);
             }
         },
+        // The views taking a unit, force or company site id.
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return forceName(al, gs, c.lance);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return hull(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.HullInstanceId {
+                return hullInstanceForUnit(gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return neededMunitions(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return stockTable(al, gs, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return siteLabel(al, gs, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]ListingRow {
+                return companyMarket(al, gs, .all, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]ManningRow {
+                return manning(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return liftText(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return readinessLines(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]InstallCandidate {
+                return installCandidates(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]InstallLocation {
+                return installLocations(al, gs, c.unit, c.part);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]LocationBox {
+                return labLayout(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]InstallCandidate {
+                return partsFittingLocation(al, gs, c.unit, .ct);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !bool {
+                return variantMarker(gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Lab {
+                return lab(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return companyStands(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return crewChoices(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return unassignChoices(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return partChoices(al, gs, .sell, .{ .company = c.co });
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !bool {
+                return companyAtHome(gs, c.co);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !u32 {
+                return stockCount(gs, .{ .company = c.co }, c.part);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.HqId {
+                return homeHq(gs, c.co);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !?state_mod.SupplyPolicy {
+                return supplyPolicyFor(gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !?SellQuote {
+                return sellQuote(al, gs, c.unit);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !types.CBills {
+                return disbandQuote(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]LanceSlot {
+                return raiseLances(al, gs, c.co);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]types.ForceId {
+                return combatLances(al, gs, c.co);
+            }
+        },
     };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    inline for (views, 0..) |view, i| {
-        errdefer std.debug.print("view {d}\n", .{i});
+    inline for (views, 0..) |view, i| for ([_]Ctx{ player, foreign_damaged, foreign_wreck }, 0..) |ctx, j| {
+        errdefer std.debug.print("view {d}, ids {d}\n", .{ i, j });
         const with_foreign = view.run(arena.allocator(), &twins[0], ctx);
         const without = view.run(arena.allocator(), &twins[1], ctx);
         if (without) |want| try std.testing.expectEqualDeep(want, try with_foreign) else |err| try std.testing.expectError(err, with_foreign);
+    };
+    // The carrier's company picker offers the player's company and never
+    // the other outfit's.
+    var offers_player = false;
+    for (try artilleryCompanyChoices(arena.allocator(), g0, formation)) |row| {
+        try std.testing.expect(row.sel.company != fx.force);
+        offers_player = offers_player or row.sel.company == co;
     }
+    try std.testing.expect(offers_player);
 }
