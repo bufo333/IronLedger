@@ -939,7 +939,7 @@ pub const Store = struct {
     /// v77 or older the v77 source check and each of `outfit_v78_steps`;
     /// then the v78 source check, the holdings reconstruction and each of
     /// `units_v79_steps`; then the foreign-key check, the current schema
-    /// check and COMMIT.
+    /// check, the campaign load check and COMMIT.
     fn migrationStepCount(from: u32) usize {
         const v71_part: usize = if (from == 71) 1 + personage_v72_steps.len else 0;
         const v72_part: usize = if (from <= 72) 1 + conflict_v73_steps.len else 0;
@@ -948,7 +948,7 @@ pub const Store = struct {
         const v75_part: usize = if (from <= 75) 1 + merc_company_v76_steps.len else 0;
         const v76_part: usize = if (from <= 76) 1 + theme_v77_steps.len else 0;
         const v77_part: usize = if (from <= 77) 1 + outfit_v78_steps.len else 0;
-        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + 2 + units_v79_steps.len + 3;
+        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + 2 + units_v79_steps.len + 4;
     }
 
     /// The migration chain (rule 51; docs/p5d-conflict-world-design.md §J):
@@ -963,7 +963,8 @@ pub const Store = struct {
     /// validates its frozen source format before its own statements, so a
     /// malformed or mixed-version store is `CorruptStore` before any change.
     /// The chain ends with an empty `PRAGMA foreign_key_check` (else
-    /// `CorruptStore`) and the current schema check before COMMIT. Any
+    /// `CorruptStore`), the current schema check and a load of every
+    /// campaign (`requireCampaignsLoad`) before COMMIT. Any
     /// failure rolls back and returns its error with the file still at
     /// `from`. `fault_at` (tests only) fails the chain just before that step
     /// (`migrationStepCount`).
@@ -993,7 +994,28 @@ pub const Store = struct {
         try fault.before();
         try validateCurrentSchema(db);
         try fault.before();
+        try requireCampaignsLoad(db);
+        try fault.before();
         try db.exec("COMMIT");
+    }
+
+    /// Every campaign of the migrated store loads (`load`, rule 47), so a
+    /// source whose rows migrate into a campaign the loader refuses, such
+    /// as a reference that resolves to nothing, is `CorruptStore` and rolled
+    /// back, never committed.
+    fn requireCampaignsLoad(db: sqlite.Db) !void {
+        const store: Store = .{ .db = db };
+        const campaigns = try db.prepare("SELECT id FROM campaign ORDER BY id");
+        defer campaigns.finalize();
+        while (try campaigns.next()) {
+            var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+            defer arena.deinit();
+            var gs = store.load(arena.allocator(), campaigns.int(0)) catch |err| return switch (err) {
+                error.CorruptSave => error.CorruptStore,
+                else => err,
+            };
+            gs.deinit();
+        }
     }
 
     /// Every campaign of the store is at `version`; `CorruptStore` otherwise.
@@ -1199,8 +1221,10 @@ pub const Store = struct {
     /// own company force (ARCHITECTURE.md §5 "Ownership"). The source check:
     /// the store holds every v78 table and column (`ddl_v78`) and index
     /// (`index_ddl_v78`), no merc company owns a unit or force yet (no v78
-    /// producer gives it one), every roster row names a company of its
-    /// campaign, every campaign is at v78, and each campaign's unit and force
+    /// producer gives it one), every roster row names an undissolved company
+    /// of its campaign and a hull no faction roster holds (the v79 load's
+    /// rules for a company's unit, `validateOutfits`), every campaign is at
+    /// v78, and each campaign's unit and force
     /// counters exceed the ids they issued (`requireV78CountersPastIds`);
     /// otherwise `CorruptStore`. Then
     /// `reconstructV79Holdings` for each campaign in id order, and
@@ -1213,9 +1237,15 @@ pub const Store = struct {
         try validateSchema(db, ddl_v78);
         try validateIndexes(db, index_ddl_v78);
         {
-            const present = try db.prepare("SELECT (SELECT count(*) FROM merc_company_unit) + (SELECT count(*) FROM merc_company_force), (SELECT count(*) FROM merc_company_roster r WHERE NOT EXISTS (SELECT 1 FROM merc_company m WHERE m.cid = r.cid AND m.id = r.merc_company_id))");
+            const present = try db.prepare(
+                \\SELECT (SELECT count(*) FROM merc_company_unit) + (SELECT count(*) FROM merc_company_force),
+                \\       (SELECT count(*) FROM merc_company_roster r WHERE NOT EXISTS (SELECT 1 FROM merc_company m WHERE m.cid = r.cid AND m.id = r.merc_company_id)),
+                \\       (SELECT count(*) FROM merc_company_roster r JOIN merc_company m ON m.cid = r.cid AND m.id = r.merc_company_id WHERE m.dissolved_day <> 0),
+                \\       (SELECT count(*) FROM merc_company_roster r JOIN faction_roster f ON f.cid = r.cid AND f.hull_instance_id = r.hull_instance_id)
+            );
             defer present.finalize();
-            if (!try present.next() or present.int(0) != 0 or present.int(1) != 0) return error.CorruptStore;
+            if (!try present.next()) return error.CorruptStore;
+            for ([_]c_int{ 0, 1, 2, 3 }) |column| if (present.int(column) != 0) return error.CorruptStore;
         }
         try requireCampaignsAt(db, 78);
         {
@@ -14814,9 +14844,22 @@ test "a malformed or mixed-version v78 store, and stores outside v71..v79, are r
     try v78CampaignForTest(&gs);
     const first = @intFromEnum(gs.merc_companies.keys()[0]);
     const second = @intFromEnum(gs.merc_companies.keys()[2]);
+    // The lowest unit id below the counter that names no unit: a reference
+    // to it passes the counter check yet resolves to nothing.
+    const probe = try sqlite.Db.open(":memory:");
+    defer probe.close();
+    try saveAsNewForTest(try Store.fromDb(probe), &gs);
+    try downgradeToV78ForTest(probe);
+    const cid = gs.campaign_id;
+    var buf: [256:0]u8 = undefined;
+    const free_unit = try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT MIN(id + 1) FROM unit u WHERE cid = {d} AND NOT EXISTS (SELECT 1 FROM unit v WHERE v.cid = u.cid AND v.id = u.id + 1)", .{cid}));
+    try std.testing.expect(free_unit < try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'", .{cid})));
     const Case = struct { name: []const u8, sql: [:0]const u8, expected: anyerror };
-    var sql: [7][256:0]u8 = undefined;
+    var sql: [10][256:0]u8 = undefined;
     const cases = [_]Case{
+        .{ .name = "a v78 dissolved company still holding roster hulls", .sql = try std.fmt.bufPrintZ(&sql[7], "UPDATE merc_company SET dissolved_day = 1 WHERE id = {d}", .{first}), .expected = error.CorruptStore },
+        .{ .name = "a v78 roster hull a faction also holds", .sql = try std.fmt.bufPrintZ(&sql[8], "INSERT INTO faction_roster SELECT cid, (SELECT max(ord) + 1 FROM faction_roster), 'LC', hull_instance_id FROM merc_company_roster WHERE merc_company_id = {d} ORDER BY ord LIMIT 1", .{first}), .expected = error.CorruptStore },
+        .{ .name = "a v78 unit reference below the counter naming no unit", .sql = try std.fmt.bufPrintZ(&sql[9], "INSERT INTO unit_transfer (cid, ord, unit, to_company, eta) VALUES ({d}, 1000, {d}, 0, 0)", .{ cid, free_unit }), .expected = error.CorruptStore },
         .{ .name = "a v78 store missing its roster table", .sql = "DROP TABLE merc_company_roster", .expected = error.CorruptStore },
         .{ .name = "a v78 store missing its roster index", .sql = "DROP INDEX ix_merc_company_roster_cid", .expected = error.CorruptStore },
         .{ .name = "a v78 roster hull that is not active", .sql = try std.fmt.bufPrintZ(&sql[0], "UPDATE hull_instance SET status = 'permanently_destroyed' WHERE id = (SELECT hull_instance_id FROM merc_company_roster WHERE merc_company_id = {d} ORDER BY ord LIMIT 1)", .{first}), .expected = error.CorruptStore },

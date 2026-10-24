@@ -1714,10 +1714,13 @@ and v78 → v79; a v72 store the last seven; a v73 store the last six; a v74
 store the last five; a v75 store the last four; a v76 store the last three;
 a v77 store the last two; a v78 store only v78 → v79. The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
-foreign_key_check` (else `CorruptStore`) and the current schema check
-before COMMIT; any failure rolls back with the file at its original
-version. Each migration keeps a frozen definition of its source format and
-validates it before its own statements: a malformed or mixed-version store
+foreign_key_check` (else `CorruptStore`), the current schema check and a
+load of every campaign (`requireCampaignsLoad`: a campaign the loader
+refuses, such as one with a reference that resolves to nothing, is
+`CorruptStore`) before COMMIT; any failure rolls back with the file at its
+original version. Each migration keeps a frozen definition of its source
+format and validates it before its own statements: a malformed or
+mixed-version store
 is `CorruptStore`, untouched. `ddl_v72` and `index_ddl_v72` are schema
 v72's DDL byte for byte, and `conflict_v73_ddl` is the `conflict` table
 v73 added, and `ddl_v74` and `index_ddl_v74` are schema v74's,
@@ -1803,7 +1806,9 @@ without `merc_company_roster` and its index.
 - **v78 → v79** (`migrateV78ToV79`). The source check: every v78 table and
   column (`ddl_v78`), every v78 index (`index_ddl_v78`), no merc company's
   unit or force yet (no v78 producer made one), every `merc_company_roster`
-  row naming a company of its campaign, only v78 campaigns, and each
+  row naming an undissolved company of its campaign and a hull no
+  `faction_roster` holds (the v79 load's rules for a company's unit), only
+  v78 campaigns, and each
   campaign's `next_unit_id` and `next_force_id` past every unit or force id
   it stores or references (`requireV78CountersPastIds`), so no created id
   collides with a row or adopts a dangling reference. Then, per
