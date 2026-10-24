@@ -714,7 +714,9 @@ test "insolvency holds the turn; bankruptcy ends the campaign" {
     try std.testing.expectEqual(@as(usize, 0), gs.loans.items.len);
     // Selling a hull raises money; disbanding the company raises the rest.
     const before = gs.funds;
-    const uid = gs.units.keys()[0];
+    const uid = for (gs.units.values()) |u| {
+        if (u.ownedByPlayer()) break u.id;
+    } else return error.TestUnexpectedResult;
     _ = try commands.execute(&gs, .{ .sell_unit = uid });
     try std.testing.expect(gs.funds > before);
     try std.testing.expect(gs.unit(uid) == null);

@@ -221,7 +221,8 @@ prerequisite for all of it.
 - **P3e.3 — Faction and merc-company roster persistence.** The roster collections,
   `field_persistence` entries, digest coverage, and golden round-trip proof; schema
   change. The world-actor entity split renamed the planned rival roster to
-  `merc_company_rosters` before delivery.
+  `merc_company_rosters` before delivery; P5d R2 removed it, a merc company's
+  hulls being its units (ARCHITECTURE.md §5 "Ownership").
 - **P3e.4 — Campaign-start roster seeding.** Deterministic `src/gen/` seeding from the
   campaign seed, the RAT (`rat.zon`) and the faction manufacturing data; named RNG
   stream; pure core.
@@ -399,7 +400,8 @@ by arc events; arcs select from this existing pool (§8.B).
 **What changes relative to P3e.4:** P3e.4 seeds only faction pools and explicitly defers
 rival/company seeding ("no rivals exist at campaign creation"). Under this model the founding
 path additionally (a) instantiates the fixed set of `MercCompany` identities and (b) seeds
-each company's hull pool into `merc_company_rosters` (the renamed collection, §8.F). The P4i
+each company's hull pool — since P5d R2 as its units in its own company force
+(ARCHITECTURE.md §5 "Ownership"), no longer the §8.F collection. The P4i
 arc system then attaches `Rival` overlays to these pre-existing companies rather than minting
 new ones.
 
@@ -413,8 +415,8 @@ OpFor has three sources; a contract draws from one per its kind and arc (`Contra
   `guerrilla_warfare`, `diversionary_raid`, `objective_raid`, `recon_raid`,
   `extraction_raid`): drawn from `faction_rosters[enemy_key]`.
 - **Merc companies** — when an arc/story selects a world merc company as the OpFor (a
-  "rival" contract, i.e. `arc_key`/`rival_ids` populated): drawn from that company's pool
-  in `merc_company_rosters`.
+  "rival" contract, i.e. `arc_key`/`rival_ids` populated): drawn from that company's pool,
+  the hulls of its units that stand in the line (P5d R2).
 - **Pirates / bandits / non-aligned** — `pirate_hunting`, and any contract whose
   `enemy_key == "PER"`: drawn from the `PER` faction pool in `faction_rosters["PER"]`, which
   is seeded at campaign creation by `seedPirateRoster` (P3e.5b-1, §8.C; the pool is persisted
@@ -432,6 +434,10 @@ abstract RAT-roll when no faction rosters are seeded (existing tests unaffected)
 P3e.5b-3b (sim/p3e-5b-3b-salvage-link): `SalvageCandidate.hull_instance_id` links pool-path candidates to real drawn hulls; `takeSalvage` transfers the existing instance to the player (chosen) or finalises it as permanently_destroyed (unchosen); salvage decision is mandatory on the pool path (turn-blocking); exchange clause routes destroyed drawn hulls to employer faction immediately; contract-ending held-field salvage queues even when the contract completed in the same engagement. Shipped schema v55.
 
 ### §8.F What P3e.3's `rival_rosters` becomes (rename/rekey inventory)
+
+**Changed by P5d R2:** the renamed collection is gone; a merc company's hulls are its units
+in its own company force (ARCHITECTURE.md §5 "Ownership"), and schema v79 dropped
+`merc_company_roster`. The rest of this section records the rename as it was planned.
 
 **Rename target (proposed): `merc_company_rosters`, rekeyed `RivalId → MercCompanyId`.**
 The exact field token is confirmed at the entity-split increment; the name must read as

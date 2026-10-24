@@ -1197,7 +1197,7 @@ test "abilities are bought with XP at a training ground and change the battle ma
     const co = (try commands.execute(&gs, .{ .new_company = "Alpha" })).created_force;
     const mek = blk: {
         var it = gs.units.iterator();
-        while (it.next()) |e| if (e.value_ptr.kind == .mek) break :blk e.value_ptr;
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.kind == .mek) break :blk e.value_ptr;
         unreachable;
     };
     const pilot = gs.person(mek.pilot).?;
@@ -1223,7 +1223,7 @@ test "trainAbility OOM leaves xp and abilities unchanged" {
     _ = try commands.execute(&gs, .{ .new_company = "Alpha" });
     const pilot = blk: {
         var it = gs.units.iterator();
-        while (it.next()) |e| if (e.value_ptr.kind == .mek) break :blk gs.person(e.value_ptr.pilot).?;
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.kind == .mek) break :blk gs.person(e.value_ptr.pilot).?;
         unreachable;
     };
     pilot.xp = 100;

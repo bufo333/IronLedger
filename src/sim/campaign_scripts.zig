@@ -161,34 +161,42 @@ pub fn hqForTest(gs: *GameState, planet_key: []const u8) !types.HqId {
 }
 
 /// Another outfit's entities for tests that prove the player's systems
-/// leave them alone (ARCHITECTURE.md §5 "Ownership"): the first merc
-/// company's company force, a lance under it, and two of its units in the
-/// lance, each embodying a hull from the company's roster — one damaged
-/// (armour 60, one damaged slot), one destroyed. The company force holds
-/// local funds and field stores of medical supplies and armor, so a read
-/// that reaches its treasury or stock differs from one naming no force.
+/// leave them alone (ARCHITECTURE.md §5 "Ownership"): beside the first merc
+/// company's seeded units, a lance under its company force holding two more
+/// of its units, each embodying a new hull it owns — one damaged (armour 60,
+/// one damaged slot) and mothballed, one destroyed. Neither stands in the
+/// line, so the company's strength, pool and procurement are unchanged. The
+/// company force holds local funds and field stores of medical supplies and
+/// armor, so a read that reaches its treasury or stock differs from one
+/// naming no force.
 pub const ForeignOutfitForTest = struct {
     pub const local_funds: types.CBills = 250_000;
     pub const medical_supplies: u32 = 7;
     pub const armor: u32 = 11;
+    const chassis_key = "SHD-2H";
 
     company: types.MercCompanyId,
     force: types.ForceId,
     lance: types.ForceId,
     units: [2]types.UnitId,
+    hulls: [2]types.HullInstanceId,
 
     /// Take the fixture's ids from the counters without inserting anything,
     /// so a twin advances its counters exactly as `insert` does.
     pub fn reserve(gs: *GameState) ForeignOutfitForTest {
+        const company = gs.merc_companies.keys()[0];
         const first_unit = gs.next_unit_id;
-        const first_force = gs.next_force_id;
+        const first_hull = gs.next_hull_instance_id;
+        const lance: types.ForceId = @enumFromInt(gs.next_force_id);
         gs.next_unit_id += 2;
-        gs.next_force_id += 2;
+        gs.next_force_id += 1;
+        gs.next_hull_instance_id += 2;
         return .{
-            .company = gs.merc_companies.keys()[0],
-            .force = @enumFromInt(first_force),
-            .lance = @enumFromInt(first_force + 1),
+            .company = company,
+            .force = @import("rivals.zig").mercCompanyForce(gs, company).?,
+            .lance = lance,
             .units = .{ @enumFromInt(first_unit), @enumFromInt(first_unit + 1) },
+            .hulls = .{ @enumFromInt(first_hull), @enumFromInt(first_hull + 1) },
         };
     }
 
@@ -197,22 +205,21 @@ pub const ForeignOutfitForTest = struct {
         const fx = reserve(gs);
         const alloc = gs.allocator();
         const outfit: types.Outfit = .{ .merc_company = fx.company };
-        const hulls = gs.merc_company_rosters.get(fx.company).?.items[0..2];
-        try gs.forces.put(alloc, fx.force, .{ .id = fx.force, .name = "Foreign Company", .echelon = .company, .outfit = outfit, .local_funds = local_funds });
+        gs.force(fx.force).?.local_funds = local_funds;
         try gs.addStock(.{ .company = fx.force }, "medical_supplies", medical_supplies);
         try gs.addStock(.{ .company = fx.force }, "armor", armor);
         try gs.forces.put(alloc, fx.lance, .{ .id = fx.lance, .parent = fx.force, .name = "Foreign Lance", .echelon = .lance, .outfit = outfit });
         try gs.force(fx.force).?.children.append(alloc, fx.lance);
-        for (fx.units, hulls, 0..) |id, hull, i| {
-            const chassis = gs.hull_instances.get(hull).?.base_key;
-            var prepared = try gs.prepareUnit(chassis);
+        for (fx.units, fx.hulls, 0..) |id, hull, i| {
+            try gs.hull_instances.put(alloc, hull, .{ .id = hull, .base_key = chassis_key, .owner = .{ .merc_company = fx.company } });
+            var prepared = try gs.prepareUnit(chassis_key);
             prepared.unit.id = id;
             prepared.unit.force = fx.lance;
             prepared.unit.hull_instance_id = hull;
             prepared.unit.outfit = outfit;
             if (i == 0) {
                 prepared.unit.armor_pct = 60;
-                prepared.unit.status = .damaged;
+                prepared.unit.status = .mothballed;
                 prepared.unit.slots.items[prepared.unit.slots.items.len - 1].condition = .damaged;
             } else prepared.unit.markWrecked();
             gs.units.putAssumeCapacity(id, prepared.unit);
@@ -221,20 +228,28 @@ pub const ForeignOutfitForTest = struct {
         return fx;
     }
 
-    /// Remove the inserted entities, leaving every other entry in order.
+    /// Remove the inserted entities and undo the company force's funds and
+    /// stores, leaving every other entry in order.
     pub fn remove(self: ForeignOutfitForTest, gs: *GameState) void {
         for (self.units) |id| std.debug.assert(gs.units.orderedRemove(id));
+        for (self.hulls) |id| std.debug.assert(gs.hull_instances.orderedRemove(id));
+        const company = gs.force(self.force).?;
+        _ = company.children.orderedRemove(std.mem.indexOfScalar(types.ForceId, company.children.items, self.lance).?);
+        company.local_funds = 0;
+        std.debug.assert(company.stock.orderedRemove("medical_supplies"));
+        std.debug.assert(company.stock.orderedRemove("armor"));
         std.debug.assert(gs.forces.orderedRemove(self.lance));
-        std.debug.assert(gs.forces.orderedRemove(self.force));
     }
 
-    /// A digest of the inserted entities as they stand.
+    /// A digest of the inserted entities as they stand: the units, their
+    /// lance, and the company force's funds and stores.
     pub fn hash(self: ForeignOutfitForTest, gs: *GameState) u64 {
         const digest = @import("digest.zig");
         var h = std.hash.Wyhash.init(0);
         for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
-        digest.update(&h, gs.force(self.force).?.*);
         digest.update(&h, gs.force(self.lance).?.*);
+        digest.update(&h, gs.force(self.force).?.local_funds);
+        digest.update(&h, gs.force(self.force).?.stock);
         return h.final();
     }
 };

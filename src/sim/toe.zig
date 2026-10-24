@@ -25,6 +25,7 @@ const personnel = @import("personnel.zig");
 const sites = @import("sites.zig");
 const hq_mod = @import("../domain/hq.zig");
 const contract_mod = @import("../domain/contract.zig");
+const merc_band = @import("../domain/merc_band.zig");
 
 /// Combat companies currently assigned to an HQ.
 pub fn companiesAtHq(gs: *GameState, hq_id: types.HqId) u32 {
@@ -137,46 +138,62 @@ pub fn supportLanceFor(gs: *GameState, company: types.ForceId, u: *const unit_mo
     return if (supportLance(gs, company, want)) |sl| sl.id else null;
 }
 
-/// Move a hull into a company: the first lance with a seat free, else
-/// the company's own pool. The pilot rides along; the old tech stays
-/// behind (transfers cost coverage until reassigned).
+/// The force a hull joins in a company (the TO&E placement rule): a fighter
+/// the air wing's first air lance with room, a mek or vehicle the first line
+/// lance with a free seat, a support hull the support lance of its trade,
+/// else the company's own pool. Pure.
+pub fn placementDestination(gs: *GameState, u: *const unit_mod.Unit, company: types.ForceId) types.ForceId {
+    const co = gs.forces.getPtr(company) orelse return company;
+    if (u.kind == .aerospace) {
+        const wing_id = airCompanyOf(gs, company) orelse return company;
+        for (gs.forces.getPtr(wing_id).?.children.items) |cid| {
+            const lance = gs.forces.getPtr(cid) orelse continue;
+            if (lance.echelon == .air_lance and lance.units.items.len < force_mod.lance_size) return cid;
+        }
+    } else if (u.kind == .mek or u.kind == .vehicle) {
+        for (co.children.items) |cid| {
+            const lance = gs.forces.getPtr(cid) orelse continue;
+            if (lance.echelon == .lance and lance.units.items.len < force_mod.lance_size) return cid;
+        }
+    } else if (supportLanceFor(gs, company, u)) |sid| return sid;
+    return company;
+}
+
+/// Reserve room from `alloc` for `n` more hulls in every force of
+/// `company`'s tree in `forces` (the campaign's, or a staged copy of it), so
+/// `n` `commitPlacementInCompany` calls into it cannot fail whichever forces
+/// `placementDestination` picks. Changes no campaign value.
+pub fn reserveCompanyPlacements(forces: *std.AutoArrayHashMapUnmanaged(types.ForceId, force_mod.Force), alloc: std.mem.Allocator, company: types.ForceId, n: usize) !void {
+    const f = forces.getPtr(company) orelse return;
+    try f.units.ensureUnusedCapacity(alloc, n);
+    for (f.children.items) |child| try reserveCompanyPlacements(forces, alloc, child, n);
+}
+
+/// Place a hull in a company by `placementDestination`, judged now, into
+/// room reserved before (`reserveCompanyPlacements`, or the destination's
+/// own reservation in `placeUnitInCompany`). Cannot fail.
+pub fn commitPlacementInCompany(gs: *GameState, unit_id: types.UnitId, company: types.ForceId) void {
+    const u = gs.unit(unit_id).?;
+    commitPlacement(gs, unit_id, placementDestination(gs, u, company));
+}
+
+/// Move a hull into a company: the force `placementDestination` names. The
+/// pilot rides along; the old tech stays behind (transfers cost coverage
+/// until reassigned).
 pub fn placeUnitInCompany(gs: *GameState, unit_id: types.UnitId, company: types.ForceId) !void {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
-
     // -- validate: find the destination force --
-    var dest = company;
-    if (gs.forces.getPtr(company)) |co| {
-        if (u.kind == .aerospace) {
-            // Fighters go to the air wing's first lance with room.
-            if (airCompanyOf(gs, company)) |wing_id| {
-                const wing = gs.forces.getPtr(wing_id).?;
-                for (wing.children.items) |cid| {
-                    const lance = gs.forces.getPtr(cid) orelse continue;
-                    if (lance.echelon == .air_lance and lance.units.items.len < force_mod.lance_size) {
-                        dest = cid;
-                        break;
-                    }
-                }
-            }
-        } else if (u.kind == .mek or u.kind == .vehicle) {
-            for (co.children.items) |cid| {
-                const lance = gs.forces.getPtr(cid) orelse continue;
-                if (lance.echelon == .lance and lance.units.items.len < force_mod.lance_size) {
-                    dest = cid;
-                    break;
-                }
-            }
-        } else if (supportLanceFor(gs, company, u)) |sid| {
-            // Trucks, ambulances and platoons join the support lance of
-            // their trade.
-            dest = sid;
-        }
-    }
-
+    const dest = placementDestination(gs, u, company);
     // -- prepare: reserve the destination roster slot --
     if (gs.forces.getPtr(dest)) |d| try d.units.ensureUnusedCapacity(gs.allocator(), 1);
-
     // -- commit: no allocation can fail past this point --
+    commitPlacement(gs, unit_id, dest);
+}
+
+/// The commit half of a placement: the hull leaves its old force and joins
+/// `dest`, whose room is reserved.
+fn commitPlacement(gs: *GameState, unit_id: types.UnitId, dest: types.ForceId) void {
+    const u = gs.unit(unit_id).?;
     if (gs.forces.getPtr(u.force)) |old| {
         for (old.units.items, 0..) |id, i| {
             if (id == unit_id) {
@@ -394,6 +411,41 @@ pub fn execNewCompanyAt(gs: *GameState, n: @FieldType(Command, "new_company_at")
     return newCompanyAt(gs, n.name, n.hq);
 }
 
+/// One line lance of a company: its name and role.
+pub const LineLance = struct { name: []const u8, role: force_mod.LanceRole };
+
+/// The `i`th (from 0) of a company's `n` line lances, `n` at most
+/// `force.max_lances_per_company`: "1st Lance", "2nd Lance" … in order, the
+/// last a scouting "Recon Lance" when the company has four or more. The one
+/// naming rule for a company `raiseCompany` raises and a merc company's
+/// skeleton (`npcCompanySkeleton`).
+pub fn lineLance(i: usize, n: usize) LineLance {
+    const names = [force_mod.max_lances_per_company][]const u8{ "1st Lance", "2nd Lance", "3rd Lance", "4th Lance", "5th Lance" };
+    if (i + 1 == n and n >= 4) return .{ .name = "Recon Lance", .role = .scouting };
+    return .{ .name = names[i], .role = .unassigned };
+}
+
+/// The most forces one merc company's skeleton holds: its company force and
+/// up to `force.max_lances_per_company` line lances.
+pub const max_npc_skeleton_forces = 1 + force_mod.max_lances_per_company;
+
+/// A merc company's force skeleton (ARCHITECTURE.md §5 "Ownership"): its
+/// root company force named `name`, then its band's `line_lances` line
+/// lances by `lineLance`, every force of its outfit. It has no support
+/// company and no air wing, so its fighters wait in the company's own pool
+/// (`placementDestination`). The specs go into `out` from index `at`, the
+/// company force first, parents indexing `out`; returns the specs written.
+pub fn npcCompanySkeleton(out: []GameState.ForceSpec, at: usize, company: types.MercCompanyId, name: []const u8, band: *const merc_band.Band) []GameState.ForceSpec {
+    const outfit: types.Outfit = .{ .merc_company = company };
+    const n: usize = band.line_lances;
+    out[at] = .{ .name = name, .echelon = .company, .outfit = outfit };
+    for (0..n) |i| {
+        const lance = lineLance(i, n);
+        out[at + 1 + i] = .{ .name = lance.name, .echelon = .lance, .parent = at, .role = lance.role, .outfit = outfit };
+    }
+    return out[at .. at + 1 + n];
+}
+
 /// The skeleton a raised company starts from: the HQ's lance cap in empty
 /// line lances (the last one a recon lance when there are four or more),
 /// and an empty Omega Company of salvage, MASH, logistics and security
@@ -404,11 +456,10 @@ pub fn raiseCompany(gs: *GameState, name: []const u8, hq_id: types.HqId) Error!R
     if (companiesAtHq(gs, hq_id) >= hq.capacity().combat_companies) return Error.CapacityFull;
     const id = try gs.createForce(name, .company, .none);
     const n: usize = @max(3, hq.capacity().lances_per_company);
-    const names = [_][]const u8{ "1st Lance", "2nd Lance", "3rd Lance", "4th Lance", "5th Lance" };
     for (0..n) |i| {
-        const recon = i + 1 == n and n >= 4;
-        const lid = try gs.createForce(if (recon) "Recon Lance" else names[i], .lance, id);
-        if (recon) gs.force(lid).?.role = .scouting;
+        const lance = lineLance(i, n);
+        const lid = try gs.createForce(lance.name, .lance, id);
+        gs.force(lid).?.role = lance.role;
     }
     const omega = try gs.createForce("Omega Company", .support_company, id);
     const plan = [_]struct { []const u8, force_mod.SupportLanceKind }{

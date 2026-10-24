@@ -33,6 +33,7 @@ const operation_mod = @import("../domain/operation.zig");
 const readiness_m = @import("readiness.zig");
 const black_market = @import("black_market.zig");
 const npc_base = @import("npc_base.zig");
+const rivals = @import("rivals.zig");
 const hull_instance_for_pool = @import("../domain/hull_instance.zig");
 const battle_preparation = @import("battle_preparation.zig");
 const battle_casualties = @import("battle_casualties.zig");
@@ -603,7 +604,9 @@ pub fn engagementEnemyBv(c: *const contract_mod.Contract, player_bv: i64, varian
 /// Single owner of this routing rule (rule 20, docs/p3c-economy-design.md §8.E).
 const PoolResolution = union(enum) {
     pool: struct {
-        hulls: *std.ArrayListUnmanaged(types.HullInstanceId),
+        /// A faction's roster; null for a merc company, whose pool is its
+        /// units (`mercPoolHulls`).
+        roster: ?*std.ArrayListUnmanaged(types.HullInstanceId),
         owner: hull_instance_for_pool.HullOwner,
     }, // present and non-empty
     forfeit, // would-be pool but absent or empty
@@ -611,20 +614,20 @@ const PoolResolution = union(enum) {
 };
 
 fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
-    // If no campaign-start seeding has happened (faction_rosters and
-    // merc_company_rosters are both empty), every contract takes the
-    // abstraction path unchanged — this preserves existing test behaviour
-    // for tests that do not call execCreateCommander (which seeds rosters).
+    // If no campaign-start seeding has happened (no faction roster and no
+    // merc company), every contract takes the abstraction path unchanged —
+    // this preserves existing test behaviour for tests that do not call
+    // execCreateCommander (which seeds them).
     // In a real campaign, execCreateCommander seeds all would-be factions
     // before the first engagement, so this branch never fires in production.
-    if (gs.faction_rosters.count() == 0 and gs.merc_company_rosters.count() == 0) return .abstraction;
+    if (gs.faction_rosters.count() == 0 and gs.merc_companies.count() == 0) return .abstraction;
     // PER / pirate_hunting → target gs.faction_rosters["PER"]; would-be iff pirate_pool_hulls > 0.
     const is_pirate = std.mem.eql(u8, c.enemy_key, "PER") or c.kind == .pirate_hunting;
     if (is_pirate) {
         const would_be = tuning.generation.pirate_pool_hulls > 0;
         if (!would_be) return .abstraction;
         if (gs.faction_rosters.getPtr("PER")) |roster| {
-            if (roster.items.len > 0) return .{ .pool = .{ .hulls = roster, .owner = .{ .faction = "PER" } } };
+            if (roster.items.len > 0) return .{ .pool = .{ .roster = roster, .owner = .{ .faction = "PER" } } };
         }
         return .forfeit;
     }
@@ -633,9 +636,9 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
         const rv = gs.rivals.getPtr(rid) orelse continue;
         if (rv.side != .enemy) continue;
         if (rv.merc_company_id == .none) continue;
-        // Seeded merc companies always have a roster: would-be = true.
-        if (gs.merc_company_rosters.getPtr(rv.merc_company_id)) |roster| {
-            if (roster.items.len > 0) return .{ .pool = .{ .hulls = roster, .owner = .{ .merc_company = rv.merc_company_id } } };
+        // A seeded merc company is always a would-be pool: its units.
+        for (gs.units.values()) |u| {
+            if (rivals.ownedByMercCompany(u.outfit, rv.merc_company_id)) return .{ .pool = .{ .roster = null, .owner = .{ .merc_company = rv.merc_company_id } } };
         }
         return .forfeit;
     }
@@ -643,9 +646,28 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
     const faction = faction_mod.find(c.enemy_key) orelse return .abstraction;
     if (faction.replenishment_hulls_per_year == 0) return .abstraction;
     if (gs.faction_rosters.getPtr(c.enemy_key)) |roster| {
-        if (roster.items.len > 0) return .{ .pool = .{ .hulls = roster, .owner = .{ .faction = c.enemy_key } } };
+        if (roster.items.len > 0) return .{ .pool = .{ .roster = roster, .owner = .{ .faction = c.enemy_key } } };
     }
     return .forfeit;
+}
+
+/// A merc company's pool: the hulls of its units that stand in the line
+/// (`Unit.standsInLine`), in campaign unit order, into `alloc`. Hull only,
+/// no crew, until crews replace it with the player's crewed
+/// `readiness.unitOperational`.
+fn mercPoolHulls(gs: *GameState, alloc: std.mem.Allocator, company: types.MercCompanyId) ![]types.HullInstanceId {
+    var hulls: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+    for (gs.units.values()) |*u| {
+        if (rivals.ownedByMercCompany(u.outfit, company) and u.standsInLine()) try hulls.append(alloc, u.hull_instance_id);
+    }
+    return hulls.items;
+}
+
+/// The hulls of a pool, in draw order: a faction's roster, or a merc
+/// company's `mercPoolHulls` into `alloc`.
+fn poolHulls(gs: *GameState, alloc: std.mem.Allocator, roster: ?*std.ArrayListUnmanaged(types.HullInstanceId), owner: hull_instance_for_pool.HullOwner) ![]const types.HullInstanceId {
+    if (roster) |r| return r.items;
+    return mercPoolHulls(gs, alloc, owner.merc_company);
 }
 
 /// Fisher-Yates partial draw of n hulls from the filtered candidate list.
@@ -1243,17 +1265,18 @@ fn writeHullCombatRecords(
         // has already given it; a claim leaves it active, enemy-owned and
         // pool-removed (a wreck on the field) until `takeSalvage` answers the
         // decision; a lost field's dispersal follows these records.
-        // Remove from pool by id-match (orderedRemove preserves remaining
-        // order for future draws; the pool pointer from opforPool is still
-        // valid — no map key was deleted, only a value element removed).
+        // Remove from pool by id-match: a faction roster's entry, a merc
+        // company's unit (`removeUnit`). Both are ordered removals, so the
+        // remaining order of future draws holds; the roster pointer from
+        // opforPool is still valid — no map key was deleted, only a value
+        // element removed.
         switch (resolution) {
-            .pool => |pool| {
-                var pi: usize = 0;
-                while (pi < pool.hulls.items.len) : (pi += 1) {
-                    if (pool.hulls.items[pi] == hid) {
-                        _ = pool.hulls.orderedRemove(pi);
-                        break;
-                    }
+            .pool => |pool| if (pool.roster) |roster| {
+                if (std.mem.indexOfScalar(types.HullInstanceId, roster.items, hid)) |pi| _ = roster.orderedRemove(pi);
+            } else for (gs.units.values()) |u| {
+                if (u.hull_instance_id == hid and rivals.ownedByMercCompany(u.outfit, pool.owner.merc_company)) {
+                    gs.removeUnit(u.id);
+                    break;
                 }
             },
             else => {},
@@ -1511,7 +1534,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 10686402682185158192) else @as(u64, 10759827648915189336), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 15892125670514822429) else @as(u64, 11432505538700453397), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -1690,6 +1713,8 @@ const Opposition = struct {
     resolution: PoolResolution,
     drawn: []types.HullInstanceId = &.{},
     enemy_bv_override: ?i64 = null,
+    /// The lost-field disposition's prepared storage (pool path only).
+    dispersal: black_market.PreparedWreckDispersal = .{},
 };
 
 /// Routes the opposition (docs/p3c-economy-design.md §8.E; single owner:
@@ -1704,10 +1729,12 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
     var filtered_candidates: ?[]types.HullInstanceId = null;
     defer if (filtered_candidates) |buf| gs.scratch().free(buf);
     var draw_count: usize = 0;
+    var dispersal: black_market.PreparedWreckDispersal = .{};
     switch (resolution) {
         .abstraction => return .{ .resolution = resolution }, // existing RAT/BV abstraction behaviour
         .forfeit => return null,
         .pool => |pool| {
+            const pool_hulls = try poolHulls(gs, resolution_alloc, pool.roster, pool.owner);
             // Exclusion set: hulls that were combat_ineffective in an earlier
             // battle of this contract (derived from committed records, no new column).
             // destroyed == false records signal combat_ineffective (not simply surviving,
@@ -1728,16 +1755,16 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
             // fielded (docs/p5d-conflict-world-design.md §L1; only merc
             // hulls carry an arrival).
             const day = gs.clock.day_index;
-            const en_route = for (pool.hulls.items) |hid| {
+            const en_route = for (pool_hulls) |hid| {
                 if (!npc_base.hullFieldable(gs, hid, day)) break true;
             } else false;
             // Filtered candidates: fieldable pool members not in the exclusion set.
             if (excluded.len == 0 and !en_route) {
-                draw_candidates = pool.hulls.items;
+                draw_candidates = pool_hulls;
             } else {
-                const filt_buf_raw = try gs.scratch().alloc(types.HullInstanceId, pool.hulls.items.len);
+                const filt_buf_raw = try gs.scratch().alloc(types.HullInstanceId, pool_hulls.len);
                 var filt_len: usize = 0;
-                for (pool.hulls.items) |hid| {
+                for (pool_hulls) |hid| {
                     if (!npc_base.hullFieldable(gs, hid, day)) continue;
                     var excl = false;
                     for (excluded) |eid| if (eid == hid) {
@@ -1758,8 +1785,8 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
 
             // A lost field can disperse every drawn hull. Reserve that path before
             // weather or draw RNG advances and before battle state changes.
-            try black_market.prepareEnemyWreckDispersal(gs, gs.allocator(), draw_count, pool.owner);
-            if (filtered_candidates == null) draw_candidates = pool.hulls.items;
+            dispersal = try black_market.prepareEnemyWreckDispersal(gs, gs.allocator(), resolution_alloc, draw_count, pool.owner, draw_candidates);
+            if (filtered_candidates == null) draw_candidates = pool_hulls;
         },
     }
 
@@ -1770,7 +1797,7 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
         const inst = gs.hull_instances.getPtr(hid) orelse continue;
         if (chassis_mod.find(inst.base_key)) |ch| fielded_bv += ch.bv;
     }
-    return .{ .resolution = resolution, .drawn = drawn, .enemy_bv_override = fielded_bv };
+    return .{ .resolution = resolution, .drawn = drawn, .enemy_bv_override = fielded_bv, .dispersal = dispersal };
 }
 
 /// A finished engagement's complete aftermath, applied to the staged
@@ -2400,7 +2427,7 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
                 .pool => |pool| pool.owner,
                 else => unreachable,
             };
-            black_market.commitEnemyWreckDispersal(gs, t.destroyed_wrecks, source_owner, gs.clock.day_index, c.planet_key, &rng_copy);
+            black_market.commitEnemyWreckDispersal(gs, t.opposition.dispersal, t.destroyed_wrecks, source_owner, gs.clock.day_index, c.planet_key, &rng_copy);
             gs.rng = rng_copy;
         }
     }
@@ -5489,7 +5516,7 @@ test "pool draw atomicity: OpFor tail is all-or-nothing under ensureUnusedCapaci
         @enumFromInt(1), // contract_id
         &.{}, // per_unit_kills
         &.{}, // hit_log
-        .{ .pool = .{ .hulls = pool, .owner = .{ .faction = "DC" } } },
+        .{ .pool = .{ .roster = pool, .owner = .{ .faction = "DC" } } },
     ));
 
     // Assert: no OpFor tail writes happened.
@@ -5598,9 +5625,9 @@ test "pool-path takeSalvage: chosen hull transfers, unchosen is finalized" {
     }
 }
 
-/// A merc company owning `n` LCT-1V hulls on its roster, an enemy rival linked
-/// to it, and an active contract against that rival under `terms`, so
-/// `opforPool` draws from the company's roster.
+/// A merc company owning `n` LCT-1V hulls as its units, an enemy rival
+/// linked to it, and an active contract against that rival under `terms`, so
+/// `opforPool` draws from the company's units.
 fn seedMercPoolContract(gs: *GameState, co: types.ForceId, n: usize, terms: contract_mod.Terms) !*contract_mod.Contract {
     const a = gs.allocator();
     const company_id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
@@ -5613,15 +5640,14 @@ fn seedMercPoolContract(gs: *GameState, co: types.ForceId, n: usize, terms: cont
         .side = .enemy,
         .home_planet_key = "luthien",
     });
-    var roster: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+    try rivals.giveMercCompanyHullsForTest(gs, company_id, &.{});
     for (0..n) |_| {
         const hid: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
         gs.next_hull_instance_id += 1;
         try gs.hull_instances.put(a, hid, .{ .id = hid, .base_key = "LCT-1V", .owner = .{ .merc_company = company_id } });
         try gs.hull_ownership_history.append(a, .{ .hull_instance_id = hid, .acquisition_type = .initial, .prior_owner_key = "DC" });
-        try roster.append(a, hid);
+        try rivals.giveMercCompanyHullsForTest(gs, company_id, &.{hid});
     }
-    try gs.merc_company_rosters.put(a, company_id, roster);
     const rival_id: types.RivalId = @enumFromInt(gs.next_rival_id);
     gs.next_rival_id += 1;
     try gs.rivals.put(a, rival_id, .{ .id = rival_id, .unit_name = "Pool Raiders", .faction_key = "DC", .side = .enemy, .merc_company_id = company_id });
@@ -5647,10 +5673,10 @@ fn seedMercPoolContract(gs: *GameState, co: types.ForceId, n: usize, terms: cont
     return gs.contracts.getPtr(cid).?;
 }
 
-/// The merc owner/roster mirror (`GameState.merc_company_rosters`): every
-/// active merc-owned hull is on its owner's roster or is a candidate of a
-/// pending salvage decision, and every roster member is owned by that company.
-fn expectMercRosterMirror(gs: *GameState) !void {
+/// The merc owner/unit mirror: every active merc-owned hull is the hull of a
+/// unit of its owner or is a candidate of a pending salvage decision, and
+/// every merc company's unit embodies a hull that company owns.
+fn expectMercUnitMirror(gs: *GameState) !void {
     var it = gs.hull_instances.iterator();
     while (it.next()) |entry| {
         const hull = entry.value_ptr;
@@ -5659,8 +5685,10 @@ fn expectMercRosterMirror(gs: *GameState) !void {
             else => continue,
         };
         if (hull.status != .active) continue;
-        const roster = gs.merc_company_rosters.get(owner) orelse return error.TestUnexpectedResult;
-        if (std.mem.indexOfScalar(types.HullInstanceId, roster.items, hull.id) != null) continue;
+        const unit_of_owner = for (gs.units.values()) |u| {
+            if (u.hull_instance_id == hull.id and rivals.ownedByMercCompany(u.outfit, owner)) break true;
+        } else false;
+        if (unit_of_owner) continue;
         var pending_candidate = false;
         for (gs.event_queue.pending.items) |ev| {
             if (ev.kind != .salvage_priority) continue;
@@ -5669,11 +5697,10 @@ fn expectMercRosterMirror(gs: *GameState) !void {
         }
         if (!pending_candidate) return error.TestUnexpectedResult;
     }
-    for (gs.merc_company_rosters.keys(), gs.merc_company_rosters.values()) |id, roster| {
-        for (roster.items) |hid| {
-            try std.testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = id }), gs.hull_instances.get(hid).?.owner);
-        }
-    }
+    for (gs.units.values()) |u| switch (u.outfit) {
+        .player => {},
+        .merc_company => |id| try std.testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = id }), gs.hull_instances.get(u.hull_instance_id).?.owner),
+    };
 }
 
 test "the battle draw never fields a merc hull still travelling to its base, and a pool all en route forfeits" {
@@ -5685,7 +5712,7 @@ test "the battle draw never fields a merc hull still travelling to its base, and
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
     const c = try seedMercPoolContract(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000 });
-    const roster = gs.merc_company_rosters.get(@enumFromInt(1)).?.items;
+    const roster = try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1));
     const fieldable = roster[0];
     const arrive_day = gs.clock.day_index + 10;
     for (roster[1..]) |hull| try gs.merc_hull_arrivals.put(gs.allocator(), hull, arrive_day);
@@ -5734,19 +5761,19 @@ test "a held field with no salvage claim strikes the merc company's destroyed hu
                 for (gs.hull_ownership_history.items) |h| {
                     if (h.hull_instance_id == rec.hull_instance_id) try testing.expect(!h.isOpen());
                 }
-                try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, gs.merc_company_rosters.get(company_id).?.items, rec.hull_instance_id) == null);
+                try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), company_id), rec.hull_instance_id) == null);
             }
         }
         try answerBattleDecisions(&gs);
-        try expectMercRosterMirror(&gs);
+        try expectMercUnitMirror(&gs);
     }
     try testing.expect(held_wrecks > 0);
 }
 
-test "the merc owner/roster mirror holds after every salvage disposition" {
+test "the merc owner/unit mirror holds after every salvage disposition" {
     // Held field with a claim and its decision, held field with no claim,
     // the salvage exchange, and lost fields (recovery then dispersal) each
-    // leave every merc-owned active hull on its owner's roster.
+    // leave every merc-owned active hull the hull of a unit of its owner.
     const testing = std.testing;
     const variants = [_]contract_mod.Terms{
         .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 100, .battle_loss_pct = 30 },
@@ -5768,9 +5795,9 @@ test "the merc owner/roster mirror holds after every salvage disposition" {
             try resolveEngagement(&gs, c);
             const report = &gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
             if (report.held_field) held += 1 else lost += 1;
-            try expectMercRosterMirror(&gs);
+            try expectMercUnitMirror(&gs);
             try answerBattleDecisions(&gs);
-            try expectMercRosterMirror(&gs);
+            try expectMercUnitMirror(&gs);
         }
     }
     try testing.expect(held > 0);

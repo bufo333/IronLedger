@@ -2,8 +2,8 @@
 //! company pools (P3e.5a), docs/p3c-economy-design.md §2/§3/§4/§8.D.
 //! Single owner of "a manufactured hull enters a faction or merc-company pool"
 //! (rule 20/3): owner tag, hull_instances entry, hull_ownership_history
-//! interval, and roster membership are written together in one infallible
-//! commit per function.
+//! interval, and roster membership or the merc company's unit are written
+//! together in one infallible commit per function.
 //! No MekHQ counterpart: campaign-start roster seeding is specific to this
 //! implementation (docs/mekhq-map.md).
 
@@ -21,6 +21,7 @@ const logo = @import("../domain/logo.zig");
 const merc_lifecycle = @import("merc_lifecycle.zig");
 const merc_identity = @import("merc_identity.zig");
 const npc_base = @import("npc_base.zig");
+const toe = @import("toe.zig");
 const GameState = @import("state.zig").GameState;
 
 /// Maximum entries in faction.table; used for fixed stack arrays.
@@ -186,8 +187,10 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 /// This order is documented here so any change to it requires a deliberate
 /// re-pin of the golden digest (and the stream-isolation test will catch it).
 ///
-/// Every seeded company gets a roster entry (state.zig). Each company's
-/// founding line is logged in company-id order (`merc_lifecycle.foundingLine`).
+/// Every seeded company gets its skeleton (`toe.npcCompanySkeleton`) and one
+/// pristine `.ready` unit of its outfit per pool hull, placed in pool order
+/// by `toe.placementDestination`; they draw no RNG. Each company's founding
+/// line is logged in company-id order (`merc_lifecycle.foundingLine`).
 pub fn seedMercCompanies(gs: *GameState) !void {
     const alloc = gs.allocator();
     const count = merc_band.seedTotal();
@@ -217,6 +220,11 @@ pub fn seedMercCompanies(gs: *GameState) !void {
         }
         total_hulls += @as(usize, band.seed_companies) * merc_band.lineTarget(band);
     }
+
+    // Pools, holdings and founding lines are this operation's scratch.
+    var scratch_arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer scratch_arena.deinit();
+    const scratch = scratch_arena.allocator();
 
     // Draw from a rng copy so gs.rng is only updated on success.
     var rng_copy = gs.rng;
@@ -292,7 +300,7 @@ pub fn seedMercCompanies(gs: *GameState) !void {
 
         // Roll this company's hull pool on .rosters stream.
         const hulls_each = merc_band.lineTarget(band);
-        try roster_lists[ci].ensureTotalCapacity(alloc, hulls_each);
+        try roster_lists[ci].ensureTotalCapacity(scratch, hulls_each);
         for (0..hulls_each) |_| {
             const hid: types.HullInstanceId = @enumFromInt(next_hid);
             next_hid += 1;
@@ -325,18 +333,16 @@ pub fn seedMercCompanies(gs: *GameState) !void {
 
     // ---- Reserve ----
     // All gs.* capacity reservations happen here, before any gs.* count changes.
-    // A failure here leaves gs.merc_companies, gs.merc_company_rosters,
-    // gs.hull_instances, gs.hull_ownership_history, gs.event_log, gs.rng,
-    // gs.next_merc_company_id, and gs.next_hull_instance_id unchanged.
+    // A failure here leaves gs.merc_companies, gs.units, gs.forces,
+    // gs.hull_instances, gs.hull_ownership_history, gs.event_log, gs.rng and
+    // every id counter unchanged.
     try gs.merc_companies.ensureUnusedCapacity(alloc, count);
-    try gs.merc_company_rosters.ensureUnusedCapacity(alloc, count);
     try gs.hull_instances.ensureUnusedCapacity(alloc, total_hulls);
     try gs.hull_ownership_history.ensureUnusedCapacity(alloc, total_hulls);
-    var line_arena = std.heap.ArenaAllocator.init(gs.scratch());
-    defer line_arena.deinit();
+    const holdings = try prepareNpcHoldings(gs, scratch, built_companies[0..count], roster_lists[0..count], built_hulls);
     var founding_lines: [max_merc_companies][]const u8 = undefined;
     for (built_companies[0..count], founding_lines[0..count]) |company, *line| {
-        line.* = try merc_lifecycle.foundingLine(line_arena.allocator(), company);
+        line.* = try merc_lifecycle.foundingLine(scratch, company);
     }
     const log = try gs.prepareLogBatch(.market, .{}, founding_lines[0..count]);
 
@@ -346,9 +352,6 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     for (0..count) |ci| {
         const mc = &built_companies[ci];
         gs.merc_companies.putAssumeCapacity(mc.id, mc.*);
-
-        // Every merc company has a roster entry, empty or not (state.zig).
-        gs.merc_company_rosters.putAssumeCapacity(mc.id, roster_lists[ci]);
 
         for (roster_lists[ci].items) |hid| {
             gs.hull_instances.putAssumeCapacity(hid, built_hulls[hull_idx]);
@@ -365,12 +368,69 @@ pub fn seedMercCompanies(gs: *GameState) !void {
         }
     }
 
+    commitNpcHoldings(gs, holdings);
     gs.commitLogBatch(log);
 
     // Update counters last (infallible).
     gs.next_merc_company_id = next_mid;
     gs.next_hull_instance_id = next_hid;
     gs.rng = rng_copy;
+}
+
+/// Seeded companies' units and forces, prepared: one skeleton per company
+/// (`toe.npcCompanySkeleton`) and one pristine `.ready` unit per pool hull,
+/// in company order and pool order.
+const NpcHoldings = struct {
+    forces: GameState.PreparedForceBatch,
+    units: GameState.PreparedUnitBatch,
+    /// Each unit's company force, by batch index.
+    company_forces: []const types.ForceId,
+};
+
+/// Prepare every seeded company's skeleton and its units, its hulls'
+/// chassis in pool order, with room for all of them in its forces. Lists
+/// live in `scratch`; nothing in the campaign changes.
+fn prepareNpcHoldings(gs: *GameState, scratch: std.mem.Allocator, companies: []const merc_company_mod.MercCompany, pools: []const std.ArrayListUnmanaged(types.HullInstanceId), hulls: []const hull_mod.HullInstance) !NpcHoldings {
+    const specs = try scratch.alloc(GameState.ForceSpec, companies.len * toe.max_npc_skeleton_forces);
+    const keys = try scratch.alloc([]const u8, hulls.len);
+    const company_forces = try scratch.alloc(types.ForceId, hulls.len);
+    var spec_len: usize = 0;
+    var hull_idx: usize = 0;
+    for (companies, pools) |company, pool| {
+        const band = merc_band.find(company.band_key).?;
+        const company_force: types.ForceId = @enumFromInt(gs.next_force_id + @as(u32, @intCast(spec_len)));
+        spec_len += toe.npcCompanySkeleton(specs, spec_len, company.id, company.unit_name, band).len;
+        for (pool.items) |_| {
+            keys[hull_idx] = hulls[hull_idx].base_key;
+            company_forces[hull_idx] = company_force;
+            hull_idx += 1;
+        }
+    }
+    const forces = try gs.prepareForceBatch(scratch, specs[0..spec_len]);
+    for (forces.forces) |*f| {
+        var seats: usize = 0;
+        for (company_forces) |co| seats += @intFromBool(co == f.id or co == f.parent);
+        try f.units.ensureTotalCapacityPrecise(gs.allocator(), seats);
+    }
+    const units = try gs.prepareUnitBatch(scratch, keys);
+    hull_idx = 0;
+    for (companies, pools) |company, pool| {
+        for (pool.items) |hid| {
+            const u = &units.units[hull_idx];
+            u.outfit = .{ .merc_company = company.id };
+            u.hull_instance_id = hid;
+            hull_idx += 1;
+        }
+    }
+    return .{ .forces = forces, .units = units, .company_forces = company_forces };
+}
+
+/// Insert prepared holdings and place each unit in its company
+/// (`toe.commitPlacementInCompany`). Cannot fail.
+fn commitNpcHoldings(gs: *GameState, holdings: NpcHoldings) void {
+    gs.commitForceBatch(holdings.forces);
+    gs.commitUnitBatch(holdings.units);
+    for (holdings.units.units, holdings.company_forces) |u, company_force| toe.commitPlacementInCompany(gs, u.id, company_force);
 }
 
 // ---- Tests ----
@@ -550,26 +610,49 @@ test "seedMercCompanies: each band seeds its companies, line and capital, and th
         per_band[try bandIndex(band.key)] += 1;
         try std.testing.expectEqual(band.capital_cbills, mc.cbills);
 
-        const roster = gs.merc_company_rosters.get(mc.id) orelse {
-            std.debug.print("seedMercCompanies: no roster for merc company {d}\n", .{@intFromEnum(mc.id)});
-            return error.TestUnexpectedResult;
-        };
-        try std.testing.expectEqual(@as(usize, 16), roster.items.len);
-        try std.testing.expectEqual(merc_band.lineTarget(band), roster.items.len);
+        // One root company force named for the company, with the band's
+        // line lances, the last the Recon Lance (toe.npcCompanySkeleton).
+        const outfit: types.Outfit = .{ .merc_company = mc.id };
+        const company_force = @import("rivals.zig").mercCompanyForce(&gs, mc.id) orelse return error.TestUnexpectedResult;
+        var roots: usize = 0;
+        for (gs.forces.values()) |f| roots += @intFromBool(f.parent == .none and std.meta.eql(f.outfit, outfit));
+        try std.testing.expectEqual(@as(usize, 1), roots);
+        const root = gs.forces.get(company_force).?;
+        try std.testing.expectEqualStrings(mc.unit_name, root.name);
+        try std.testing.expectEqual(@as(usize, 4), root.children.items.len);
+        try std.testing.expectEqual(@as(usize, 0), root.units.items.len);
+        for (root.children.items, 0..) |lance_id, i| {
+            const lance = gs.forces.get(lance_id).?;
+            try std.testing.expectEqual(@import("../domain/force.zig").Echelon.lance, lance.echelon);
+            try std.testing.expect(std.meta.eql(outfit, lance.outfit));
+            try std.testing.expectEqual(@as(usize, 4), lance.units.items.len);
+            if (i == 3) try std.testing.expectEqualStrings("Recon Lance", lance.name);
+        }
 
-        // Campaign-start NPC pools are mek-only at the band's line target.
-        for (roster.items) |hid| {
+        // Campaign-start NPC pools are mek-only at the band's line target:
+        // one `.ready` unit per pre-campaign hull it owns, each hull distinct.
+        var units: usize = 0;
+        var seen = std.AutoHashMap(types.HullInstanceId, void).init(std.testing.allocator);
+        defer seen.deinit();
+        for (gs.units.values()) |u| {
+            if (!std.meta.eql(u.outfit, outfit)) continue;
+            units += 1;
+            try std.testing.expectEqual(@import("../domain/unit.zig").UnitStatus.ready, u.status);
+            try std.testing.expectEqual(@import("../domain/unit.zig").UnitKind.mek, u.kind);
+            try std.testing.expectEqual(company_force, gs.companyOf(u.force));
+            try std.testing.expect(!(try seen.getOrPut(u.hull_instance_id)).found_existing);
+            const hid = u.hull_instance_id;
             const inst = gs.hull_instances.getPtr(hid) orelse {
                 std.debug.print("seedMercCompanies: hull {d} not in hull_instances\n", .{@intFromEnum(hid)});
                 return error.TestUnexpectedResult;
             };
+            try std.testing.expectEqualStrings(inst.base_key, u.chassis_key);
             try std.testing.expectEqual(mc.id, switch (inst.owner) {
                 .merc_company => |id| id,
                 else => return error.TestUnexpectedResult,
             });
             try std.testing.expect(inst.pre_campaign);
             try std.testing.expectEqual(hull_mod.HullStatus.active, inst.status);
-            try std.testing.expectEqual(@import("../domain/unit.zig").UnitKind.mek, chassis_mod.find(inst.base_key).?.kind);
 
             // Exactly one open .initial interval per hull.
             var found: usize = 0;
@@ -583,6 +666,8 @@ test "seedMercCompanies: each band seeds its companies, line and capital, and th
             }
             try std.testing.expectEqual(@as(usize, 1), found);
         }
+        try std.testing.expectEqual(@as(usize, 16), units);
+        try std.testing.expectEqual(merc_band.lineTarget(band), units);
     }
     // The table's mix, band by band.
     for (merc_band.table.bands, per_band) |band, seeded| {
@@ -817,15 +902,16 @@ test "a campaign whose seeded base names collide founds every company under a di
     const companies = gs.merc_companies.values();
     try std.testing.expectEqual(merc_band.seedTotal(), companies.len);
 
-    // Every identity field except the name, and every pool hull, is the
-    // seeding draw's; only the name avoids earlier names.
+    // Every identity field except the name, and every pool hull (the
+    // company's units' chassis in unit order), is the seeding draw's; only
+    // the name avoids earlier names.
     var fingerprint = std.hash.Wyhash.init(0);
     for (companies) |company| {
         for ([_][]const u8{ company.archetype_key, company.commander_first, company.commander_last, company.faction_key, company.logo_key, company.band_key, @tagName(company.side), @tagName(company.doctrine) }) |field| {
             fingerprint.update(field);
             fingerprint.update("\x00");
         }
-        for (gs.merc_company_rosters.get(company.id).?.items) |hull_id| fingerprint.update(gs.hull_instances.get(hull_id).?.base_key);
+        for (gs.units.values()) |u| if (std.meta.eql(u.outfit, types.Outfit{ .merc_company = company.id })) fingerprint.update(u.chassis_key);
     }
     try std.testing.expectEqual(@as(u64, 9167329222349959627), fingerprint.final());
 

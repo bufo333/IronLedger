@@ -22,10 +22,10 @@ fi
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'newlance co:1 air Sky Lance' \
-  'wing co:1' \
+  'newlance co:61 air Sky Lance' \
+  'wing co:61' \
   'raise hq:1 Bravo' \
-  'manning co:1' \
+  'manning co:61' \
   'readiness' \
   'rating' \
   'summary' \
@@ -47,8 +47,8 @@ printf '%s\n' \
   'hire vehicle_crew Ace Pilot' \
   'hire tech_mechanic Local Mech' \
   'fabricate comp_arm 1' \
-  'strip 3' \
-  'roe co:1 cautious' \
+  'strip 195' \
+  'roe co:61 cautious' \
   'loan 500000' \
   'artillery' \
   'loan 1500000 36' \
@@ -60,7 +60,7 @@ printf '%s\n' \
   'buyarty 1 hq:1' \
   'artillery' \
   'artillery 1' \
-  'attacharty 1 co:1' \
+  'attacharty 1 co:61' \
   'seat 1 commander 198' \
   'detacharty 1' \
   'seat 1 gunner clear' \
@@ -74,7 +74,7 @@ printf '%s\n' \
   'repairarty badid' \
   'repairarty 1' \
   'shiparty 1 hq:1' \
-  'shiparty 1 co:1' \
+  'shiparty 1 co:61' \
   'shiparty 1' \
   'sellarty 1' \
   'found connaught Forward Base' \
@@ -82,7 +82,7 @@ printf '%s\n' \
   'candidates 7' \
   'who 7' \
   'who 99999' \
-  'accept 7 1' \
+  'accept 7 61' \
   'day 3 force' \
   'inbox' \
   'resolve 999 1' \
@@ -94,8 +94,8 @@ printf '%s\n' \
   'briefing 999' \
   'confirm 999' \
   'rush 999' \
-  'sell 3 4' \
-  'xfer hull 3 co:1' \
+  'sell 195 4' \
+  'xfer hull 195 co:61' \
   'autoadmit maybe' \
   'commit 999 999 break_enemy' \
   'commit 999 999 notanintent' \
@@ -103,7 +103,7 @@ printf '%s\n' \
   'tempo 999 999 notaposture' \
   'intervene 7 1 emergency_recon' \
   'intervene 999 999 notakind' \
-  'mech 3' \
+  'mech 195' \
   'mech 999' \
   'artillery' \
   'artillery 999 trailing' \
@@ -115,12 +115,12 @@ printf '%s\n' \
   'resolve 1 3' \
   'log 3' \
   'day 7 force' \
-  'recall co:1' \
+  'recall co:61' \
   'day 28 force' \
-  'accept 22 1' \
+  'accept 22 61' \
   'day 28 force' \
   'offers' \
-  'accept 37 11' \
+  'accept 37 71' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
@@ -128,9 +128,9 @@ printf '%s\n' \
   'battle 22 pursue' \
   'battle 22 reserve' \
   'commit 22 4 secure_objective' \
-  'task 22 4 3 reserve' \
+  'task 22 4 63 reserve' \
   'battle 22 engage' \
-  'sell 3' \
+  'sell 195' \
   'battle 22 reserve' \
   'battle 22 call recon' \
   'battle 22 call air' \
@@ -348,7 +348,7 @@ PY
 ) || { echo "MISSING: a raid on the closed-offer campaign's board"; exit 1; }
 printf '%s\n' \
   'load 1' \
-  "accept $closed_id 1" \
+  "accept $closed_id 61" \
   'quit' > "$work/closed-input"
 run_repl "$closed_db" "$work/closed-input" "$work/closed-output"
 out=$(cat "$work/closed-output")

@@ -387,7 +387,6 @@ pub fn validate(gs: *GameState) error{CorruptSave}!void {
     for (gs.units.values()) |u| try forbidConventionalReference(gs, u.hull_instance_id);
     for (gs.held_hulls.items) |h| try forbidConventionalReference(gs, h.unit.hull_instance_id);
     for (gs.faction_rosters.values()) |roster| for (roster.items) |hid| try forbidConventionalReference(gs, hid);
-    for (gs.merc_company_rosters.values()) |roster| for (roster.items) |hid| try forbidConventionalReference(gs, hid);
     for (gs.market_listings.items) |o| try forbidConventionalReference(gs, o.hull_instance_id);
     for (gs.maintenance_entries.items) |e| {
         if (gs.hull_instances.get(e.hull_instance_id)) |h| {
@@ -903,7 +902,7 @@ test "fixed seed artillery acquisition attachment freight and disposal script ha
     // magazines, service checkpoint and acquisition/transport history together
     // (docs/p2-artillery-operations-design.md,
     // Acquisition, placement, sale and defaults).
-    try std.testing.expectEqual(@as(u64, 17236442841126861921), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 10357507832874812772), digest.stateHash(&gs));
 }
 
 fn validatePlacement(gs: *GameState, f: dom.Formation) error{CorruptSave}!void {

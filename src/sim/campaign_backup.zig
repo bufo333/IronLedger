@@ -34,8 +34,7 @@ pub fn take(gs: *const GameState) error{OutOfMemory}!GameState {
             .session, .scratch => if (comptime std.mem.eql(u8, f.name, "arena")) {
                 // Initialized above: the backup's own memory.
             } else if (comptime std.mem.eql(u8, f.name, "lifecycle_arena") or
-                std.mem.eql(u8, f.name, "faction_roster_lifecycle_arena") or
-                std.mem.eql(u8, f.name, "merc_company_roster_lifecycle_arena"))
+                std.mem.eql(u8, f.name, "faction_roster_lifecycle_arena"))
             {
                 // Everything the live lifecycle arenas own is copied into `arena`.
                 @field(backup, f.name) = null;
@@ -172,7 +171,7 @@ test "a backup digest-equals the campaign it copies and owns no lifecycle arena"
     var buf: [128]u8 = undefined;
     try std.testing.expectEqual(@as(?[]const u8, null), digest.firstStateDifference(&gs, &backup, &buf));
     try std.testing.expectEqual(gs.campaign_id, backup.campaign_id);
-    try std.testing.expect(backup.lifecycle_arena == null and backup.faction_roster_lifecycle_arena == null and backup.merc_company_roster_lifecycle_arena == null);
+    try std.testing.expect(backup.lifecycle_arena == null and backup.faction_roster_lifecycle_arena == null);
     // Independent storage: a change to the copy does not reach the campaign.
     try std.testing.expect(backup.event_log.items.ptr != gs.event_log.items.ptr);
     backup.event_log.items[0].day += 1;
@@ -192,7 +191,6 @@ test "a backup stays intact while the campaign replaces its lifecycle arenas, an
     try std.testing.expect(gs.faction_roster_lifecycle_arena != null);
     gs.replaceFactionRosterLifecycleArena(try gs.lifecycleArena());
     gs.replaceLifecycleArena(try gs.lifecycleArena());
-    gs.releaseMercCompanyRosterLifecycleArena();
     try std.testing.expectEqual(taken, digest.stateHash(&backup));
     restore(&gs, backup);
     try std.testing.expectEqual(taken, digest.stateHash(&gs));

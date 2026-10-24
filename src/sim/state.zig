@@ -251,10 +251,10 @@ pub const GameState = struct {
     /// transaction. Its predecessor is released only after its replacement is
     /// complete, so live collection pointers never outlast their allocator.
     lifecycle_arena: ?*LifecycleArena = null,
-    /// Reclaimable owners for roster maps installed by black-market monthly work.
-    /// Each owner is replaced only after its successor map is fully prepared.
+    /// Reclaimable owner for the faction-roster and merc-arrival maps
+    /// installed by black-market monthly work. It is replaced only after its
+    /// successor maps are fully prepared.
     faction_roster_lifecycle_arena: ?*LifecycleArena = null,
-    merc_company_roster_lifecycle_arena: ?*LifecycleArena = null,
     rng: rng_mod.Rng,
     clock: clock_mod.Clock,
     funds: types.CBills,
@@ -383,21 +383,13 @@ pub const GameState = struct {
     /// producers added in P3e.4/P3e.5 (rule 20).
     faction_rosters: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(types.HullInstanceId)) = .empty,
 
-    /// Living merc-company hull pools (P3e entity split). Keyed by MercCompanyId (FK into
-    /// GameState.merc_companies); value is the ordered set of owned HullInstance ids.
-    /// Its keys are exactly the keys of merc_companies: every company, active or
-    /// dissolved, has one entry from creation on, and an empty list is a real,
-    /// durable state (unlike faction_rosters' absence invariant). Same
-    /// canonical-owner role as faction_rosters: HullInstance.owner
-    /// (.merc_company) is the per-hull mirror its producers keep consistent.
-    merc_company_rosters: std.AutoArrayHashMapUnmanaged(types.MercCompanyId, std.ArrayListUnmanaged(types.HullInstanceId)) = .empty,
     /// Hulls a merc company has bought off its base world and that are still
     /// travelling there: hull id → arrival day, in insertion order. Each key
-    /// is in its active owner's roster; the company owns the hull but cannot
-    /// field it before that day (`npc_base.hullFieldable`;
+    /// is the hull of a unit of its active owner; the company owns the hull
+    /// but cannot field it before that day (`npc_base.hullFieldable`;
     /// docs/p5d-conflict-world-design.md §L1). Written only by the merc
     /// lifecycle stage and the NPC black-market draw, each of which installs
-    /// a whole new map with its roster maps.
+    /// a whole new map.
     merc_hull_arrivals: std.AutoArrayHashMapUnmanaged(types.HullInstanceId, u32) = .empty,
 
     /// Persistent world personages (docs/p5d-conflict-world-design.md §B).
@@ -455,7 +447,6 @@ pub const GameState = struct {
     pub fn deinit(self: *GameState) void {
         self.destroyLifecycleArena(self.lifecycle_arena);
         self.destroyLifecycleArena(self.faction_roster_lifecycle_arena);
-        self.destroyLifecycleArena(self.merc_company_roster_lifecycle_arena);
         self.arena.deinit();
     }
 
@@ -498,24 +489,11 @@ pub const GameState = struct {
         self.destroyLifecycleArena(prior);
     }
 
-    /// Install a prepared faction-roster map owner after assigning its map.
+    /// Install a prepared faction-roster and merc-arrival map owner after
+    /// assigning its maps.
     pub fn replaceFactionRosterLifecycleArena(self: *GameState, lifecycle: *LifecycleArena) void {
         const prior = self.faction_roster_lifecycle_arena;
         self.faction_roster_lifecycle_arena = lifecycle;
-        self.destroyLifecycleArena(prior);
-    }
-
-    /// Install a prepared merc-company-roster map owner after assigning its map.
-    pub fn replaceMercCompanyRosterLifecycleArena(self: *GameState, lifecycle: *LifecycleArena) void {
-        const prior = self.merc_company_roster_lifecycle_arena;
-        self.merc_company_roster_lifecycle_arena = lifecycle;
-        self.destroyLifecycleArena(prior);
-    }
-
-    /// A lifecycle transaction replaces the merc roster map with its own arena.
-    pub fn releaseMercCompanyRosterLifecycleArena(self: *GameState) void {
-        const prior = self.merc_company_roster_lifecycle_arena;
-        self.merc_company_roster_lifecycle_arena = null;
         self.destroyLifecycleArena(prior);
     }
 
@@ -992,37 +970,23 @@ pub const GameState = struct {
 
     /// Allocate a unit and reserve its map slot without changing campaign state.
     pub fn prepareUnit(self: *GameState, chassis_key: []const u8) AddUnitError!PreparedUnit {
+        try self.units.ensureUnusedCapacity(self.allocator(), 1);
+        return .{ .unit = try self.newUnit(self.allocator(), chassis_key, self.next_unit_id) };
+    }
+
+    /// A new hull of `chassis_key` under `id`, acquired today at the chassis
+    /// price, its slots (`chassis.newHullSlots`) from `alloc`. Changes no
+    /// campaign value.
+    pub fn newUnit(self: *const GameState, alloc: std.mem.Allocator, chassis_key: []const u8, id: u32) AddUnitError!unit_mod.Unit {
         const design = chassis_mod.find(chassis_key) orelse return error.UnknownChassis;
-        const id: types.UnitId = @enumFromInt(self.next_unit_id);
-        var u: unit_mod.Unit = .{
-            .id = id,
+        return .{
+            .id = @enumFromInt(id),
             .chassis_key = design.key, // catalog memory is static
             .kind = design.kind,
             .acquired_day = self.clock.day_index,
             .purchase_price = design.cost,
+            .slots = try chassis_mod.newHullSlots(alloc, design),
         };
-        const alloc = self.allocator();
-        if (design.kind == .mek) {
-            const locations = [_][]const u8{ "hd", "ct", "lt", "rt", "la", "ra", "ll", "rl" };
-            for (locations) |loc| {
-                try u.slots.append(alloc, .{
-                    .slot_key = try std.fmt.allocPrint(alloc, "{s}.{s}", .{ loc, part_mod.structure_key }),
-                    .part_key = part_mod.structure_key,
-                    .class = .structure,
-                });
-            }
-        } else {
-            try u.slots.append(alloc, .{
-                .slot_key = "chassis.structure",
-                .part_key = part_mod.structure_key,
-                .class = .structure,
-            });
-        }
-        for (design.loadout) |l| {
-            try u.slots.append(alloc, .{ .slot_key = l.slot, .part_key = l.part, .class = l.class });
-        }
-        try self.units.ensureUnusedCapacity(alloc, 1);
-        return .{ .unit = u };
     }
 
     /// Insert a prepared unit without allocation and return its assigned ID.
@@ -1030,6 +994,94 @@ pub const GameState = struct {
         self.units.putAssumeCapacity(prepared.unit.id, prepared.unit);
         self.next_unit_id += 1;
         return prepared.unit.id;
+    }
+
+    /// Units prepared together under consecutive ids from `next_unit_id`, in
+    /// the order their chassis were given (storage primitive, rule 77). The
+    /// caller sets owner, hull and placement fields on `units` before
+    /// commit. Valid until another unit is created.
+    pub const PreparedUnitBatch = struct { units: []unit_mod.Unit };
+
+    /// Allocate one unit per chassis key (`prepareUnit`'s hull) into a list
+    /// from `list_alloc` and reserve `units` capacity for all of them.
+    /// Changes no campaign value: a failure leaves ids and units unchanged.
+    pub fn prepareUnitBatch(self: *GameState, list_alloc: std.mem.Allocator, chassis_keys: []const []const u8) AddUnitError!PreparedUnitBatch {
+        const units = try list_alloc.alloc(unit_mod.Unit, chassis_keys.len);
+        for (chassis_keys, units, 0..) |key, *u, i| u.* = try self.newUnit(self.allocator(), key, self.next_unit_id + @as(u32, @intCast(i)));
+        try self.units.ensureUnusedCapacity(self.allocator(), chassis_keys.len);
+        return .{ .units = units };
+    }
+
+    /// Insert a prepared batch in order without allocation and advance
+    /// `next_unit_id` past it.
+    pub fn commitUnitBatch(self: *GameState, batch: PreparedUnitBatch) void {
+        for (batch.units) |u| self.units.putAssumeCapacity(u.id, u);
+        self.next_unit_id += @intCast(batch.units.len);
+    }
+
+    /// Insert a prepared unit under the next id, whatever id it was prepared
+    /// with, and return that id. `units` capacity was reserved by its
+    /// preparation; cannot fail.
+    pub fn commitNextUnit(self: *GameState, prepared: unit_mod.Unit) types.UnitId {
+        var u = prepared;
+        u.id = @enumFromInt(self.next_unit_id);
+        self.units.putAssumeCapacity(u.id, u);
+        self.next_unit_id += 1;
+        return u.id;
+    }
+
+    /// One force of a prepared batch: its parent is an earlier member of the
+    /// batch (`parent` its index) or no force.
+    pub const ForceSpec = struct {
+        name: []const u8,
+        echelon: force_mod.Echelon,
+        parent: ?usize = null,
+        role: force_mod.LanceRole = .unassigned,
+        outfit: types.Outfit = .player,
+    };
+
+    /// Forces prepared together under consecutive ids from `next_force_id`,
+    /// in spec order, each child already listed under its batch parent
+    /// (storage primitive, rule 77). Valid until another force is created.
+    pub const PreparedForceBatch = struct { forces: []force_mod.Force };
+
+    /// Build one force per spec into a list from `list_alloc`: names and
+    /// children lists in the campaign arena, `forces` capacity reserved.
+    /// Changes no campaign value: a failure leaves ids and forces unchanged.
+    pub fn prepareForceBatch(self: *GameState, list_alloc: std.mem.Allocator, specs: []const ForceSpec) !PreparedForceBatch {
+        const batch = try self.newForces(self.allocator(), list_alloc, specs);
+        try self.forces.ensureUnusedCapacity(self.allocator(), specs.len);
+        return batch;
+    }
+
+    /// `prepareForceBatch`'s forces with their names and children lists
+    /// from `alloc` and no `forces` reservation. Changes no campaign value.
+    pub fn newForces(self: *const GameState, alloc: std.mem.Allocator, list_alloc: std.mem.Allocator, specs: []const ForceSpec) !PreparedForceBatch {
+        const forces = try list_alloc.alloc(force_mod.Force, specs.len);
+        for (specs, forces, 0..) |spec, *f, i| {
+            const id = self.next_force_id + @as(u32, @intCast(i));
+            if (spec.parent) |p| std.debug.assert(p < i);
+            f.* = .{
+                .id = @enumFromInt(id),
+                .parent = if (spec.parent) |p| forces[p].id else .none,
+                .name = try alloc.dupe(u8, spec.name),
+                .echelon = spec.echelon,
+                .role = spec.role,
+                .outfit = spec.outfit,
+            };
+            var children: usize = 0;
+            for (specs[i + 1 ..]) |later| children += @intFromBool(later.parent == i);
+            try f.children.ensureTotalCapacityPrecise(alloc, children);
+            if (spec.parent) |p| forces[p].children.appendAssumeCapacity(f.id);
+        }
+        return .{ .forces = forces };
+    }
+
+    /// Insert a prepared batch in order without allocation and advance
+    /// `next_force_id` past it.
+    pub fn commitForceBatch(self: *GameState, batch: PreparedForceBatch) void {
+        for (batch.forces) |f| self.forces.putAssumeCapacity(f.id, f);
+        self.next_force_id += @intCast(batch.forces.len);
     }
 
     /// Instantiate a unit from the chassis catalog: structure slots for all
@@ -1417,7 +1469,6 @@ pub const GameState = struct {
         .{ "arena", .session }, // the memory the campaign lives in
         .{ "lifecycle_arena", .session }, // allocation ownership only
         .{ "faction_roster_lifecycle_arena", .session }, // allocation ownership only
-        .{ "merc_company_roster_lifecycle_arena", .session }, // allocation ownership only
         .{ "campaign_id", .session }, // the save store's row, not the campaign
         .{ "rng", .persisted },
         .{ "clock", .persisted },
@@ -1490,7 +1541,6 @@ pub const GameState = struct {
         .{ "next_artillery_offer_id", .persisted },
         .{ "next_hull_instance_id", .persisted },
         .{ "faction_rosters", .persisted },
-        .{ "merc_company_rosters", .persisted },
         .{ "merc_hull_arrivals", .persisted },
         .{ "world_states", .persisted },
         .{ "personages", .persisted },

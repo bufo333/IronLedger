@@ -38,7 +38,6 @@ pub fn isolate(view: *GameState, source: *const GameState) !void {
     const alloc = view.allocator();
     view.lifecycle_arena = null;
     view.faction_roster_lifecycle_arena = null;
-    view.merc_company_roster_lifecycle_arena = null;
     view.people = try source.people.clone(alloc);
     for (view.people.values()) |*p| p.* = try copyPerson(alloc, p.*);
     view.units = try source.units.clone(alloc);
@@ -72,8 +71,6 @@ pub fn isolate(view: *GameState, source: *const GameState) !void {
     for (view.hull_instances.values()) |*h| h.loadout = try copiedList(alloc, h.loadout);
     view.faction_rosters = try source.faction_rosters.clone(alloc);
     for (view.faction_rosters.values()) |*pool| pool.* = try copiedList(alloc, pool.*);
-    view.merc_company_rosters = try source.merc_company_rosters.clone(alloc);
-    for (view.merc_company_rosters.values()) |*pool| pool.* = try copiedList(alloc, pool.*);
     view.artillery_formations = try source.artillery_formations.clone(alloc);
     view.spare_parts = try source.spare_parts.clone(alloc);
     view.faction_standing = try source.faction_standing.clone(alloc);
@@ -281,13 +278,6 @@ pub const Publication = struct {
                 pool.* = try destinationList(alloc, old, pool.items.len);
             } else pool.* = try copiedList(alloc, pool.*);
         }
-        values.merc_company_rosters = try staged.merc_company_rosters.clone(scratch);
-        try live.merc_company_rosters.ensureTotalCapacity(alloc, staged.merc_company_rosters.count());
-        for (values.merc_company_rosters.keys(), values.merc_company_rosters.values()) |key, *pool| {
-            if (live.merc_company_rosters.getPtr(key)) |old| {
-                pool.* = try destinationList(alloc, old, pool.items.len);
-            } else pool.* = try copiedList(alloc, pool.*);
-        }
         values.event_queue.pending = try copiedList(scratch, staged.event_queue.pending);
         for (values.event_queue.pending.items) |*event| {
             if (live.event_queue.find(event.id) == null) event.* = try promotedEvent(alloc, event.*);
@@ -369,8 +359,6 @@ pub const Publication = struct {
         publishMap(&live.hull_instances, self.values.hull_instances);
         for (self.values.faction_rosters.values(), staged.faction_rosters.values()) |*pool, source| publishList(pool, source);
         publishMap(&live.faction_rosters, self.values.faction_rosters);
-        for (self.values.merc_company_rosters.values(), staged.merc_company_rosters.values()) |*pool, source| publishList(pool, source);
-        publishMap(&live.merc_company_rosters, self.values.merc_company_rosters);
         publishMap(&live.artillery_formations, self.values.artillery_formations);
         publishMap(&live.spare_parts, self.values.spare_parts);
         publishMap(&live.faction_standing, self.values.faction_standing);

@@ -286,7 +286,26 @@ cheap, copyable, and impossible to mix up.
   force's parent, children and units, and a non-player unit's hull instance
   share one owner; people and HQs are the player's, so another outfit's unit
   holds no pilot, tech or berth and its force no commander or supplying HQ.
-  No code path creates a non-player unit or force yet (P5d R2 does).
+  **A merc company's hulls are its units.** Every merc company, dissolved
+  ones included, holds one root company force of its outfit from its founding
+  (`toe.npcCompanySkeleton`): named for the company, with its band's line
+  lances under the player's naming rule (`toe.lineLance`: "1st Lance" …, the
+  last the scouting "Recon Lance" at four or more), and no support company or
+  air wing, so its fighters wait in the company's own pool.
+  `rivals.mercCompanyForce` finds it; no id is stored on the company. Each
+  hull it owns is one pristine `.ready` unit of its outfit (the chassis
+  slots of `chassis.newHullSlots`, no pilot, tech or damage), placed by the
+  player's rule (`toe.placementDestination`): a mek or vehicle in the first
+  line lance with a free seat, anything else in the company's pool. Seed,
+  the monthly lifecycle buy and replacement, the paid black-market draw and
+  a lost field's recovery create these units; liquidation and a destroyed
+  drawn hull strike them off, the skeleton staying. Units are created in
+  purchase order and removed with an ordered removal, so a company's units in
+  `GameState.units` order are its hulls in the order every NPC draw sees
+  them. The strength predicates (`rivals.mercCompanyHullCounts`,
+  `mercCompanyFieldableCounts`, `mercCompanyFieldableBv`) count a unit that
+  stands in the line (`Unit.standsInLine`): hull only, no crew, until crews
+  give NPC units the player's crewed `readiness.unitOperational`.
 - **Contract** — type (one of the 12 AtB types below), employer, enemy,
   planet, dates, financial terms, assigned company, required force size,
   score/success state, generated scenario & event schedule. Every offer and
@@ -1250,8 +1269,9 @@ listing Y" predicate (`buyerEligible`), for lost-field wreck dispersal
 (`runNpcBlackMarketDraw`), and for monthly pirate-pool trickle
 (`runPirateReplenishment`). When the battle field is lost on the pool path,
 `disperseEnemyWrecks` gives every drawn destroyed enemy hull a terminal
-disposition: up to `tuning.market.enemy_recovery_capacity` hulls re-home into
-their source faction or merc-company roster; the remainder transfer to `.market`
+disposition: up to `tuning.market.enemy_recovery_capacity` hulls re-home to
+their source, a faction's roster or a new pristine unit of the merc company
+(§5 "Ownership"); the remainder transfer to `.market`
 and surface as dispersed black-market listings on black-market worlds other than the battle
 world. `buyerEligible` applies per-buyer reach gating: pirate buyers reach
 only PER-faction worlds; merc companies reach only non-PER worlds; the player
@@ -1272,18 +1292,18 @@ Those historical upgrades do not establish supported save formats; support is
 governed by [contract rule 51](docs/engineering-contract.md#51-save-format-support-is-explicit).
 
 **Merc-company insolvency (P3e.7).** A world merc company whose fieldable
-battle value — the sum of chassis BV across the `.active` hulls in its pool
-that it can field today, none still travelling to its base (below) — falls below `tuning.generation.merc_company_insolvency_bv` is inactive and
+battle value — the sum of chassis BV across its units that stand in the line
+and that it can field today, none still travelling to its base (below) — falls below `tuning.generation.merc_company_insolvency_bv` is inactive and
 can no longer be selected as the OpFor for a new arc contract. The predicate
 is derived, not persisted (no schema change); it is re-evaluated on each read
 and prevents selection for a new arc contract. It is not permanent: the monthly
 merc lifecycle buys eligible market hulls toward full strength, and the paid
 black-market draw can add further hulls the company still needs. Insolvency
 gates OpFor selection only; it never dissolves a company. Every merc company,
-active or dissolved, holds exactly one roster entry from its creation on, and an
-empty list is a real, durable state (saved as no rows, restored on load), so a
-company with no hulls — including a replacement that bought nothing — is
-insolvent and ineligible until it buys back. The two single rule owners are
+active or dissolved, holds its company force from its creation on, and a
+skeleton with no units is a real, durable state, so a company with no hulls —
+including a replacement that bought nothing — is insolvent and ineligible
+until it buys back. The two single rule owners are
 `mercCompanyFieldableBv` and `mercCompanyInsolvent` in `src/sim/rivals.zig`.
 The insolvency filter is enforced in `instantiateRivals`
 and surfaced read-only on the Operations rivals block via `RivalRow.insolvent`
@@ -1334,7 +1354,8 @@ and whether vehicles may fill line positions meks leave open (only below
 `band_4`). `roster_seed.seedMercCompanies` seeds the table's total (12) in its
 fixed mix: each company draws its band without replacement on `.rivals` right
 after its logo, then rolls its band's line target in mek hulls on `.rosters`
-and starts with its band's capital. `rivals.mercCompanyNeedsHull` wants a mek
+and starts with its band's capital; after every draw it gets its skeleton and
+one unit per hull, four to a lance (§5 "Ownership"). `rivals.mercCompanyNeedsHull` wants a mek
 below the band's line target, a vehicle only where the band lets vehicles fill
 the line, and aerospace below the unchanged air reserve;
 `rivals.mercCompanyEligibleAsOpFor` requires the band's line target in active
@@ -1376,7 +1397,8 @@ so a hull in transit fills its slot and is not bought twice;
 The monthly lifecycle pass drops each arrival whose day has come inside its
 staged commit; liquidation drops the arrivals of the hulls it lists. The
 lifecycle stage and the black-market draw each install a whole new arrival
-map beside the roster maps they replace.
+map, the lifecycle stage with its staged units and forces maps (as its
+`hull_instances`), the draw beside the faction roster map it replaces.
 
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
@@ -1687,10 +1709,10 @@ campaign holds is not checked: the start year is not saved.
 **Older stores migrate on open** through a chain of migrations, each from
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
-→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77 and v77 → v78;
-a v72 store the last six; a v73 store the last five; a v74 store the last
-four; a v75 store the last three; a v76 store the last two; a v77 store
-only v77 → v78. The whole chain
+→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78
+and v78 → v79; a v72 store the last seven; a v73 store the last six; a v74
+store the last five; a v75 store the last four; a v76 store the last three;
+a v77 store the last two; a v78 store only v78 → v79. The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
 foreign_key_check` (else `CorruptStore`) and the current schema check
 before COMMIT; any failure rolls back with the file at its original
@@ -1700,15 +1722,16 @@ is `CorruptStore`, untouched. `ddl_v72` and `index_ddl_v72` are schema
 v72's DDL byte for byte, and `conflict_v73_ddl` is the `conflict` table
 v73 added, and `ddl_v74` and `index_ddl_v74` are schema v74's,
 `ddl_v75` and `index_ddl_v75` schema v75's, `ddl_v76` and
-`index_ddl_v76` schema v76's and `ddl_v77` and `index_ddl_v77` schema
-v77's (a test pins their SHA-256);
+`index_ddl_v76` schema v76's, `ddl_v77` and `index_ddl_v77` schema v77's
+and `ddl_v78` and `index_ddl_v78` schema v78's (a test pins their SHA-256);
 `ddl_v71` is derived from `ddl_v72`, `ddl_v73` is v72's plus
 `conflict_v73_ddl`, `ddl_v74` is v73's with `contract` and `conflict` in
 their v74 definitions, `ddl_v75` is v74's plus `news_item`, `ddl_v76` is
 v75's with `merc_company` in its v76 definition plus `merc_hull_arrival`,
-`ddl_v77` and `index_ddl_v77` are v76's unchanged, and the current `ddl`
-and `index_ddl` are v77's plus `merc_company_unit` and `merc_company_force`
-and their `cid` indexes.
+`ddl_v77` and `index_ddl_v77` are v76's unchanged, `ddl_v78` and
+`index_ddl_v78` are v77's plus `merc_company_unit` and `merc_company_force`
+and their `cid` indexes, and the current `ddl` and `index_ddl` are v78's
+without `merc_company_roster` and its index.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -1777,9 +1800,30 @@ and their `cid` indexes.
   force is the player's, and their `cid` indexes, and sets every campaign
   and the store to 78. It reads no seed and draws no RNG; every other
   value, id, counter and stream is unchanged.
+- **v78 → v79** (`migrateV78ToV79`). The source check: every v78 table and
+  column (`ddl_v78`), every v78 index (`index_ddl_v78`), no merc company's
+  unit or force yet (no v78 producer made one), every `merc_company_roster`
+  row naming a company of its campaign, and only v78 campaigns. Then, per
+  campaign, it rebuilds each company's holdings in Zig with the game's own
+  primitives on a scratch campaign (`reconstructV79Holdings`): per company in
+  row order its skeleton (`toe.npcCompanySkeleton` at its band), then per
+  roster row in order one pristine `.ready` unit of the hull's chassis
+  (`chassis.newHullSlots`), acquired on the from-day of the hull's open
+  ownership interval at the chassis price and placed by
+  `toe.placementDestination`, with ids from the campaign's `next_force_id`
+  and `next_unit_id`, which advance by exactly what it creates; the rows are
+  written after the campaign's own unit and force rows, with their owner
+  rows. A company of an unknown band, or a roster hull that is missing, not
+  active, another company's, of an unknown chassis, listed twice, already a
+  unit's or without exactly one open interval, is `CorruptStore`, unchanged
+  (so a `-Ddata` overlay that drops a rostered chassis refuses the store). It
+  then drops `merc_company_roster` and sets every campaign and the store to
+  79. It reads no seed and draws no RNG; no other value, id, counter or
+  stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v78 and plays on as it would have.
+at v79 — for a campaign with merc companies, the same state with their
+holdings as v78 → v79 rebuilds them — and plays on as it would have.
 
 **Unit and force owners** (schema 78; §5 "Ownership"): `merc_company_unit`
 and `merc_company_force` hold one row per unit or force a merc company
@@ -1797,7 +1841,12 @@ commander or supplying HQ; and a player-only record naming another
 outfit's unit or force (a contract's or offer's company or tasked lance, a
 person's force, a bay job, a unit transfer, a refit plan, a held hull's
 lance, a supply policy, a fund courier or standing policy, a ledger
-transaction, a pending event, an artillery placement).
+transaction, a pending event, an artillery placement). Since schema 79 the
+merc holdings must keep their producers' shape: every merc company, dissolved
+or not, has exactly one root company force of its outfit and every force of
+its outfit lies in that force's tree; every unit of a merc company sits in a
+force and embodies an active hull that no faction roster, held hull or other
+unit holds; and a dissolved company owns no unit. Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`
@@ -1819,8 +1868,8 @@ base in catalog memory and refuses an unknown world, a non-integer or
 out-of-range day, an ordinal other than the row's position and a duplicate
 hull; `npc_base.validate` then refuses an empty or unknown base, a base not of
 the company's faction, a `ready_day` before `founded_day`, and an arrival for
-an unknown hull, a hull no merc company owns, one its owner's roster does not
-hold, or one of a dissolved company.
+an unknown hull, a hull no merc company owns, one that is the hull of no unit
+of its owner, or one of a dissolved company.
 
 **Conflicts are saved** (schema 74): one `conflict` row each (ordinal, id,
 template key, world, aggressor and defender factions and personages,

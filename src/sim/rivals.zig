@@ -82,32 +82,103 @@ pub fn statusFor(standing: i16) rival_mod.RivalStatus {
     return .active;
 }
 
-/// Single named owner: sum of chassis BV over the `.active` hulls in a
-/// merc company's pool that it can field today (`npc_base.hullFieldable`:
+/// The root company force of a merc company (ARCHITECTURE.md §5
+/// "Ownership"): the `.company` force of its outfit with no parent, which
+/// every campaign company holds from its founding, dissolved ones included.
+/// Null for an id no force names. The one lookup of it: no id is stored on
+/// the company. Pure.
+pub fn mercCompanyForce(gs: *const GameState, id: types.MercCompanyId) ?types.ForceId {
+    for (gs.forces.values()) |*f| {
+        if (f.parent == .none and f.echelon == .company and ownedByMercCompany(f.outfit, id)) return f.id;
+    }
+    return null;
+}
+
+/// `outfit` is merc company `id`'s.
+pub fn ownedByMercCompany(outfit: types.Outfit, id: types.MercCompanyId) bool {
+    return switch (outfit) {
+        .player => false,
+        .merc_company => |owner| owner == id,
+    };
+}
+
+/// Merc company `id`'s hulls in campaign unit order, the order its draws
+/// see them, into `alloc`. For tests.
+pub fn mercCompanyHullsForTest(gs: *const GameState, alloc: std.mem.Allocator, id: types.MercCompanyId) ![]types.HullInstanceId {
+    var hulls: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+    for (gs.units.values()) |u| if (ownedByMercCompany(u.outfit, id)) try hulls.append(alloc, u.hull_instance_id);
+    return hulls.toOwnedSlice(alloc);
+}
+
+/// Give merc company `id` its skeleton when it has none
+/// (`toe.npcCompanySkeleton` at its band, the replacement band when it
+/// names none), then one pristine `.ready` unit per hull of `hulls`, in
+/// order, placed as the producers place them. Every hull is a stored hull
+/// instance. For tests that build companies by hand.
+pub fn giveMercCompanyHullsForTest(gs: *GameState, id: types.MercCompanyId, hulls: []const types.HullInstanceId) !void {
+    const toe = @import("toe.zig");
+    const company = mercCompanyForce(gs, id) orelse blk: {
+        const record = gs.merc_companies.get(id) orelse return error.TestUnexpectedResult;
+        const band = merc_band.find(record.band_key) orelse merc_band.replacementBand();
+        var specs: [toe.max_npc_skeleton_forces]GameState.ForceSpec = undefined;
+        const forces = try gs.prepareForceBatch(gs.allocator(), toe.npcCompanySkeleton(&specs, 0, id, record.unit_name, band));
+        gs.commitForceBatch(forces);
+        break :blk forces.forces[0].id;
+    };
+    for (hulls) |hull| {
+        const hull_record = gs.hull_instances.get(hull) orelse return error.TestUnexpectedResult;
+        const units = try gs.prepareUnitBatch(gs.allocator(), &.{hull_record.base_key});
+        units.units[0].outfit = .{ .merc_company = id };
+        units.units[0].hull_instance_id = hull;
+        gs.commitUnitBatch(units);
+        try toe.placeUnitInCompany(gs, units.units[0].id, company);
+    }
+}
+
+/// Strike merc company `id`'s unit of `hull` off, as a destroyed drawn hull
+/// leaves it. For tests.
+pub fn takeMercCompanyHullForTest(gs: *GameState, id: types.MercCompanyId, hull: types.HullInstanceId) !void {
+    for (gs.units.values()) |u| if (ownedByMercCompany(u.outfit, id) and u.hull_instance_id == hull) {
+        gs.removeUnit(u.id);
+        return;
+    };
+    return error.TestUnexpectedResult;
+}
+
+/// A merc company's hull counts toward its strength: the unit stands in the
+/// line (`Unit.standsInLine`) and, when `fieldable_only`, its hull is not
+/// still travelling to the base (`npc_base.hullFieldable`). Hull only, no
+/// crew, until crews replace it with the player's crewed
+/// `readiness.unitOperational`.
+fn countsTowardStrength(gs: *const GameState, u: *const unit.Unit, fieldable_only: bool) bool {
+    if (!u.standsInLine()) return false;
+    return !fieldable_only or npc_base.hullFieldable(gs, u.hull_instance_id, gs.clock.day_index);
+}
+
+/// Single named owner: sum of chassis BV over a merc company's units that
+/// stand in the line and that it can field today (`npc_base.hullFieldable`:
 /// none still travelling to its base) (docs/p3c-economy-design.md §4, §8.G;
-/// docs/p5d-conflict-world-design.md §L1; rule 20/24).
-/// Returns 0 when the id has no roster entry (no campaign company).
-/// Pure, no allocation, no I/O.
+/// docs/p5d-conflict-world-design.md §L1; rule 20/24). Hull only, no crew,
+/// until crews replace it with the player's crewed
+/// `readiness.unitOperational`. 0 for an id that owns no unit. Pure, no
+/// allocation, no I/O.
 pub fn mercCompanyFieldableBv(gs: *GameState, id: types.MercCompanyId) i64 {
-    const roster = gs.merc_company_rosters.get(id) orelse return 0;
     var total: i64 = 0;
-    for (roster.items) |hid| {
-        const inst = gs.hull_instances.getPtr(hid) orelse continue;
-        if (inst.status != .active) continue;
-        if (!npc_base.hullFieldable(gs, hid, gs.clock.day_index)) continue;
-        const ch = chassis_mod.find(inst.base_key) orelse continue;
+    for (gs.units.values()) |*u| {
+        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u, true)) continue;
+        const ch = chassis_mod.find(u.chassis_key) orelse continue;
         total += @as(i64, ch.bv);
     }
     return total;
 }
 
-/// Single named owner: a merc company is insolvent when it HAS a roster
-/// and its fieldable BV is below the insolvency threshold
-/// (docs/p3c-economy-design.md §4 "Rival insolvency", §8.G; rule 20/24).
-/// Every campaign company has a roster entry (`GameState.merc_company_rosters`),
-/// so a company with no hulls is insolvent; an id with no entry is not.
+/// Single named owner: a merc company is insolvent when it has its company
+/// force (`mercCompanyForce`) and its fieldable BV is below the insolvency
+/// threshold (docs/p3c-economy-design.md §4 "Rival insolvency", §8.G; rule
+/// 20/24). Every campaign company has its force, so a company with no hulls
+/// is insolvent; an id with no force is not.
 pub fn mercCompanyInsolvent(gs: *GameState, id: types.MercCompanyId) bool {
-    return gs.merc_company_rosters.getPtr(id) != null and
+    return mercCompanyForce(gs, id) != null and
         mercCompanyFieldableBv(gs, id) < tuning.generation.merc_company_insolvency_bv;
 }
 
@@ -116,7 +187,7 @@ pub fn mercCompanyInsolvent(gs: *GameState, id: types.MercCompanyId) bool {
 /// and the active meks it can field today (`mercCompanyFieldableCounts`)
 /// reach its band's `merc_band.lineTarget` (docs/p5d-conflict-world-design.md
 /// §L1, §L8, D23). Vehicles and aerospace hulls contribute BV but never
-/// satisfy mek readiness. A company with no roster entry, or whose
+/// satisfy mek readiness. A company with no units, or whose
 /// `band_key` names no band, is under strength → ineligible (rule 1).
 pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool {
     const mc = gs.merc_companies.getPtr(id) orelse return false;
@@ -150,7 +221,8 @@ pub fn mercCompanyCommitted(gs: *const GameState, id: types.MercCompanyId) bool 
     return false;
 }
 
-/// Active hulls in a merc company's roster, by procurement kind.
+/// A merc company's hulls that count toward its strength, by procurement
+/// kind.
 pub const MercHullCounts = struct {
     meks: usize = 0,
     vehicles: usize = 0,
@@ -167,32 +239,32 @@ pub const MercHullCounts = struct {
     }
 };
 
-/// Count the `.active` hulls a merc company owns, by chassis kind, those
-/// still travelling to its base included: the procurement need, the
-/// understrength record and the dissolution runway read owned strength, so
-/// a hull in transit fills its slot and is not bought twice. Other kinds and
-/// unknown chassis are not counted; an id with no roster entry counts zero.
-/// Pure.
+/// Count a merc company's units that stand in the line, by chassis kind,
+/// those whose hull is still travelling to its base included: the
+/// procurement need, the understrength record and the dissolution runway
+/// read owned strength, so a hull in transit fills its slot and is not
+/// bought twice. Hull only, no crew, until crews replace it with the
+/// player's crewed `readiness.unitOperational`. Other kinds and unknown
+/// chassis are not counted; an id that owns no unit counts zero. Pure.
 pub fn mercCompanyHullCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
     return countHulls(gs, id, false);
 }
 
-/// Count the `.active` hulls a merc company can field today, by chassis
-/// kind: `mercCompanyHullCounts` less the hulls still travelling to its base
-/// (`npc_base.hullFieldable`; docs/p5d-conflict-world-design.md §L1 "not
-/// fieldable before"). OpFor readiness reads it. Pure.
+/// Count a merc company's units it can field today, by chassis kind:
+/// `mercCompanyHullCounts` less the units whose hull is still travelling to
+/// its base (`npc_base.hullFieldable`; docs/p5d-conflict-world-design.md §L1
+/// "not fieldable before"). Hull only, no crew, until crews replace it with
+/// the player's crewed `readiness.unitOperational`. OpFor readiness reads
+/// it. Pure.
 pub fn mercCompanyFieldableCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
     return countHulls(gs, id, true);
 }
 
 fn countHulls(gs: *const GameState, id: types.MercCompanyId, fieldable_only: bool) MercHullCounts {
-    const roster = gs.merc_company_rosters.get(id) orelse return .{};
     var counts: MercHullCounts = .{};
-    for (roster.items) |hid| {
-        const inst = gs.hull_instances.get(hid) orelse continue;
-        if (inst.status != .active) continue;
-        if (fieldable_only and !npc_base.hullFieldable(gs, hid, gs.clock.day_index)) continue;
-        const chassis = chassis_mod.find(inst.base_key) orelse continue;
+    for (gs.units.values()) |*u| {
+        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u, fieldable_only)) continue;
+        const chassis = chassis_mod.find(u.chassis_key) orelse continue;
         counts.add(chassis.kind);
     }
     return counts;
@@ -733,7 +805,7 @@ test "instantiateRivals: links each rival to an existing merc company, determini
             try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
             try roster.append(alloc, hid);
         }
-        try gs.merc_company_rosters.put(alloc, mcid, roster);
+        try giveMercCompanyHullsForTest(&gs, mcid, roster.items);
     }
 
     const cid: types.ContractId = @enumFromInt(1);
@@ -793,7 +865,7 @@ test "instantiateRivals: links each rival to an existing merc company, determini
             try gs2.hull_instances.put(alloc2, hid2, .{ .id = hid2, .base_key = "LCT-1V" });
             try roster2.append(alloc2, hid2);
         }
-        try gs2.merc_company_rosters.put(alloc2, mcid, roster2);
+        try giveMercCompanyHullsForTest(&gs2, mcid, roster2.items);
     }
     var c2 = contract_mod.Contract{
         .id = cid,
@@ -838,14 +910,15 @@ test "instantiateRivals: empty merc-company pool leaves merc_company_id none" {
     }
 }
 
-test "mercCompanyFieldableBv: sums active-pool chassis BV; excludes permanently_destroyed; 0 for absent roster" {
+test "mercCompanyFieldableBv: sums the chassis BV of units in the line; excludes a destroyed unit; 0 for a company with no units" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 99 });
     defer gs.deinit();
     const alloc = gs.allocator();
 
     const mc1: types.MercCompanyId = @enumFromInt(1);
-    const mc2: types.MercCompanyId = @enumFromInt(2); // no roster entry — absent
+    const mc2: types.MercCompanyId = @enumFromInt(2); // no units
+    try gs.merc_companies.put(alloc, mc1, .{ .id = mc1, .unit_name = "BV Co", .faction_key = "DC", .band_key = "band_4" });
 
     // Three hull instances for mc1: LCT-1V (BV=432), JR7-D (BV=875), PXH-1 (BV=1041).
     const h1: types.HullInstanceId = @enumFromInt(1);
@@ -855,40 +928,43 @@ test "mercCompanyFieldableBv: sums active-pool chassis BV; excludes permanently_
     try gs.hull_instances.put(alloc, h2, .{ .id = h2, .base_key = "JR7-D" });
     try gs.hull_instances.put(alloc, h3, .{ .id = h3, .base_key = "PXH-1" });
 
-    // Insert mc1's roster with all three hulls.
+    // mc1's three units, one per hull.
     var roster: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try roster.append(alloc, h1);
     try roster.append(alloc, h2);
     try roster.append(alloc, h3);
-    try gs.merc_company_rosters.put(alloc, mc1, roster);
+    try giveMercCompanyHullsForTest(&gs, mc1, roster.items);
 
     // All active: expect 432 + 875 + 1041 = 2348.
     try std.testing.expectEqual(@as(i64, 2348), mercCompanyFieldableBv(&gs, mc1));
 
-    // Mark h1 permanently_destroyed — its BV drops out: 875 + 1041 = 1916.
-    gs.hull_instances.getPtr(h1).?.status = .permanently_destroyed;
+    // h1's unit is destroyed — out of the line, its BV drops out: 875 + 1041 = 1916.
+    for (gs.units.values()) |*u| if (u.hull_instance_id == h1) {
+        u.status = .destroyed;
+    };
     try std.testing.expectEqual(@as(i64, 1916), mercCompanyFieldableBv(&gs, mc1));
 
-    // Absent roster entry → 0 (mc2 has no roster).
+    // No units → 0.
     try std.testing.expectEqual(@as(i64, 0), mercCompanyFieldableBv(&gs, mc2));
 }
 
-test "mercCompanyInsolvent: threshold boundary; absent roster is solvent" {
+test "mercCompanyInsolvent: threshold boundary; an id with no company force is solvent" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 100 });
     defer gs.deinit();
     const alloc = gs.allocator();
 
-    const mc_absent: types.MercCompanyId = @enumFromInt(1); // no roster — solvent
-    const mc_insolvent: types.MercCompanyId = @enumFromInt(2); // roster with BV < threshold
-    const mc_solvent: types.MercCompanyId = @enumFromInt(3); // roster with BV >= threshold
+    const mc_absent: types.MercCompanyId = @enumFromInt(1); // no company force — solvent
+    const mc_insolvent: types.MercCompanyId = @enumFromInt(2); // units with BV < threshold
+    const mc_solvent: types.MercCompanyId = @enumFromInt(3); // units with BV >= threshold
+    for ([_]types.MercCompanyId{ mc_insolvent, mc_solvent }) |id| try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Solvency Co", .faction_key = "DC", .band_key = "band_4" });
 
     // mc_insolvent: one hull with LCT-1V (BV=432) — well below 2000.
     const h1: types.HullInstanceId = @enumFromInt(10);
     try gs.hull_instances.put(alloc, h1, .{ .id = h1, .base_key = "LCT-1V" });
     var r_insolvent: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try r_insolvent.append(alloc, h1);
-    try gs.merc_company_rosters.put(alloc, mc_insolvent, r_insolvent);
+    try giveMercCompanyHullsForTest(&gs, mc_insolvent, r_insolvent.items);
 
     // mc_solvent: three hulls with LCT-1V+JR7-D+PXH-1 = 432+875+1041 = 2348 ≥ 2000.
     const h2: types.HullInstanceId = @enumFromInt(11);
@@ -901,9 +977,9 @@ test "mercCompanyInsolvent: threshold boundary; absent roster is solvent" {
     try r_solvent.append(alloc, h2);
     try r_solvent.append(alloc, h3);
     try r_solvent.append(alloc, h4);
-    try gs.merc_company_rosters.put(alloc, mc_solvent, r_solvent);
+    try giveMercCompanyHullsForTest(&gs, mc_solvent, r_solvent.items);
 
-    // Absent roster → not insolvent (solvent by convention).
+    // No company force → not insolvent (solvent by convention).
     try std.testing.expect(!mercCompanyInsolvent(&gs, mc_absent));
     // Below threshold → insolvent.
     try std.testing.expect(mercCompanyInsolvent(&gs, mc_insolvent));
@@ -917,7 +993,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
     defer gs.deinit();
     const alloc = gs.allocator();
 
-    // Company A: has a roster with BV=432 (one LCT-1V) — insolvent (< 2000) and under strength.
+    // Company A: one unit with BV=432 (one LCT-1V) — insolvent (< 2000) and under strength.
     const mc_a: types.MercCompanyId = @enumFromInt(1);
     const mc_b: types.MercCompanyId = @enumFromInt(2);
 
@@ -937,7 +1013,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
     try gs.hull_instances.put(alloc, ha, .{ .id = ha, .base_key = "LCT-1V" }); // BV=432
     var ra: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try ra.append(alloc, ha);
-    try gs.merc_company_rosters.put(alloc, mc_a, ra);
+    try giveMercCompanyHullsForTest(&gs, mc_a, ra.items);
 
     // Company B: holds its band's line target — solvent and at full strength (eligible).
     // Use LCT-1V for each hull; total BV = 432 per hull (well above 2000).
@@ -958,7 +1034,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
         try gs.hull_instances.put(alloc, hb, .{ .id = hb, .base_key = "LCT-1V" });
         try rb.append(alloc, hb);
     }
-    try gs.merc_company_rosters.put(alloc, mc_b, rb);
+    try giveMercCompanyHullsForTest(&gs, mc_b, rb.items);
 
     const cid: types.ContractId = @enumFromInt(1);
     var c = contract_mod.Contract{
@@ -1010,7 +1086,7 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
             try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
             try r.append(alloc, hid);
         }
-        try gs.merc_company_rosters.put(alloc, mc_full, r);
+        try giveMercCompanyHullsForTest(&gs, mc_full, r.items);
     }
     try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, mc_full));
 
@@ -1031,11 +1107,11 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
             try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
             try r.append(alloc, hid);
         }
-        try gs.merc_company_rosters.put(alloc, mc_dissolved, r);
+        try giveMercCompanyHullsForTest(&gs, mc_dissolved, r.items);
     }
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_dissolved));
 
-    // mc_insolvent: has a roster but BV < threshold → insolvent → ineligible.
+    // mc_insolvent: has units but BV < threshold → insolvent → ineligible.
     const mc_insolvent: types.MercCompanyId = @enumFromInt(3);
     try gs.merc_companies.put(alloc, mc_insolvent, merc_company_mod.MercCompany{
         .id = mc_insolvent,
@@ -1051,7 +1127,7 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
         try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
         var r: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
         try r.append(alloc, hid);
-        try gs.merc_company_rosters.put(alloc, mc_insolvent, r);
+        try giveMercCompanyHullsForTest(&gs, mc_insolvent, r.items);
     }
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_insolvent));
 
@@ -1073,18 +1149,15 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
             try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
             try r.append(alloc, hid);
         }
-        try gs.merc_company_rosters.put(alloc, mc_under, r);
+        try giveMercCompanyHullsForTest(&gs, mc_under, r.items);
     }
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_under));
 
     // n-1 meks plus a vehicle and an aerospace hull: still n-1 meks → ineligible.
-    {
-        const r = gs.merc_company_rosters.getPtr(mc_under).?;
-        for ([_][]const u8{ "SCP-1N", "TR-7" }, 0..) |key, i| {
-            const hid: types.HullInstanceId = @enumFromInt(450 + @as(u32, @intCast(i)));
-            try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = key });
-            try r.append(alloc, hid);
-        }
+    for ([_][]const u8{ "SCP-1N", "TR-7" }, 0..) |key, i| {
+        const hid: types.HullInstanceId = @enumFromInt(450 + @as(u32, @intCast(i)));
+        try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = key });
+        try giveMercCompanyHullsForTest(&gs, mc_under, &.{hid});
     }
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_under));
 
@@ -1092,11 +1165,11 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
     {
         const hid: types.HullInstanceId = @enumFromInt(499);
         try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
-        try gs.merc_company_rosters.getPtr(mc_under).?.append(alloc, hid);
+        try giveMercCompanyHullsForTest(&gs, mc_under, &.{hid});
     }
     try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, mc_under));
 
-    // mc_absent: active, no roster entry → under-strength → ineligible (rule 1).
+    // mc_absent: active, no units → under-strength → ineligible (rule 1).
     const mc_absent: types.MercCompanyId = @enumFromInt(5);
     try gs.merc_companies.put(alloc, mc_absent, merc_company_mod.MercCompany{
         .id = mc_absent,
@@ -1108,7 +1181,7 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
     });
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_absent));
 
-    // A full roster under a key that names no band has no target → ineligible.
+    // A full line under a key that names no band has no target → ineligible.
     gs.merc_companies.getPtr(mc_full).?.band_key = "band_6";
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_full));
     try std.testing.expectError(error.CorruptSave, mercCompanyBand(gs.merc_companies.get(mc_full).?));
@@ -1148,10 +1221,10 @@ test "mercCompanyEligibleAsOpFor: conventional BV does not satisfy the active-me
         try gs.hull_instances.put(gs.allocator(), hull_id, .{ .id = hull_id, .base_key = "SCP-1N" });
         try roster.append(gs.allocator(), hull_id);
     }
-    try gs.merc_company_rosters.put(gs.allocator(), id, roster);
+    try giveMercCompanyHullsForTest(&gs, id, roster.items);
     try std.testing.expect(mercCompanyFieldableBv(&gs, id) > 0);
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
-    for (roster.items) |hull_id| gs.hull_instances.getPtr(hull_id).?.base_key = "LCT-1V";
+    for (gs.units.values()) |*u| u.chassis_key = "LCT-1V";
     try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
 }
 
@@ -1170,7 +1243,7 @@ test "mercCompanyUnderstrength agrees with OpFor readiness at 15 and 16 meks; ve
         try gs.hull_instances.put(gs.allocator(), hull_id, .{ .id = hull_id, .base_key = key });
         try roster.append(gs.allocator(), hull_id);
     }
-    try gs.merc_company_rosters.put(gs.allocator(), id, roster);
+    try giveMercCompanyHullsForTest(&gs, id, roster.items);
     try std.testing.expect(mercCompanyUnderstrength(band, mercCompanyHullCounts(&gs, id)));
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
     try std.testing.expect(mercCompanyUnderstrength(band, .{ .meks = 15, .vehicles = 16, .aerospace = 16 }));
@@ -1178,7 +1251,7 @@ test "mercCompanyUnderstrength agrees with OpFor readiness at 15 and 16 meks; ve
     // The 16th mek reaches the line: both owners flip together.
     const sixteenth: types.HullInstanceId = @enumFromInt(18);
     try gs.hull_instances.put(gs.allocator(), sixteenth, .{ .id = sixteenth, .base_key = "LCT-1V" });
-    try gs.merc_company_rosters.getPtr(id).?.append(gs.allocator(), sixteenth);
+    try giveMercCompanyHullsForTest(&gs, id, &.{sixteenth});
     try std.testing.expect(!mercCompanyUnderstrength(band, mercCompanyHullCounts(&gs, id)));
     try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
 }

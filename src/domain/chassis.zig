@@ -6,6 +6,7 @@
 const std = @import("std");
 const types = @import("types.zig");
 const unit = @import("unit.zig");
+const part = @import("part.zig");
 
 pub const WeightClass = enum { light, medium, heavy, assault };
 
@@ -98,6 +99,30 @@ pub fn find(key: []const u8) ?*const Chassis {
         if (std.mem.eql(u8, c.key, key)) return c;
     }
     return null;
+}
+
+/// A mek's structure slot keys, one per location in `meklab.Location`
+/// order: hd, ct, lt, rt, la, ra, ll, rl.
+const mek_structure_slot_keys = blk: {
+    const locations = [_][]const u8{ "hd", "ct", "lt", "rt", "la", "ra", "ll", "rl" };
+    var keys: [locations.len][]const u8 = undefined;
+    for (locations, &keys) |location, *key| key.* = location ++ "." ++ part.structure_key;
+    break :blk keys;
+};
+
+/// The part slots a new hull of `design` carries: a structure slot for each
+/// mek location (one `chassis.structure` slot for any other kind), so battle
+/// damage and repair tiers have real targets (ARCH §9.7), then the design's
+/// loadout in catalog order, every slot `.ok`. The list is one allocation
+/// from `alloc`; keys are static catalog memory. The one slot rule for
+/// every new hull, a game's or a migration's.
+pub fn newHullSlots(alloc: std.mem.Allocator, design: *const Chassis) std.mem.Allocator.Error!std.ArrayListUnmanaged(unit.PartSlot) {
+    const structure: []const []const u8 = if (design.kind == .mek) &mek_structure_slot_keys else &.{"chassis.structure"};
+    var slots: std.ArrayListUnmanaged(unit.PartSlot) = .empty;
+    try slots.ensureTotalCapacityPrecise(alloc, structure.len + design.loadout.len);
+    for (structure) |key| slots.appendAssumeCapacity(.{ .slot_key = key, .part_key = part.structure_key, .class = .structure });
+    for (design.loadout) |l| slots.appendAssumeCapacity(.{ .slot_key = l.slot, .part_key = l.part, .class = l.class });
+    return slots;
 }
 
 /// All *mek* entries of one weight class — the company generator's RAT
@@ -344,7 +369,6 @@ test "the catalogue is broad — TRO:3025 meks, 3026 vehicles, fighters" {
     try std.testing.expect(vehicles >= 12);
     try std.testing.expect(fighters >= 10);
     // Every loadout part resolves in the parts catalogue.
-    const part = @import("part.zig");
     for (catalog) |c| for (c.loadout) |l| {
         if (part.find(l.part) == null) {
             std.debug.print("{s}: unknown part {s}\n", .{ c.key, l.part });

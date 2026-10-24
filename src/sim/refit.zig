@@ -340,7 +340,7 @@ test "a refit cannot install two parts from one in stock" {
     var it = gs.units.iterator();
     while (it.next()) |e| {
         const u = e.value_ptr;
-        if (u.kind != .mek) continue;
+        if (!u.ownedByPlayer() or u.kind != .mek) continue;
         for (u.slots.items, 0..) |a, i| {
             if (a.class != .weapon) continue;
             for (u.slots.items[i + 1 ..]) |b| {
@@ -443,7 +443,7 @@ test "commitRefit writes one .modify maintenance entry for a linked hull (P3c.3)
     var it = gs.units.iterator();
     while (it.next()) |e| {
         const u = e.value_ptr;
-        if (u.kind != .mek) continue;
+        if (!u.ownedByPlayer() or u.kind != .mek) continue;
         for (u.slots.items) |s| {
             if (s.class == .weapon) {
                 uid = u.id;
@@ -510,7 +510,7 @@ test "a refused refit_commit writes no maintenance entry (P3c.3)" {
     var it = gs.units.iterator();
     while (it.next()) |e| {
         const u = e.value_ptr;
-        if (u.kind != .mek) continue;
+        if (!u.ownedByPlayer() or u.kind != .mek) continue;
         for (u.slots.items) |s| {
             if (s.class == .weapon) {
                 uid = u.id;

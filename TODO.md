@@ -147,10 +147,15 @@ A package has one primary invariant or subsystem outcome.
   the player's (`ownedByPlayer`), and commands refuse another outfit's unit
   or force as unknown; the program documentation revised to NPC parity;
   schema v78 with a chained v71–v77 → v78 migration.
-- [ ] P5d R2 NPC hulls are units: each merc company holds its meks and reserves
-  as units with full slots in its own company force and lances; the roster
-  map and its table go; seed, buys, the paid draw and liquidation create and
-  remove units; strength reads units. Needs R1.
+- [x] P5d R2 NPC hulls are units: each merc company, dissolved ones included,
+  holds a root company force with its band's line lances (the player's lance
+  naming), and each hull it owns is a pristine `.ready` unit with the
+  chassis' full slots, placed by the player's TO&E rule; the roster map and
+  its table go; seed, the lifecycle buy and replacement, the paid draw and a
+  lost field's recovery create units, liquidation and a destroyed drawn hull
+  strike them off; strength and the battle pool read units in line (hull
+  only); NPC behaviour is pinned unchanged; the ids come from the shared
+  counters; schema v79 with a chained v71–v78 → v79 migration.
 - [ ] P5d R3 per-hit battle damage on both sides: the enemy line takes the
   player's phase hits, applied by the same per-hit code to drawn NPC units;
   the outcome-only merc draw and exclusion scan go. Needs R2 and P4.

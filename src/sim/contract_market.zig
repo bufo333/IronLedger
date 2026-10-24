@@ -2741,10 +2741,13 @@ test "a funds-short buy refusal creates no HullInstance and no ownership row" {
     // Record the hull_ownership_history count before the failed buy (includes seeded faction-pool
     // rows from P3e.4 create_commander seeding); a failed buy must add nothing.
     const before_count = gs.hull_ownership_history.items.len;
+    const units_before = gs.units.count();
+    const hulls_before = gs.hull_instances.count();
     try std.testing.expectError(error.HqTreasuryShort, commands.execute(&gs, .{ .buy_listing = .{ .listing = lid, .buyer = .{ .hq = gs.seat() } } }));
     try std.testing.expectEqual(before_count, gs.hull_ownership_history.items.len);
-    // No new unit added.
-    for (gs.units.values()) |u| try std.testing.expectEqual(@import("../domain/types.zig").HullInstanceId.none, u.hull_instance_id);
+    // No new unit or hull added.
+    try std.testing.expectEqual(units_before, gs.units.count());
+    try std.testing.expectEqual(hulls_before, gs.hull_instances.count());
 }
 
 test "abstraction listing purchase is failure-atomic at every preparation boundary" {

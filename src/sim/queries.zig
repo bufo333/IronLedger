@@ -7044,8 +7044,8 @@ pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
     while (it.next()) |e| {
         const mc = e.value_ptr;
         const base = try npc_base.companyBase(mc.*);
-        const roster = gs.merc_company_rosters.get(mc.id);
-        const hull_count: usize = if (roster) |r| r.items.len else 0;
+        var hull_count: usize = 0;
+        for (gs.units.values()) |u| hull_count += @intFromBool(rivals_m.ownedByMercCompany(u.outfit, mc.id));
         const bv = rivals_m.mercCompanyFieldableBv(gs, mc.id);
         const insolvent = rivals_m.mercCompanyInsolvent(gs, mc.id);
         const name_cell = if (insolvent)
@@ -7115,19 +7115,21 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     const insolvent = rivals_m.mercCompanyInsolvent(gs, id);
     const ins_tag: []const u8 = if (insolvent) "  {c}(insolvent){/}" else "";
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  fieldable   {s} BV{s}", .{ try money(alloc, bv), ins_tag }));
-    // Hull roster breakdown.
-    if (gs.merc_company_rosters.get(id)) |roster| {
+    // Hull roster breakdown: the company's units, in campaign unit order.
+    if (rivals_m.mercCompanyForce(gs, id) != null) {
+        var hull_count: usize = 0;
+        for (gs.units.values()) |u| hull_count += @intFromBool(rivals_m.ownedByMercCompany(u.outfit, id));
         try lines.append(alloc, "");
-        try lines.append(alloc, try std.fmt.allocPrint(alloc, "  hulls ({d})", .{roster.items.len}));
-        for (roster.items) |hid| {
-            const inst = gs.hull_instances.getPtr(hid) orelse continue;
-            const status_tag: []const u8 = if (inst.status == .permanently_destroyed)
+        try lines.append(alloc, try std.fmt.allocPrint(alloc, "  hulls ({d})", .{hull_count}));
+        for (gs.units.values()) |u| {
+            if (!rivals_m.ownedByMercCompany(u.outfit, id)) continue;
+            const status_tag: []const u8 = if (u.status == .destroyed)
                 " {c}(destroyed){/}"
-            else if (npc_base.enRouteUntil(gs, hid, today)) |arrive_day|
+            else if (npc_base.enRouteUntil(gs, u.hull_instance_id, today)) |arrive_day|
                 try std.fmt.allocPrint(alloc, " {{a}}(en route, arrives {s}){{/}}", .{try clock_mod.etaText(alloc, arrive_day, today)})
             else
                 "";
-            try lines.append(alloc, try std.fmt.allocPrint(alloc, "    {s}{s}", .{ inst.base_key, status_tag }));
+            try lines.append(alloc, try std.fmt.allocPrint(alloc, "    {s}{s}", .{ u.chassis_key, status_tag }));
         }
     }
     // Linked rival standing.
@@ -7164,7 +7166,7 @@ test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags
     try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "SHD-2H", .status = .active });
     var r1: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try r1.append(alloc, hid);
-    try gs.merc_company_rosters.put(alloc, mc1, r1);
+    try rivals_m.giveMercCompanyHullsForTest(&gs, mc1, r1.items);
 
     const rows = try leaderboard(a, &gs);
     try std.testing.expectEqual(@as(usize, 2), rows.len);
@@ -7218,7 +7220,7 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
     try gs.hull_instances.put(alloc, travelling, .{ .id = travelling, .base_key = "LCT-1V", .owner = .{ .merc_company = id } });
     var roster: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try roster.appendSlice(alloc, &.{ home, travelling });
-    try gs.merc_company_rosters.put(alloc, id, roster);
+    try rivals_m.giveMercCompanyHullsForTest(&gs, id, roster.items);
     try gs.merc_hull_arrivals.put(alloc, travelling, today + 7);
 
     const lines = try mercCompanyDetail(a, &gs, id);
@@ -8876,7 +8878,9 @@ test "raise lances, support train and sell quote read one company" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const al = arena.allocator();
-    const co = gs.forces.values()[0].id;
+    const co = for (gs.forces.values()) |f| {
+        if (f.ownedByPlayer() and f.echelon == .company) break f.id;
+    } else return error.TestUnexpectedResult;
     const lances = try raiseLances(al, &gs, co);
     try std.testing.expect(lances.len > 0);
     for (lances) |l| try std.testing.expectEqual(l.used >= l.cap, l.full);
@@ -8891,11 +8895,11 @@ test "raise lances, support train and sell quote read one company" {
     const settings_now = try settings(al, &gs);
     try std.testing.expect(settings_now.difficulty_name.len > 0);
     // A hull's sell quote and the disband total agree on one hull.
-    var uit = gs.units.iterator();
-    if (uit.next()) |e| {
-        const quote = (try sellQuote(al, &gs, e.value_ptr.id)).?;
+    for (gs.units.values()) |u| if (u.ownedByPlayer()) {
+        const quote = (try sellQuote(al, &gs, u.id)).?;
         try std.testing.expect(quote.value >= 0);
-    }
+        break;
+    };
 }
 
 test "C11d display agreement: battleOrders and active-contracts effectiveness equal effectivenessPct (C17b4)" {
@@ -10063,12 +10067,13 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     const rid3: types.RivalId = @enumFromInt(3);
     const mc_ins: types.MercCompanyId = @enumFromInt(1);
 
-    // Seed hull + roster with BV=432 (LCT-1V) < threshold 2000 → insolvent.
+    // Seed a company whose one unit has BV=432 (LCT-1V) < threshold 2000 → insolvent.
     const hins: types.HullInstanceId = @enumFromInt(50);
     try gs.hull_instances.put(gs.allocator(), hins, .{ .id = hins, .base_key = "LCT-1V" });
+    if (!gs.merc_companies.contains(mc_ins)) try gs.merc_companies.put(gs.allocator(), mc_ins, .{ .id = mc_ins, .unit_name = "Insolvent Co", .faction_key = "DC", .band_key = "band_3" });
     var r_ins: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try r_ins.append(gs.allocator(), hins);
-    try gs.merc_company_rosters.put(gs.allocator(), mc_ins, r_ins);
+    try rivals_m.giveMercCompanyHullsForTest(&gs, mc_ins, r_ins.items);
 
     try gs.contracts.put(gs.allocator(), cid3, .{
         .id = cid3,

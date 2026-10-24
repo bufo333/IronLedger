@@ -170,11 +170,11 @@ pub fn readyOn(company: merc_company_mod.MercCompany, day: u32) bool {
 
 /// A loaded campaign's bases, ready days and arrivals keep every invariant
 /// their producers keep (rule 47; docs/p5d-conflict-world-design.md §L1).
-/// Runs after the merc-company, roster and hull loads. `CorruptSave` for: a
+/// Runs after the merc-company, unit and hull loads. `CorruptSave` for: a
 /// `home_planet_key` that is empty or names no catalog world; a base not of
 /// the company's own faction; a `ready_day` before `founded_day`; an arrival
-/// for an unknown hull, a hull no merc company owns, a hull its owner's
-/// roster does not hold, or a hull of a dissolved company.
+/// for an unknown hull, a hull no merc company owns, a hull that is the hull
+/// of no unit of its owner, or a hull of a dissolved company.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     for (gs.merc_companies.values()) |company| {
         const base = try companyBase(company);
@@ -189,8 +189,14 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         };
         const company = gs.merc_companies.get(owner) orelse return error.CorruptSave;
         if (company.dissolved_day != 0) return error.CorruptSave;
-        const roster = gs.merc_company_rosters.get(owner) orelse return error.CorruptSave;
-        if (std.mem.indexOfScalar(types.HullInstanceId, roster.items, hull_id) == null) return error.CorruptSave;
+        const unit_of_owner = for (gs.units.values()) |u| {
+            if (u.hull_instance_id != hull_id) continue;
+            switch (u.outfit) {
+                .merc_company => |id| if (id == owner) break true,
+                .player => {},
+            }
+        } else false;
+        if (!unit_of_owner) return error.CorruptSave;
     }
 }
 

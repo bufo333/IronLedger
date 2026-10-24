@@ -417,7 +417,9 @@ test "depot backlog only counts hulls whose company is home" {
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
     const res = try commands.execute(&gs, .{ .new_company = "Alpha" });
     // Break a structure slot on one hull.
-    const uid = gs.units.keys()[0];
+    const uid = for (gs.units.values()) |u| {
+        if (u.ownedByPlayer()) break u.id;
+    } else return error.TestUnexpectedResult;
     const u = gs.unit(uid).?;
     for (u.slots.items) |*s| if (s.class == .structure) {
         s.condition = .destroyed;

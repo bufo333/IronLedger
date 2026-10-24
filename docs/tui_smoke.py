@@ -232,7 +232,7 @@ send("Bravo\r", 0.8)           # so the command refuses once it is named
 assert wait_for("that HQ has no free company slot", tail=1200), plain()[-1500:]
 send("j"); send("w", 0.8)      # air wing: the starter HQ has a level-1 spaceport
 assert "no air wing slot" in plain()[-800:], plain()[-1000:]
-send(":", 0.6); send("newlance co:1 air Sky Lance\r", 1.0)
+send(":", 0.6); send("newlance co:61 air Sky Lance\r", 1.0)
 assert "no air wing slot" in plain()[-800:], plain()[-1000:]
 send("k")
 send("r", 0.8)                 # readiness pane on the company row
@@ -251,11 +251,11 @@ send("\x1b", 0.6)
 send(":"); send("summary\r", 0.8)          # 12C.8 campaign summary
 assert "CAMPAIGN SUMMARY" in plain()[-30000:] and "BATTLES" in plain()[-30000:], plain()[-3000:]
 send("\x1b", 0.6)
-send(":"); send("role 3 defense\r", 0.8)         # shared parser: lance role
+send(":"); send("role 63 defense\r", 0.8)         # shared parser: lance role
 assert "done." in plain()[-800:], plain()[-1000:]
 send(":"); send("autoadmit off\r", 0.8)
 assert "done." in plain()[-800:], plain()[-1000:]
-send(":"); send("manning co:1\r", 0.8)   # crews table for the existing company
+send(":"); send("manning co:61\r", 0.8)   # crews table for the existing company
 assert "CREWS" in plain()[-30000:] and "mekwarrior" in plain()[-30000:], plain()[-3000:]
 send("\x1b", 0.6)
 send("]", 0.6)                 # forces: page to the first company
@@ -495,7 +495,7 @@ assert "why " in plain()[-30000:], plain()[-3000:]   # the selected offer's caus
 # Battle orders: the advance stops short of contact and opens the box;
 # → changes the ROE, confirm clears the warning, and the next advance
 # runs on to the fight instead of stopping again.
-send(":"); send(f"accept {fought} 1\r", 1.5)
+send(":"); send(f"accept {fought} 61\r", 1.5)
 # Operations board and tempo picker: P4f.
 # has_ops tracks whether the ops board was shown so the P4g block can skip
 # safely when the garrison arc is not available.
@@ -602,7 +602,7 @@ send("\x1b", 0.5); send("\x1b", 0.5)
 # turn holds.
 if has_ops:
     send(":"); send(f"commit {fought} 1 secure_objective\r", 1.0)
-    send(":"); send(f"task {fought} 1 3 reserve\r", 1.0)   # the 2nd Lance stands as the reserve
+    send(":"); send(f"task {fought} 1 63 reserve\r", 1.0)   # the 2nd Lance stands as the reserve
     send("4", 0.6); send("\t", 0.6)   # contracts tab, active-contracts pane
     send("g", 0.8)                    # open operations board, cursor on the committed first op
     send("i", 0.8)                    # open intervention picker on the committed op

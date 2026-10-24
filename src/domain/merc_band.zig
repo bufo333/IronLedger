@@ -67,6 +67,8 @@ comptime {
             if (std.mem.eql(u8, band.key, earlier.key)) @compileError("data/tables/merc_bands.zon: duplicate key: " ++ band.key);
         }
         if (band.line_lances == 0) @compileError("data/tables/merc_bands.zon: line_lances is zero: " ++ band.key);
+        // A company's line lances are its company force's lances (sim/toe.zig `npcCompanySkeleton`).
+        if (band.line_lances > force.max_lances_per_company) @compileError("data/tables/merc_bands.zon: line_lances exceeds a company's most lances: " ++ band.key);
         if (band.capital_cbills <= 0) @compileError("data/tables/merc_bands.zon: capital_cbills is not positive: " ++ band.key);
     }
     if (seedTotal() == 0) @compileError("data/tables/merc_bands.zon: seed_companies sums to zero; no company is seeded");
