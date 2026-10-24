@@ -6453,6 +6453,36 @@ test "a decision taller than its modal scrolls under a fixed hint, and its keys 
     try std.testing.expect(!try Pending.has(c, id));
 }
 
+test "reading an after-action hands over the decision it raised, which survives 80x24 and answers on a digit" {
+    const c = try clientForTest(std.testing.allocator);
+    defer deinitForTest(c, std.testing.allocator);
+    const gs = c.app.state();
+    const id = try game.campaign_scripts.salvageDecisionForTest(gs);
+    const battle_id = gs.event_queue.find(id).?.battle;
+    // The fixture's report is read; an unread one holds the turn ahead of
+    // its decision, as it does after a fight.
+    gs.battle_reports.findMut(battle_id).?.acknowledged = false;
+    try std.testing.expectEqual(q.TurnHold{ .after_action = battle_id }, q.turnHold(gs));
+    c.app.openModal(.{ .after_action = battle_id });
+    try pressForTest(c, .escape);
+    try std.testing.expect(gs.battle_reports.find(battle_id).?.acknowledged);
+    try std.testing.expectEqual(Modal{ .decision = id }, c.app.modal);
+    // The handed-over decision stays open, its hint in the foot, at 80x24.
+    try c.app.screen.resize(80, 24);
+    _ = c.app.frame.reset(.retain_capacity);
+    try c.app.draw();
+    try std.testing.expectEqual(Modal{ .decision = id }, c.app.modal);
+    const al = c.app.a();
+    const v = try c.app.listView(al);
+    const inner = decisionRectForTest(c, v).inner();
+    try std.testing.expect(std.mem.indexOf(u8, try screenRowForTest(c, al, inner.x, inner.y + inner.h - 1, inner.w), "decide later") != null);
+    // A digit answers it: the inbox no longer holds it and the turn is free.
+    try pressForTest(c, .{ .char = '1' });
+    try std.testing.expect(c.app.modal == .none);
+    for ((try q.desk(c.app.a(), gs, 0)).inbox) |row| try std.testing.expect(row.event_id != id);
+    try std.testing.expectEqual(q.TurnHold.none, q.turnHold(gs));
+}
+
 test "the who's who sheet reads its contract each frame and says when the contract is gone" {
     // Rule 40: the modal holds only the contract id.
     const c = try clientForTest(std.testing.allocator);

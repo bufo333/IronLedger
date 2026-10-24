@@ -535,7 +535,10 @@ def fight_battle(refuse_first, levers=False):
     screen. Engage, press on, then consolidate a held field — or, when that
     is refused on a lost one, withdraw; the after-action opens and Esc reads it.
     P5b.2 (levers): at the contact pause commit the reserve, call the first
-    intervention from its row, and be refused air cover (no fighter)."""
+    intervention from its row, and be refused air cover (no fighter).
+    Any decision the fight opens is answered, and the first is checked at
+    80x24; a fight need not open one (the Desk-inbox step before the save
+    always checks a decision at 80x24)."""
     assert wait_for("BATTLE ·", tail=30000), plain()[-3000:]
     if refuse_first:
         send("p", 0.8)                 # press on before contact is joined: refused
@@ -590,7 +593,7 @@ def fight_battle(refuse_first, levers=False):
     return modals
 
 
-assert fight_battle(True) > 0, "the first battle raised no decision modal: " + plain()[-3000:]
+fight_battle(True)
 send("\x1b", 0.5); send("\x1b", 0.5)
 # P4g: exercise the intervention picker on a committed combat op.  The
 # contract's scheduled battle above has been resolved; the contract is still
@@ -641,6 +644,25 @@ assert "UNASSIGNED POOL" in plain()[-30000:], "Forces: UNASSIGNED POOL missing a
 fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
 os.kill(pid, signal.SIGWINCH)
 drain(1.0)
+# The Desk inbox holds a decision here (the one the second pass opens): open
+# it, shrink to 80x24 and back, then decide later so it is saved. An empty
+# inbox has no "decide later", so this cannot pass without one.
+send("1"); send("\t", 0.6)     # the INBOX pane, cursor on the first decision
+mark = len(out)
+send("\r", 1.0)
+screen = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark:]).decode("utf-8", "replace")
+assert "DECISION · [" in screen and "decide later" in screen, screen[-3000:]
+mark = len(out)
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+os.kill(pid, signal.SIGWINCH)
+drain(1.0)
+narrow = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark:]).decode("utf-8", "replace")
+assert "DECISION · [" in narrow and "decide later" in narrow, narrow[-2000:]
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
+os.kill(pid, signal.SIGWINCH)
+drain(1.0)
+send("\x1b", 0.6)              # decide later: the decision stays for the second pass
+print("decision at 80x24 OK")
 send("q"); send("s", 1.5)      # save and return
 p = plain()
 assert "back at the welcome screen" in p, p[-3000:]
