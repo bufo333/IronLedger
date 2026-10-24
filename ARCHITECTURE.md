@@ -1803,7 +1803,10 @@ without `merc_company_roster` and its index.
 - **v78 → v79** (`migrateV78ToV79`). The source check: every v78 table and
   column (`ddl_v78`), every v78 index (`index_ddl_v78`), no merc company's
   unit or force yet (no v78 producer made one), every `merc_company_roster`
-  row naming a company of its campaign, and only v78 campaigns. Then, per
+  row naming a company of its campaign, only v78 campaigns, and each
+  campaign's `next_unit_id` and `next_force_id` past every unit or force id
+  it stores or references (`requireV78CountersPastIds`), so no created id
+  collides with a row or adopts a dangling reference. Then, per
   campaign, it rebuilds each company's holdings in Zig with the game's own
   primitives on a scratch campaign (`reconstructV79Holdings`): per company in
   row order its skeleton (`toe.npcCompanySkeleton` at its band), then per

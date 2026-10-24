@@ -1200,7 +1200,9 @@ pub const Store = struct {
     /// the store holds every v78 table and column (`ddl_v78`) and index
     /// (`index_ddl_v78`), no merc company owns a unit or force yet (no v78
     /// producer gives it one), every roster row names a company of its
-    /// campaign, and every campaign is at v78; otherwise `CorruptStore`. Then
+    /// campaign, every campaign is at v78, and each campaign's unit and force
+    /// counters exceed the ids they issued (`requireV78CountersPastIds`);
+    /// otherwise `CorruptStore`. Then
     /// `reconstructV79Holdings` for each campaign in id order, and
     /// `units_v79_steps`. It reads no seed and draws no RNG; apart from the
     /// new units and forces and the two counters past them, no value, ID,
@@ -1216,6 +1218,11 @@ pub const Store = struct {
             if (!try present.next() or present.int(0) != 0 or present.int(1) != 0) return error.CorruptStore;
         }
         try requireCampaignsAt(db, 78);
+        {
+            const campaigns = try db.prepare("SELECT id FROM campaign ORDER BY id");
+            defer campaigns.finalize();
+            while (try campaigns.next()) try requireV78CountersPastIds(db, campaigns.int(0));
+        }
         try fault.before();
         {
             var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
@@ -1290,6 +1297,46 @@ pub const Store = struct {
             }
         }
         try writeV79Holdings(db, cid, &holdings);
+    }
+
+    /// A v78 campaign's `next_unit_id` exceeds every unit id it names, and
+    /// its `next_force_id` every force id: the ids themselves and every
+    /// reference load resolves to a unit or force (`validateReferences`,
+    /// `validateOutfits`), so the units and forces the migration creates
+    /// from them collide with no row and adopt no dangling reference, and
+    /// the v79 counters pass `validateCounters`. `CorruptStore` otherwise,
+    /// before any row is written.
+    fn requireV78CountersPastIds(db: sqlite.Db, cid: i64) !void {
+        const checks = [_]struct { []const u8, [:0]const u8 }{
+            .{
+                "next_unit_id",
+                \\SELECT MAX(v), COALESCE(MIN(typeof(v) = 'integer'), 1) FROM (
+                \\SELECT id AS v FROM unit WHERE cid = ?1 UNION ALL SELECT unit_id FROM unit_slot WHERE cid = ?1
+                \\UNION ALL SELECT unit_id FROM force_unit WHERE cid = ?1 UNION ALL SELECT unit FROM bay_job WHERE cid = ?1
+                \\UNION ALL SELECT unit FROM unit_transfer WHERE cid = ?1 UNION ALL SELECT unit FROM refit_plan WHERE cid = ?1) WHERE v IS NOT NULL
+            },
+            .{
+                "next_force_id",
+                \\SELECT MAX(v), COALESCE(MIN(typeof(v) = 'integer'), 1) FROM (
+                \\SELECT id AS v FROM force WHERE cid = ?1 UNION ALL SELECT parent FROM force WHERE cid = ?1
+                \\UNION ALL SELECT force_id FROM force_child WHERE cid = ?1 UNION ALL SELECT child_id FROM force_child WHERE cid = ?1
+                \\UNION ALL SELECT force_id FROM force_unit WHERE cid = ?1 UNION ALL SELECT force FROM unit WHERE cid = ?1
+                \\UNION ALL SELECT held_force FROM unit WHERE cid = ?1 UNION ALL SELECT assigned_force FROM person WHERE cid = ?1
+                \\UNION ALL SELECT company FROM contract WHERE cid = ?1 UNION ALL SELECT lance_id FROM operation_task WHERE cid = ?1
+                \\UNION ALL SELECT company FROM pending_event WHERE cid = ?1 UNION ALL SELECT company FROM txn WHERE cid = ?1
+                \\UNION ALL SELECT to_company FROM unit_transfer WHERE cid = ?1 UNION ALL SELECT company FROM supply_policy WHERE cid = ?1
+                \\UNION ALL SELECT to_id FROM courier WHERE cid = ?1 AND to_kind = 'company' UNION ALL SELECT entity_id FROM policy WHERE cid = ?1 AND entity_kind = 'company'
+                \\UNION ALL SELECT company FROM artillery_formation WHERE cid = ?1) WHERE v IS NOT NULL
+            },
+        };
+        for (checks) |check| {
+            const counter = try v78Counter(db, cid, check[0]);
+            const st = try db.prepare(check[1]);
+            defer st.finalize();
+            try st.bindAll(.{cid});
+            if (!try st.next() or st.int(1) != 1) return error.CorruptStore;
+            if (!st.isNull(0) and st.int(0) >= counter) return error.CorruptStore;
+        }
     }
 
     /// A v78 campaign's `meta` counter `key`: exactly one integer row in
@@ -14794,6 +14841,86 @@ test "a malformed or mixed-version v78 store, and stores outside v71..v79, are r
         try raw.exec(case.sql);
         try expectStoreRefusedUnchanged(raw, case.expected);
     }
+}
+
+test "a v78 store whose unit or force counter does not exceed every id it issued is refused unchanged, and one exactly past them migrates with its counters advanced exactly" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 79105 });
+    defer gs.deinit();
+    try v78CampaignForTest(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var created_units: i64 = 0;
+    for (gs.merc_companies.keys()) |id| created_units += @intCast((try @import("../sim/rivals.zig").mercCompanyHullsForTest(&gs, arena.allocator(), id)).len);
+    var created_forces: i64 = 0;
+    for (gs.merc_companies.values()) |company| created_forces += 1 + merc_band.find(company.band_key).?.line_lances;
+    // The fixture's stored ids and counters at v78.
+    const probe = try sqlite.Db.open(":memory:");
+    defer probe.close();
+    try saveAsNewForTest(try Store.fromDb(probe), &gs);
+    try downgradeToV78ForTest(probe);
+    const cid = gs.campaign_id;
+    var buf: [192:0]u8 = undefined;
+    const max_unit = try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT MAX(id) FROM unit WHERE cid = {d}", .{cid}));
+    const max_force = try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT MAX(id) FROM force WHERE cid = {d}", .{cid}));
+    const next_unit = try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'", .{cid}));
+    const next_force = try countForTest(probe, try std.fmt.bufPrintZ(&buf, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_force_id'", .{cid}));
+    // A stale counter with a gap: the highest stored unit (force), with
+    // every reference to it, moves past everything the migration creates
+    // from the counter, so no created id collides with a row.
+    const unit_refs = [_][2][]const u8{ .{ "unit", "id" }, .{ "unit_slot", "unit_id" }, .{ "force_unit", "unit_id" }, .{ "bay_job", "unit" }, .{ "unit_transfer", "unit" }, .{ "refit_plan", "unit" } };
+    const force_refs = [_][2][]const u8{ .{ "force", "id" }, .{ "force", "parent" }, .{ "force_child", "force_id" }, .{ "force_child", "child_id" }, .{ "force_unit", "force_id" }, .{ "unit", "force" }, .{ "unit", "held_force" }, .{ "person", "assigned_force" }, .{ "contract", "company" }, .{ "operation_task", "lance_id" }, .{ "pending_event", "company" }, .{ "txn", "company" }, .{ "unit_transfer", "to_company" }, .{ "supply_policy", "company" }, .{ "artillery_formation", "company" } };
+    const Renumber = struct {
+        fn sql(out: []u8, refs: []const [2][]const u8, c: i64, old: i64, new: i64) ![:0]const u8 {
+            var w: std.Io.Writer = .fixed(out);
+            try w.writeAll("PRAGMA foreign_keys = OFF;");
+            for (refs) |ref| try w.print(" UPDATE {s} SET {s} = {d} WHERE cid = {d} AND {s} = {d};", .{ ref[0], ref[1], new, c, ref[1], old });
+            try w.writeByte(0);
+            const written = w.buffered();
+            return written[0 .. written.len - 1 :0];
+        }
+    };
+    var unit_gap: [2048]u8 = undefined;
+    var force_gap: [4096]u8 = undefined;
+
+    const Case = struct { name: []const u8, sql: [:0]const u8 };
+    var sql: [7][256:0]u8 = undefined;
+    const cases = [_]Case{
+        .{ .name = "a unit counter with a gap below a stored unit", .sql = try Renumber.sql(&unit_gap, &unit_refs, cid, max_unit, next_unit + created_units + 10) },
+        .{ .name = "a unit counter at the highest stored unit", .sql = try std.fmt.bufPrintZ(&sql[0], "UPDATE meta SET value = {d} WHERE cid = {d} AND key = 'next_unit_id'", .{ max_unit, cid }) },
+        .{ .name = "a unit counter at a dangling unit reference", .sql = try std.fmt.bufPrintZ(&sql[1], "INSERT INTO unit_transfer (cid, ord, unit, to_company, eta) VALUES ({d}, 1000, (SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'), 0, 0)", .{ cid, cid }) },
+        .{ .name = "a unit reference that is not an integer", .sql = try std.fmt.bufPrintZ(&sql[2], "INSERT INTO unit_transfer (cid, ord, unit, to_company, eta) VALUES ({d}, 1000, 'x', 0, 0)", .{cid}) },
+        .{ .name = "a unit counter that would overflow", .sql = try std.fmt.bufPrintZ(&sql[3], "UPDATE meta SET value = 4294967295 WHERE cid = {d} AND key = 'next_unit_id'", .{cid}) },
+        .{ .name = "a force counter with a gap below a stored force", .sql = try Renumber.sql(&force_gap, &force_refs, cid, max_force, next_force + created_forces + 10) },
+        .{ .name = "a force counter at the highest stored force", .sql = try std.fmt.bufPrintZ(&sql[4], "UPDATE meta SET value = {d} WHERE cid = {d} AND key = 'next_force_id'", .{ max_force, cid }) },
+        .{ .name = "a force counter at a dangling force reference", .sql = try std.fmt.bufPrintZ(&sql[5], "INSERT INTO supply_policy (cid, ord, company, min_days, tons) VALUES ({d}, 1000, (SELECT value FROM meta WHERE cid = {d} AND key = 'next_force_id'), 0, 0)", .{ cid, cid }) },
+        .{ .name = "a force counter that would overflow", .sql = try std.fmt.bufPrintZ(&sql[6], "UPDATE meta SET value = 4294967294 WHERE cid = {d} AND key = 'next_force_id'", .{cid}) },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("v78 counter case: {s}\n", .{case.name});
+        const raw = try sqlite.Db.open(":memory:");
+        defer raw.close();
+        try saveAsNewForTest(try Store.fromDb(raw), &gs);
+        try downgradeToV78ForTest(raw);
+        try raw.exec(case.sql);
+        try expectStoreRefusedUnchanged(raw, error.CorruptStore);
+    }
+
+    // Each counter one past the highest id it issued: the created units
+    // and forces take the ids from there, and the counters advance by
+    // exactly what was created.
+    const raw = try sqlite.Db.open(":memory:");
+    defer raw.close();
+    try saveAsNewForTest(try Store.fromDb(raw), &gs);
+    try downgradeToV78ForTest(raw);
+    try raw.exec(try std.fmt.bufPrintZ(&buf, "UPDATE meta SET value = {d} WHERE cid = {d} AND key = 'next_unit_id'", .{ max_unit + 1, cid }));
+    try raw.exec(try std.fmt.bufPrintZ(&buf, "UPDATE meta SET value = {d} WHERE cid = {d} AND key = 'next_force_id'", .{ max_force + 1, cid }));
+    const store = try Store.fromDb(raw);
+    try std.testing.expectEqual(max_unit + 1 + created_units, try countForTest(raw, try std.fmt.bufPrintZ(&buf, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'", .{cid})));
+    try std.testing.expectEqual(max_force + 1 + created_forces, try countForTest(raw, try std.fmt.bufPrintZ(&buf, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_force_id'", .{cid})));
+    try std.testing.expectEqual(max_unit + 1, try countForTest(raw, try std.fmt.bufPrintZ(&buf, "SELECT MIN(unit_id) FROM merc_company_unit WHERE cid = {d}", .{cid})));
+    try std.testing.expectEqual(max_force + 1, try countForTest(raw, try std.fmt.bufPrintZ(&buf, "SELECT MIN(force_id) FROM merc_company_force WHERE cid = {d}", .{cid})));
+    var loaded = try store.load(std.testing.allocator, cid);
+    loaded.deinit();
 }
 
 test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77 or v78 chain leaves the store byte-identical, and a clean reopen migrates it" {
