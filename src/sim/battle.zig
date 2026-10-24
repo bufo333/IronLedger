@@ -6167,7 +6167,7 @@ test "a merc unit damaged in battle keeps its damage, is drawn again on the cont
         return error.TestUnexpectedResult;
     };
     const u = gs.unit(damaged).?;
-    // Its record on this contract no longer keeps it out of the draw.
+    // A surviving merc unit remains drawable despite its combat record.
     const rec = recordOfHull(gs.hull_combat_records.items, u.hull_instance_id).?;
     try testing.expect(rec.contract_id == c.id and !rec.destroyed and rec.hits_taken > 0);
     var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
