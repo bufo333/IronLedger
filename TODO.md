@@ -156,9 +156,14 @@ A package has one primary invariant or subsystem outcome.
   strike them off; strength and the battle pool read units in line (hull
   only); NPC behaviour is pinned unchanged; the ids come from the shared
   counters; schema v79 with a chained v71–v78 → v79 migration.
-- [ ] P5d R3 per-hit battle damage on both sides: the enemy line takes the
-  player's phase hits, applied by the same per-hit code to drawn NPC units;
-  the outcome-only merc draw and exclusion scan go. Needs R2 and P4.
+- [x] P5d R3 per-hit battle damage on both sides: on a merc contract the
+  enemy line takes hits from the same phase verdicts read from its side (the
+  contact band and outcome mirrored, standard ROE, no reserve, a pursuit's
+  enemy-loss bonus as extra hits), applied by the player's `applyHits` to the
+  drawn units; destroyed units are the enemy's losses, salvage candidates and
+  lost-field wrecks, survivors keep their damage, stay drawable and field
+  BV × condition; the outcome-only merc draw and exclusion scan go, faction
+  and PER pools keep them; no tuning or schema change.
 - [ ] P5d R4 wreck custody parity: whoever holds the field keeps the wrecks;
   the merc re-home and merc dispersal go. Needs R3.
 - [ ] P5d R5 NPC crews: pilots and techs as people of the outfit, hired at seed

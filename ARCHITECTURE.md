@@ -293,10 +293,15 @@ cheap, copyable, and impossible to mix up.
   last the scouting "Recon Lance" at four or more), and no support company or
   air wing, so its fighters wait in the company's own pool.
   `rivals.mercCompanyForce` finds it; no id is stored on the company. Each
-  hull it owns is one pristine `.ready` unit of its outfit (the chassis
-  slots of `chassis.newHullSlots`, no pilot, tech or damage), placed by the
-  player's rule (`toe.placementDestination`): a mek or vehicle in the first
-  line lance with a free seat, anything else in the company's pool. Seed,
+  hull it owns is one `.ready` unit of its outfit, created pristine (the
+  chassis slots of `chassis.newHullSlots`, no pilot, tech or damage) and
+  placed by the player's rule (`toe.placementDestination`): a mek or vehicle
+  in the first line lance with a free seat, anything else in the company's
+  pool. A battle damages a drawn unit's armour and slots as it does the
+  player's (§7 "The phased engagement"), and nothing repairs an NPC unit, so
+  the damage stays: the unit fights on at its condition. A liquidation still
+  lists a damaged unit's hull at the pristine listing condition, and the paid
+  draw and the lifecycle buy count it as a whole hull. Seed,
   the monthly lifecycle buy and replacement, the paid black-market draw and
   a lost field's recovery create these units; liquidation and a destroyed
   drawn hull strike them off, the skeleton staying. Units are created in
@@ -723,9 +728,9 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   position of the `.battle` stream, before any draw that depends on
   orders, the engagement draws its phase dice once: contact, decisive, the
   decisive Edge re-roll and pursuit, four 2d6 (`Dice.draw`). Every course
-  of orders consumes exactly that prefix; OpFor hull outcomes, hits,
-  recovery, salvage and prisoners follow in their existing order. An
-  earlier phase is never re-rolled.
+  of orders consumes exactly that prefix; the enemy line's losses
+  (`battle.enemyLosses`), the player's hits, recovery, salvage and
+  prisoners follow in that order. An earlier phase is never re-rolled.
 - **Contact** (`contactVerdict`): contact die + ratio + conditions + the ROE
   roll in force; its margin over `tuning.battle.phases.par` bands into won,
   even or lost, which sets the contact hits (a share of the line) and the
@@ -738,14 +743,32 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   the reserve's clamp unless the reserve was committed). A cautious draw
   gives up the field (`cautiousWithdrawal`).
 - **Pursuit or withdrawal.** A held field may be pursued (the pursuit die
-  adds an enemy-loss bonus, widening the pool path's destroyed band, at the
-  risk of hits) or consolidated; a lost field may be covered (wrecks roll
+  adds an enemy-loss bonus, widening a faction or PER pool's destroyed
+  band, at the risk of hits) or consolidated; a lost field may be covered (wrecks roll
   `phases.cover.recovery_mod` better in `battle_recovery.situation`, at the
   risk of hits) or left now under the usual recovery rolls.
 - **Tactical withdrawal after contact**: the battle ends as a draw with the
   field given up (`withdrew`), only the contact hits land,
   `loss.roe.withdrawal_score` applies and the wrecks roll under cautious
   recovery.
+- **The enemy line.** On a contract against a merc company the drawn units
+  take hits from the same verdicts read from the enemy's side
+  (`Final.enemy_hits`): the contact band mirrored (`ContactBand.mirror`: a
+  contact the player won is one the enemy lost), the larger of that and the
+  decisive share of the outcome mirrored (`Outcome.mirror`: decisive
+  victory ↔ rout, victory ↔ defeat, a draw a draw), the enemy fighting at
+  standard ROE with no reserve, and a pursuit that runs it down adds its
+  enemy-loss bonus as that share of the enemy line in extra hits.
+  Consolidating, covering or withdrawing adds none. The hits land through
+  the player's own per-hit rules (`battle.applyHits`) on the drawn units'
+  armour and slots; the destroyed ones are the enemy's losses (destroyed
+  BV, salvage candidates, a lost field's wrecks) and are struck off, and the
+  others keep their damage and are drawn again. A drawn unit fields its
+  chassis BV × its condition (`Unit.conditionPct`). Its losses never count
+  toward the player's statistics, compensation or losses line, and the AAR
+  shows the enemy's destroyed BV and kills only. A faction or PER pool's
+  drawn hulls take no hits: each rolls one outcome
+  (`opfor.hullOutcomePursued`, docs/p3c-economy-design.md §8.E).
 
 Between phases the turn pauses on a **phase report**: the margin, the hits
 taken so far (nothing lands until the battle ends), the momentum, the ROE

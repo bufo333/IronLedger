@@ -116,7 +116,31 @@ pub const Outcome = enum {
     pub fn heldField(self: Outcome) bool {
         return self == .decisive_victory or self == .victory or self == .draw;
     }
+
+    /// The same verdict read from the enemy's side: a decisive victory is
+    /// its rout, a victory its defeat, and a draw stays a draw (ARCH §7
+    /// "The phased engagement").
+    pub fn mirror(self: Outcome) Outcome {
+        return switch (self) {
+            .decisive_victory => .rout,
+            .victory => .defeat,
+            .draw => .draw,
+            .defeat => .victory,
+            .rout => .decisive_victory,
+        };
+    }
 };
+
+test "an outcome mirrors to the enemy's verdict and back" {
+    try std.testing.expectEqual(Outcome.rout, Outcome.decisive_victory.mirror());
+    try std.testing.expectEqual(Outcome.defeat, Outcome.victory.mirror());
+    try std.testing.expectEqual(Outcome.draw, Outcome.draw.mirror());
+    for (std.enums.values(Outcome)) |o| {
+        try std.testing.expectEqual(o, o.mirror().mirror());
+        // A side that held the field leaves the other a loss, unless both drew.
+        if (o != .draw) try std.testing.expect(o.isLoss() != o.mirror().isLoss());
+    }
+}
 
 test "supply and morale move combat power" {
     const elem: Element = .{ .base_strength = 4_000, .avg_gunnery = 4, .avg_piloting = 5 };

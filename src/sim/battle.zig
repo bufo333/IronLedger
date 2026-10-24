@@ -701,15 +701,34 @@ pub fn ratioBonus(player_power: i64, enemy_power: i64) i32 {
     return -3;
 }
 
-/// Damage the engagement did to the player's hulls and crews: one pass
-/// per hit, each rolling severity into armour, a mounted slot, a possible
-/// kill with its cause and the crew's fate. Appends a `HullHit`
-/// per landed hit and returns the tally the AAR's losses line reads.
-/// CamOps/AtB damage and crew-casualty rules; `tuning.battle` holds every
-/// threshold.
+/// The facts of the line a pass of hits lands on (`applyHits`).
+const HitSide = struct {
+    /// A MASH lance stands behind the line (`battle_casualties.apply`).
+    has_mash_lance: bool,
+    /// The line's destroyed hulls count in the player's campaign statistics
+    /// (`gs.stats.hulls_lost`): the player's line, not the enemy's.
+    counts_campaign_losses: bool,
+
+    fn player(side: *const SideState) HitSide {
+        return .{ .has_mash_lance = side.mods.has_mash_lance, .counts_campaign_losses = true };
+    }
+
+    /// A merc company's line: no MASH lance, and its losses are not the
+    /// player's.
+    const enemy: HitSide = .{ .has_mash_lance = false, .counts_campaign_losses = false };
+};
+
+/// Damage the engagement did to one line's hulls and crews, the player's
+/// or a merc company's drawn units alike: one pass per hit on the `.battle`
+/// stream, each picking a uniform target of `engaged` and rolling severity
+/// into armour, a mounted slot, a possible kill with its cause and the
+/// crew's fate (a unit with no crew has none). Appends a `HullHit` per hit
+/// that reaches a live unit and returns the tally the player's losses line
+/// reads. CamOps/AtB damage and crew-casualty rules; `tuning.battle` holds
+/// every threshold.
 fn applyHits(
     gs: *GameState,
-    player: *const SideState,
+    side: HitSide,
     engaged: []const types.UnitId,
     hits: u32,
     hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
@@ -756,12 +775,12 @@ fn applyHits(
             u.markWreckedBy(cause); // destroyed, with the structure to show for it
             rec.cause = cause;
             tally.destroyed += 1;
-            gs.stats.hulls_lost += 1;
+            if (side.counts_campaign_losses) gs.stats.hulls_lost += 1;
             rec.destroyed = true;
             tally.damage_value += @divTrunc(u.purchase_price, 2);
         }
 
-        const casualty = try battle_casualties.apply(gs, u.pilot, severity, player.mods.has_mash_lance);
+        const casualty = try battle_casualties.apply(gs, u.pilot, severity, side.has_mash_lance);
         rec.crew = casualty.outcome;
         rec.crew_name = casualty.name;
         tally.wounded += casualty.wounded;
@@ -1012,8 +1031,8 @@ const Setup = struct {
     /// the report is written, and that insertion can move every entry.
     edge_pilot: types.PersonId,
 
-    fn inputs(self: Setup, engaged: usize, avail: battle_phases.Availability) battle_phases.Inputs {
-        return .{ .mods = self.mods, .roe = self.roe, .engaged = engaged, .edge_available = self.edge_pilot != .none, .reserve_present = self.reserve_present, .avail = avail };
+    fn inputs(self: Setup, engaged: usize, enemy_engaged: usize, avail: battle_phases.Availability) battle_phases.Inputs {
+        return .{ .mods = self.mods, .roe = self.roe, .engaged = engaged, .enemy_engaged = enemy_engaged, .edge_available = self.edge_pilot != .none, .reserve_present = self.reserve_present, .avail = avail };
     }
 };
 
@@ -1168,6 +1187,60 @@ fn takePrisoners(gs: *GameState, c: *const contract_mod.Contract, player: *const
     return captured;
 }
 
+/// A hull's combat record for one engagement, folded from the hits that
+/// landed on its unit `uid` (`applyHits`): hits taken, the armour lost from
+/// before the first hit to after the last, slots damaged and destroyed, and
+/// whether and how it died.
+fn foldHullRecord(
+    hull: types.HullInstanceId,
+    uid: types.UnitId,
+    kills: u16,
+    hit_log: []const battle_report.HullHit,
+    report_id: types.BattleId,
+    contract_id: types.ContractId,
+) hull_instance_for_pool.HullCombatRecord {
+    var hits_taken: u16 = 0;
+    var first_armor: ?i32 = null;
+    var last_armor: i32 = 0;
+    var slots_damaged: u8 = 0;
+    var slots_destroyed: u8 = 0;
+    var destroyed: bool = false;
+    var cause: unit_mod.WreckCause = .none;
+    for (hit_log) |h| {
+        if (h.unit != uid) continue;
+        hits_taken +|= 1;
+        if (first_armor == null) first_armor = h.armor_before;
+        last_armor = h.armor_after;
+        if (h.slot_result == .damaged) slots_damaged +|= 1;
+        if (h.slot_result == .destroyed) slots_destroyed +|= 1;
+        if (h.destroyed) {
+            destroyed = true;
+            cause = h.cause;
+        }
+    }
+    const armor_diff: i32 = if (first_armor) |fa| @max(0, fa - last_armor) else 0;
+    return .{
+        .hull_instance_id = hull,
+        .battle_id = report_id,
+        .contract_id = contract_id,
+        .kills = kills,
+        .hits_taken = hits_taken,
+        .armor_lost = @intCast(@min(std.math.maxInt(u16), armor_diff)),
+        .slots_damaged = slots_damaged,
+        .slots_destroyed = slots_destroyed,
+        .destroyed = destroyed,
+        .cause = cause,
+    };
+}
+
+/// A merc company's drawn line on the pool path (`Opposition.drawn_units`):
+/// its units, and every enemy hit that reached one (`applyHits`). Empty on
+/// a faction or PER pool and on the abstraction path.
+const MercLine = struct {
+    units: []const types.UnitId = &.{},
+    hit_log: []const battle_report.HullHit = &.{},
+};
+
 /// Failure-atomic hull combat record writes for one engagement.
 /// PREPARE: count opfor records needed; RESERVE (only fallible step):
 /// ensureUnusedCapacity; COMMIT (infallible): append records, mutate
@@ -1186,12 +1259,14 @@ fn writeHullCombatRecords(
     per_unit_kills: []const @import("personnel.zig").UnitKills,
     hit_log: []const battle_report.HullHit,
     resolution: PoolResolution,
+    merc: MercLine,
 ) !void {
-    // PREPARE: count opfor records needed.
-    var opfor_record_count: usize = 0;
-    for (opfor_outcomes) |oc| {
+    // PREPARE: count opfor records needed: one per drawn merc unit, else one
+    // per destroyed or combat_ineffective drawn hull.
+    var opfor_record_count: usize = merc.units.len;
+    if (merc.units.len == 0) for (opfor_outcomes) |oc| {
         if (oc == .destroyed or oc == .combat_ineffective) opfor_record_count += 1;
-    }
+    };
     // RESERVE: widen to cover both player and opfor records (only fallible step).
     try gs.hull_combat_records.ensureUnusedCapacity(alloc, engaged.len + opfor_record_count);
     // COMMIT (infallible from here): player records first.
@@ -1206,40 +1281,9 @@ fn writeHullCombatRecords(
                 break;
             }
         }
-        // Damage summary folded from hit_log entries for this unit.
-        var rec_hits_taken: u16 = 0;
-        var first_armor: ?i32 = null;
-        var last_armor: i32 = 0;
-        var rec_slots_damaged: u8 = 0;
-        var rec_slots_destroyed: u8 = 0;
-        var rec_destroyed: bool = false;
-        var rec_cause: unit_mod.WreckCause = .none;
-        for (hit_log) |h| {
-            if (h.unit != uid) continue;
-            rec_hits_taken +|= 1;
-            if (first_armor == null) first_armor = h.armor_before;
-            last_armor = h.armor_after;
-            if (h.slot_result == .damaged) rec_slots_damaged +|= 1;
-            if (h.slot_result == .destroyed) rec_slots_destroyed +|= 1;
-            if (h.destroyed) {
-                rec_destroyed = true;
-                rec_cause = h.cause;
-            }
-        }
-        const armor_diff: i32 = if (first_armor) |fa| @max(0, fa - last_armor) else 0;
-        gs.hull_combat_records.appendAssumeCapacity(.{
-            .hull_instance_id = u.hull_instance_id,
-            .battle_id = report_id,
-            .contract_id = contract_id,
-            .kills = kills,
-            .hits_taken = rec_hits_taken,
-            .armor_lost = @intCast(@min(std.math.maxInt(u16), armor_diff)),
-            .slots_damaged = rec_slots_damaged,
-            .slots_destroyed = rec_slots_destroyed,
-            .destroyed = rec_destroyed,
-            .cause = rec_cause,
-        });
+        gs.hull_combat_records.appendAssumeCapacity(foldHullRecord(u.hull_instance_id, uid, kills, hit_log, report_id, contract_id));
     }
+    if (merc.units.len > 0) return commitMercLineRecords(gs, drawn, merc, report_id, contract_id);
     // COMMIT (continued): OpFor records for destroyed and combat_ineffective hulls.
     // destroyed == false records are the exclusion signal for the next battle of
     // this contract (combat_ineffective pre-draw exclusion, docs/p3c-economy-design.md §8.E).
@@ -1265,22 +1309,30 @@ fn writeHullCombatRecords(
         // has already given it; a claim leaves it active, enemy-owned and
         // pool-removed (a wreck on the field) until `takeSalvage` answers the
         // decision; a lost field's dispersal follows these records.
-        // Remove from pool by id-match: a faction roster's entry, a merc
-        // company's unit (`removeUnit`). Both are ordered removals, so the
-        // remaining order of future draws holds; the roster pointer from
+        // Remove from the faction roster by id-match: an ordered removal, so
+        // the remaining order of future draws holds; the roster pointer from
         // opforPool is still valid — no map key was deleted, only a value
         // element removed.
         switch (resolution) {
             .pool => |pool| if (pool.roster) |roster| {
                 if (std.mem.indexOfScalar(types.HullInstanceId, roster.items, hid)) |pi| _ = roster.orderedRemove(pi);
-            } else for (gs.units.values()) |u| {
-                if (u.hull_instance_id == hid and rivals.ownedByMercCompany(u.outfit, pool.owner.merc_company)) {
-                    gs.removeUnit(u.id);
-                    break;
-                }
             },
             else => {},
         }
+    }
+}
+
+/// The merc line's records, after the reservation in
+/// `writeHullCombatRecords` (infallible): each drawn unit gets the record
+/// the player's units get, folded from the enemy hit log, and a destroyed
+/// one is struck off (`gs.removeUnit`), an ordered removal, so the
+/// remaining order of future draws holds. Its hull's final disposition
+/// belongs to the salvage owners, as a destroyed faction hull's does.
+fn commitMercLineRecords(gs: *GameState, drawn: []const types.HullInstanceId, merc: MercLine, report_id: types.BattleId, contract_id: types.ContractId) void {
+    for (drawn, merc.units) |hid, uid| {
+        const record = foldHullRecord(hid, uid, 0, merc.hit_log, report_id, contract_id);
+        gs.hull_combat_records.appendAssumeCapacity(record);
+        if (record.destroyed) gs.removeUnit(uid);
     }
 }
 
@@ -1614,9 +1666,10 @@ fn fightStaged(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolu
     return fightStagedObserved(gs, c, orders, resolution_backing, null);
 }
 
-/// What an engagement brought to its phases and the dice it drew, for a
-/// test to compare the command's course with `battle_phases.run`.
-const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice };
+/// What an engagement brought to its phases, the dice it drew and the
+/// random streams right after them, for a test to compare the command's
+/// course with `battle_phases.run` and its consequences' draws.
+const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice, rng_after_dice: @import("rng.zig").Rng };
 
 fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolution_backing: std.mem.Allocator, observed: ?*?Observed) !Reached {
     try gs.battle_reports.prepareRecord(gs.allocator());
@@ -1650,8 +1703,8 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     var artillery_result = try artillery_battle.snapshot(gs, c, .not_ready);
     const setup = openEngagement(gs, c, &player, env, opposition.enemy_bv_override, &artillery_result);
     const dice = battle_phases.Dice.draw(&gs.rng);
-    const inputs = setup.inputs(player.engaged.items.len, leverAvailability(gs, c, env.groundsAir()));
-    if (observed) |out| out.* = .{ .inputs = inputs, .dice = dice };
+    const inputs = setup.inputs(player.engaged.items.len, opposition.drawn_units.len, leverAvailability(gs, c, env.groundsAir()));
+    if (observed) |out| out.* = .{ .inputs = inputs, .dice = dice, .rng_after_dice = gs.rng };
     const final = switch (try courseOf(inputs, dice, orders)) {
         .paused => |report| return .{ .paused = report },
         .finished => |f| f,
@@ -1708,21 +1761,47 @@ fn courseOf(inputs: battle_phases.Inputs, dice: battle_phases.Dice, orders: Orde
 }
 
 /// The opposition an engagement draws (`opforPool`): the routing, and on
-/// the pool path the hulls fielded and their summed BV.
+/// the pool path the hulls fielded and their summed fielded BV
+/// (`drawnHullBv`).
 const Opposition = struct {
     resolution: PoolResolution,
     drawn: []types.HullInstanceId = &.{},
+    /// A merc company's units embodying `drawn`, parallel to it: the enemy
+    /// line its hits land on (`applyHits`). Empty on a faction or PER pool
+    /// and on the abstraction path.
+    drawn_units: []types.UnitId = &.{},
     enemy_bv_override: ?i64 = null,
     /// The lost-field disposition's prepared storage (pool path only).
     dispersal: black_market.PreparedWreckDispersal = .{},
 };
 
+/// A drawn hull's fielded BV: its chassis BV, and for a merc company's unit
+/// that BV scaled by the unit's condition (`Unit.conditionPct`), the
+/// condition the player's lance power reads (ARCH §7). 0 for a hull with no
+/// stored instance or catalogue chassis.
+fn drawnHullBv(gs: *GameState, hid: types.HullInstanceId, unit: ?types.UnitId) i64 {
+    const inst = gs.hull_instances.getPtr(hid) orelse return 0;
+    const ch = chassis_mod.find(inst.base_key) orelse return 0;
+    const u = gs.unit(unit orelse return ch.bv) orelse return ch.bv;
+    return @divTrunc(@as(i64, ch.bv) * u.conditionPct(), 100);
+}
+
+/// The unit of merc company `company` that embodies `hull`, if any.
+fn mercUnitOfHull(gs: *GameState, company: types.MercCompanyId, hull: types.HullInstanceId) ?types.UnitId {
+    for (gs.units.values()) |u| {
+        if (u.hull_instance_id == hull and rivals.ownedByMercCompany(u.outfit, company)) return u.id;
+    }
+    return null;
+}
+
 /// Routes the opposition (docs/p3c-economy-design.md §8.E; single owner:
 /// `opforPool`) and, on the pool path, reserves the lost-field dispersal and
 /// draws the fielded hulls into `resolution_alloc`, all before weather.
-/// Null when the enemy forfeits: its pool is absent, empty, or every
-/// remaining hull was combat-ineffective earlier on this contract or is
-/// still travelling to its merc company's base (`npc_base.hullFieldable`).
+/// Null when the enemy forfeits: its pool is absent or empty, every
+/// remaining hull of a faction or PER pool was combat-ineffective earlier
+/// on this contract, or every merc hull is still travelling to its
+/// company's base (`npc_base.hullFieldable`). A merc company's damaged unit
+/// is drawn again, as a damaged player hull still fights.
 fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator) !?Opposition {
     const resolution = opforPool(gs, c);
     var draw_candidates: []const types.HullInstanceId = &.{};
@@ -1735,16 +1814,19 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
         .forfeit => return null,
         .pool => |pool| {
             const pool_hulls = try poolHulls(gs, resolution_alloc, pool.roster, pool.owner);
-            // Exclusion set: hulls that were combat_ineffective in an earlier
-            // battle of this contract (derived from committed records, no new column).
-            // destroyed == false records signal combat_ineffective (not simply surviving,
-            // because surviving hulls get no record). Player-hull ids are harmless: they
-            // are never pool members.
+            // Exclusion set, faction and PER rosters only: hulls that were
+            // combat_ineffective in an earlier battle of this contract (derived
+            // from committed records, no new column). destroyed == false records
+            // signal combat_ineffective (not simply surviving, because surviving
+            // hulls get no record). Player-hull ids are harmless: they are never
+            // pool members. A merc company's units carry their damage instead
+            // and stay drawable, so its records exclude nothing.
             // Use scratch for transient filter buffers; free before returning.
-            const excl_buf_raw = try gs.scratch().alloc(types.HullInstanceId, gs.hull_combat_records.items.len);
+            const scanned = if (pool.roster != null) gs.hull_combat_records.items else &.{};
+            const excl_buf_raw = try gs.scratch().alloc(types.HullInstanceId, scanned.len);
             defer gs.scratch().free(excl_buf_raw);
             var excl_len: usize = 0;
-            for (gs.hull_combat_records.items) |rec| {
+            for (scanned) |rec| {
                 if (rec.contract_id == c.id and !rec.destroyed) {
                     excl_buf_raw[excl_len] = rec.hull_instance_id;
                     excl_len += 1;
@@ -1791,20 +1873,25 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
     }
 
     const drawn = try drawOpforHulls(gs, resolution_alloc, draw_candidates, draw_count);
-    // Fielded BV = Σ drawn-hull BVs (B2: the phase rolls use real hull BVs).
-    var fielded_bv: i64 = 0;
-    for (drawn) |hid| {
-        const inst = gs.hull_instances.getPtr(hid) orelse continue;
-        if (chassis_mod.find(inst.base_key)) |ch| fielded_bv += ch.bv;
+    // A merc company's pool was read from its units in this draw
+    // (`mercPoolHulls`) and nothing has changed them since, so each drawn
+    // hull is one of its units'.
+    var drawn_units: []types.UnitId = &.{};
+    if (resolution.pool.roster == null) {
+        drawn_units = try resolution_alloc.alloc(types.UnitId, drawn.len);
+        for (drawn, drawn_units) |hid, *uid| uid.* = mercUnitOfHull(gs, resolution.pool.owner.merc_company, hid) orelse unreachable;
     }
-    return .{ .resolution = resolution, .drawn = drawn, .enemy_bv_override = fielded_bv, .dispersal = dispersal };
+    // Fielded BV = Σ drawn-hull fielded BVs (B2: the phase rolls use real hull BVs).
+    var fielded_bv: i64 = 0;
+    for (drawn, 0..) |hid, i| fielded_bv += drawnHullBv(gs, hid, if (drawn_units.len > 0) drawn_units[i] else null);
+    return .{ .resolution = resolution, .drawn = drawn, .drawn_units = drawn_units, .enemy_bv_override = fielded_bv, .dispersal = dispersal };
 }
 
 /// A finished engagement's complete aftermath, applied to the staged
-/// workspace in its fixed RNG order after the phase dice: OpFor hull
-/// outcomes, hits, recovery, salvage, prisoners, the aftermath, the
-/// operation binding, then the report and what it leaves behind
-/// (`publishEngagement`).
+/// workspace in its fixed RNG order after the phase dice: the enemy line's
+/// losses (`enemyLosses`), the player's hits, recovery, salvage, prisoners,
+/// the aftermath, the operation binding, then the report and what it leaves
+/// behind (`publishEngagement`).
 fn concludeEngagement(
     gs: *GameState,
     c: *contract_mod.Contract,
@@ -1833,7 +1920,10 @@ fn concludeEngagement(
         inline else => |o| @field(tuning.battle.enemy_loss_pct, @tagName(o)),
     });
 
-    const opfor_result = try opforOutcomes(gs, resolution_alloc, drawn, outcome, final.enemy_loss_bonus_pct);
+    // Every enemy hit that reached a drawn merc unit, for its combat record.
+    var enemy_hit_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+    defer enemy_hit_log.deinit(gs.scratch());
+    const opfor_result = try enemyLosses(gs, resolution_alloc, opposition, final, &enemy_hit_log);
     const opfor_outcomes = opfor_result.outcomes;
 
     // A lost-field wreck disposition commits after combat records remove hulls
@@ -1954,6 +2044,7 @@ fn concludeEngagement(
     });
     try publishEngagement(gs, c, report, .{
         .hit_log = hit_log.items,
+        .enemy_hit_log = enemy_hit_log.items,
         .opposition = opposition,
         .opfor_outcomes = opfor_outcomes,
         .destroyed_wrecks = destroyed_wrecks,
@@ -1966,11 +2057,38 @@ fn concludeEngagement(
     });
 }
 
-/// Pool path: one outcome per drawn hull at its fixed position in the
-/// `.battle` stream after the phase dice, a pursuit widening the destroyed
-/// band, and the BV of the hulls destroyed. Abstraction path: `drawn` is
-/// empty and so is the result.
-fn opforOutcomes(gs: *GameState, alloc: std.mem.Allocator, drawn: []const types.HullInstanceId, outcome: autoresolve.Outcome, loss_bonus_pct: u8) !struct { outcomes: []opfor.OpforHullOutcome, destroyed_bv: i64 } {
+/// What the enemy line lost: one outcome per drawn hull, parallel to
+/// `Opposition.drawn`, and the chassis BV of the hulls destroyed.
+const EnemyLosses = struct { outcomes: []opfor.OpforHullOutcome, destroyed_bv: i64 };
+
+/// The enemy line's losses at their fixed position in the `.battle` stream,
+/// after the phase dice and before the player's hits. A merc company's
+/// drawn units take `final.enemy_hits` through the player's per-hit rules
+/// (`applyHits`, every hit that lands appended to `enemy_hit_log`), and the
+/// destroyed ones are its losses. A faction or PER pool rolls one outcome
+/// per drawn hull (`opforOutcomes`). Abstraction path: nothing is drawn and
+/// nothing lost.
+fn enemyLosses(
+    gs: *GameState,
+    alloc: std.mem.Allocator,
+    opposition: Opposition,
+    final: battle_phases.Final,
+    enemy_hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
+) !EnemyLosses {
+    if (opposition.drawn_units.len == 0) return opforOutcomes(gs, alloc, opposition.drawn, final.outcome, final.enemy_loss_bonus_pct);
+    _ = try applyHits(gs, .enemy, opposition.drawn_units, final.enemy_hits, enemy_hit_log);
+    const outcomes = try alloc.alloc(opfor.OpforHullOutcome, opposition.drawn.len);
+    var destroyed_bv: i64 = 0;
+    for (opposition.drawn, opposition.drawn_units, outcomes) |hid, uid, *oc| {
+        oc.* = if (gs.unit(uid).?.status == .destroyed) .destroyed else .surviving;
+        if (oc.* == .destroyed) destroyed_bv += drawnHullBv(gs, hid, null);
+    }
+    return .{ .outcomes = outcomes, .destroyed_bv = destroyed_bv };
+}
+
+/// A faction or PER pool: one outcome per drawn hull, a pursuit widening
+/// the destroyed band, and the BV of the hulls destroyed.
+fn opforOutcomes(gs: *GameState, alloc: std.mem.Allocator, drawn: []const types.HullInstanceId, outcome: autoresolve.Outcome, loss_bonus_pct: u8) !EnemyLosses {
     const outcomes = try alloc.alloc(opfor.OpforHullOutcome, drawn.len);
     var destroyed_bv: i64 = 0;
     for (drawn, outcomes) |hid, *oc| {
@@ -2010,7 +2128,7 @@ fn fieldLosses(
     artillery_result: *?battle_report.ArtilleryResult,
     hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
 ) !Field {
-    const tally = try applyHits(gs, player, player.engaged.items, final.hits, hit_log);
+    const tally = try applyHits(gs, .player(player), player.engaged.items, final.hits, hit_log);
     var damage_value = tally.damage_value;
     const carrier_hit = try artillery_battle.applyExposure(gs, artillery_result, final.hit_pct, player.mods.has_mash_lance);
     var combined_wrecks: i64 = 0;
@@ -2278,6 +2396,8 @@ fn assembleReport(
 /// What `publishEngagement` leaves behind besides the report.
 const Aftertrail = struct {
     hit_log: []const battle_report.HullHit,
+    /// The hits on a merc company's drawn units (`enemyLosses`).
+    enemy_hit_log: []const battle_report.HullHit,
     opposition: Opposition,
     opfor_outcomes: []const opfor.OpforHullOutcome,
     destroyed_wrecks: []const types.HullInstanceId,
@@ -2396,8 +2516,9 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
     try @import("contract_events.zig").queueFieldRepair(gs, c, report.id);
 
     // Write one HullCombatRecord per engaged owned unit that has a linked hull
-    // instance (P3c.2), and one per drawn OpFor hull that was destroyed or
-    // combat_ineffective (surviving hulls get no record). Failure-atomically
+    // instance (P3c.2), one per drawn merc unit, and one per drawn faction or
+    // PER hull that was destroyed or combat_ineffective (surviving hulls get
+    // no record). Failure-atomically
     // via writeHullCombatRecords (rules 7/13): PREPARE → RESERVE → COMMIT.
     // A pre-reservation failure leaves hull_combat_records, hull_instances,
     // the pool and hull_ownership_history untouched.
@@ -2412,6 +2533,7 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
         t.per_unit_kills,
         t.hit_log,
         t.opposition.resolution,
+        .{ .units = t.opposition.drawn_units, .hit_log = t.enemy_hit_log },
     );
 
     try artillery_battle.recordHistory(gs, t.artillery, report.id, c.id);
@@ -4026,10 +4148,10 @@ test "fighter loss and recovery retain its hull instance without duplication" {
     var hits: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
     defer hits.deinit(gs.scratch());
     const engaged = [_]types.UnitId{fighter};
-    _ = try applyHits(&gs, &.{ .engaged = .empty }, &engaged, 1, &hits);
+    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits);
     try std.testing.expectEqual(@as(usize, 1), hits.items.len);
     try std.testing.expectEqualStrings("SPR-H5", hits.items[0].chassis_key);
-    try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction);
+    try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction, .{});
     try std.testing.expectEqual(hull, gs.hull_combat_records.items[0].hull_instance_id);
     try held_hulls_m.holdUnit(&gs, fighter, "DC", @enumFromInt(1));
     try std.testing.expectEqual(@as(usize, 1), gs.held_hulls.items.len);
@@ -4051,9 +4173,9 @@ test "vehicle battle damage writes the linked hull combat record" {
     var hits: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
     defer hits.deinit(gs.scratch());
     const engaged = [_]types.UnitId{vehicle};
-    _ = try applyHits(&gs, &.{ .engaged = .empty }, &engaged, 1, &hits);
+    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits);
     try std.testing.expectEqual(@as(usize, 1), hits.items.len);
-    try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction);
+    try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction, .{});
     try std.testing.expectEqual(@as(usize, 1), gs.hull_combat_records.items.len);
     try std.testing.expectEqual(hull, gs.hull_combat_records.items[0].hull_instance_id);
     try std.testing.expectEqual(@as(u16, 1), gs.hull_combat_records.items[0].hits_taken);
@@ -5225,6 +5347,45 @@ test "combat_ineffective hull is excluded from subsequent draws on the same cont
     try testing.expectEqual(@import("../domain/hull_instance.zig").HullStatus.active, inst.status);
 }
 
+test "faction and PER pool engagements keep the outcome-only enemy draw: pinned campaigns after three battles each" {
+    // docs/p5d-conflict-world-design.md decision P4: a faction or PER pool's
+    // drawn hulls take one outcome roll each and no hits. The pins hold the
+    // complete campaign (draws, outcomes, records, rosters, reports) fixed.
+    const digest = @import("digest.zig");
+    const Case = struct { enemy: []const u8, pinned: u64 };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 422561164652106630 }, .{ .enemy = "PER", .pinned = 5908216947037377886 } };
+    for (cases) |case| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
+        defer gs.deinit();
+        gs.clock.day_index = 1;
+        _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+        const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+        _ = try seedOpforHulls(&gs, case.enemy, 8);
+        try gs.contracts.put(gs.allocator(), @enumFromInt(1), .{
+            .id = @enumFromInt(1),
+            .kind = .recon_raid,
+            .employer_key = "LC",
+            .enemy_key = case.enemy,
+            .planet_key = "galatea",
+            .terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 },
+            .status = .active,
+            .assigned_company = co,
+            .monthly_net = 300_000,
+            .enemy_lances = 2,
+        });
+        const c = gs.contracts.getPtr(@enumFromInt(1)).?;
+        const site: types.Site = .{ .company = co };
+        try gs.addStock(site, "armor", 60);
+        for (part_mod.munition_keys) |key| try gs.addStock(site, key, 40);
+        for (0..3) |_| {
+            try resolveEngagement(&gs, c);
+            try answerBattleDecisions(&gs);
+        }
+        try std.testing.expect(gs.hull_combat_records.items.len > 0);
+        try std.testing.expectEqual(case.pinned, digest.stateHash(&gs));
+    }
+}
+
 test "forfeit: would-be pool present but empty, and key absent for replenishment>0 faction" {
     // Tests plan 6: forfeit from empty pool and absent pool (Decision 2b).
     const testing = std.testing;
@@ -5383,22 +5544,26 @@ test "pool draw stages hull BV before weather and remains deterministic" {
     try std.testing.expectEqual(hash1, hash2);
 }
 
-test "pool draw allocation failure preserves the complete engagement state" {
-    const digest = @import("digest.zig");
-    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer outer.deinit();
-    var gs = GameState.init(outer.allocator(), .{ .seed = 3008 });
-    defer gs.deinit();
-    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
-    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-    _ = try seedOpforHulls(&gs, "DC", 4);
+/// A pool-path engagement on a fresh campaign: a faction roster of four
+/// hulls with a lance of them drawn, or a merc company's eight units with
+/// all of them drawn (`seedMercPoolContractForTest`).
+fn poolDrawFixture(gs: *GameState, merc: bool) !types.ContractId {
+    _ = try founding.createCommander(gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(gs, "Alpha");
+    const terms: contract_mod.Terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 };
+    if (merc) {
+        const c = try seedMercPoolContractForTest(gs, co, 8, terms);
+        c.enemy_lances = 2;
+        return c.id;
+    }
+    _ = try seedOpforHulls(gs, "DC", 4);
     try gs.contracts.put(gs.allocator(), @enumFromInt(1), .{
         .id = @enumFromInt(1),
         .kind = .recon_raid,
         .employer_key = "LC",
         .enemy_key = "DC",
         .planet_key = "galatea",
-        .terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 },
+        .terms = terms,
         .status = .active,
         .assigned_company = co,
         .monthly_net = 300_000,
@@ -5407,14 +5572,52 @@ test "pool draw allocation failure preserves the complete engagement state" {
     const site: types.Site = .{ .company = co };
     try gs.addStock(site, "armor", 60);
     for (part_mod.munition_keys) |key| try gs.addStock(site, key, 40);
+    return @enumFromInt(1);
+}
 
-    const before = digest.stateHash(&gs);
-    var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = 0 });
-    try std.testing.expectError(
-        error.OutOfMemory,
-        resolveEngagementWithResolutionScratch(&gs, gs.contracts.getPtr(@enumFromInt(1)).?, failing.allocator()),
-    );
-    try std.testing.expectEqual(before, digest.stateHash(&gs));
+test "pool draw allocation failure preserves the complete engagement state" {
+    // Rule 69: every allocation of a faction-pool and a merc-pool engagement,
+    // in the resolution scratch and the campaign arena, fails with the whole
+    // campaign unchanged, and a retry fights the uninterrupted battle. The
+    // merc seed is the first whose fight destroys a drawn unit, so the sweep
+    // crosses its removal.
+    const digest = @import("digest.zig");
+    for ([_]bool{ false, true }) |merc| {
+        const seed: u64 = if (!merc) 3008 else for (3008..3008 + 64) |candidate| {
+            var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+            defer probe.deinit();
+            const probe_id = try poolDrawFixture(&probe, true);
+            try resolveEngagement(&probe, probe.contracts.getPtr(probe_id).?);
+            if ((try rivals.mercCompanyHullsForTest(&probe, probe.allocator(), @enumFromInt(1))).len < 8) break candidate;
+        } else return error.TestUnexpectedResult;
+        var reference = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer reference.deinit();
+        const id = try poolDrawFixture(&reference, merc);
+        try resolveEngagement(&reference, reference.contracts.getPtr(id).?);
+        const expected = digest.stateHash(&reference);
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer outer.deinit();
+            var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+            _ = try poolDrawFixture(&gs, merc);
+            const before = digest.stateHash(&gs);
+            var failure = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+            gs.arena.state = .{};
+            gs.arena.child_allocator = failure.allocator();
+            defer gs.deinit();
+            if (resolveEngagementWithResolutionScratch(&gs, gs.contracts.getPtr(id).?, failure.allocator())) |_| {
+                try std.testing.expectEqual(expected, digest.stateHash(&gs));
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expectEqual(before, digest.stateHash(&gs));
+                gs.arena.child_allocator = outer.allocator();
+                try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
+                try std.testing.expectEqual(expected, digest.stateHash(&gs));
+            }
+        }
+    }
 }
 
 test "pool draw atomicity: hull_combat_records and hull_instances are consistent after pool-path battles" {
@@ -5517,6 +5720,7 @@ test "pool draw atomicity: OpFor tail is all-or-nothing under ensureUnusedCapaci
         &.{}, // per_unit_kills
         &.{}, // hit_log
         .{ .pool = .{ .roster = pool, .owner = .{ .faction = "DC" } } },
+        .{},
     ));
 
     // Assert: no OpFor tail writes happened.
@@ -5536,6 +5740,33 @@ test "pool draw atomicity: OpFor tail is all-or-nothing under ensureUnusedCapaci
             std.meta.activeTag(inst.owner),
         );
     }
+
+    // A merc line: a record for every drawn unit and a destroyed unit's
+    // removal both wait on the same reservation.
+    var mgs = GameState.init(std.testing.allocator, .{ .seed = 9002 });
+    defer mgs.deinit();
+    mgs.clock.day_index = 1;
+    _ = try founding.createCommander(&mgs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&mgs, "Alpha");
+    const c = try seedMercPoolContractForTest(&mgs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000 });
+    const company: types.MercCompanyId = @enumFromInt(1);
+    const hulls = try rivals.mercCompanyHullsForTest(&mgs, mgs.allocator(), company);
+    var units: [2]types.UnitId = undefined;
+    for (hulls, &units) |hid, *uid| uid.* = mercUnitOfHull(&mgs, company, hid).?;
+    mgs.unit(units[0]).?.markWreckedBy(.cored);
+    const kill: battle_report.HullHit = .{ .unit = units[0], .chassis_key = "LCT-1V", .chassis_name = "Locust", .armor_before = 100, .armor_after = 0, .destroyed = true, .cause = .cored };
+    const merc_pool: PoolResolution = .{ .pool = .{ .roster = null, .owner = .{ .merc_company = company } } };
+    const merc_line: MercLine = .{ .units = &units, .hit_log = &.{kill} };
+    const records_before = mgs.hull_combat_records.items.len;
+    var merc_failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
+    try testing.expectError(error.OutOfMemory, writeHullCombatRecords(&mgs, merc_failing.allocator(), &.{}, &.{ .destroyed, .surviving }, hulls, @enumFromInt(1), c.id, &.{}, &.{}, merc_pool, merc_line));
+    try testing.expectEqual(records_before, mgs.hull_combat_records.items.len);
+    try testing.expectEqual(@as(usize, 2), (try rivals.mercCompanyHullsForTest(&mgs, mgs.allocator(), company)).len);
+    // Reserved, both records land and only the destroyed unit is struck off.
+    try writeHullCombatRecords(&mgs, mgs.allocator(), &.{}, &.{ .destroyed, .surviving }, hulls, @enumFromInt(1), c.id, &.{}, &.{}, merc_pool, merc_line);
+    try testing.expectEqual(records_before + 2, mgs.hull_combat_records.items.len);
+    try testing.expect(mgs.hull_combat_records.items[records_before].destroyed and !mgs.hull_combat_records.items[records_before + 1].destroyed);
+    try testing.expect(mgs.unit(units[0]) == null and mgs.unit(units[1]) != null);
 }
 
 // ---------- P3e.5b-3b: salvage link — hull transfer, mandatory hold, guard fix --------
@@ -5628,7 +5859,7 @@ test "pool-path takeSalvage: chosen hull transfers, unchosen is finalized" {
 /// A merc company owning `n` LCT-1V hulls as its units, an enemy rival
 /// linked to it, and an active contract against that rival under `terms`, so
 /// `opforPool` draws from the company's units.
-fn seedMercPoolContract(gs: *GameState, co: types.ForceId, n: usize, terms: contract_mod.Terms) !*contract_mod.Contract {
+pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, terms: contract_mod.Terms) !*contract_mod.Contract {
     const a = gs.allocator();
     const company_id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
     gs.next_merc_company_id += 1;
@@ -5711,7 +5942,7 @@ test "the battle draw never fields a merc hull still travelling to its base, and
     gs.clock.day_index = 1;
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-    const c = try seedMercPoolContract(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000 });
+    const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000 });
     const roster = try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1));
     const fieldable = roster[0];
     const arrive_day = gs.clock.day_index + 10;
@@ -5741,12 +5972,15 @@ test "a held field with no salvage claim strikes the merc company's destroyed hu
     gs.clock.day_index = 1;
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-    const c = try seedMercPoolContract(&gs, co, 8, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 0, .battle_loss_pct = 30 });
+    const c = try seedMercPoolContractForTest(&gs, co, 8, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 0, .battle_loss_pct = 30 });
+    // The whole company in the line: per-hit kills are rare enough that a
+    // lance a battle would seldom lose a hull.
+    c.enemy_lances = 2;
     const company_id: types.MercCompanyId = @enumFromInt(1);
 
     var held_wrecks: usize = 0;
     var battles: u32 = 0;
-    while (battles < 6 and c.status == .active) : (battles += 1) {
+    while (battles < 12 and c.status == .active) : (battles += 1) {
         const records_before = gs.hull_combat_records.items.len;
         try resolveEngagement(&gs, c);
         const report = &gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
@@ -5789,7 +6023,7 @@ test "the merc owner/unit mirror holds after every salvage disposition" {
         gs.difficulty = .veteran;
         _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
         const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-        const c = try seedMercPoolContract(&gs, co, 12, terms);
+        const c = try seedMercPoolContractForTest(&gs, co, 12, terms);
         var battles: u32 = 0;
         while (battles < 8 and c.status == .active) : (battles += 1) {
             try resolveEngagement(&gs, c);
@@ -5802,6 +6036,149 @@ test "the merc owner/unit mirror holds after every salvage disposition" {
     }
     try testing.expect(held > 0);
     try testing.expect(lost > 0);
+}
+
+/// The combat record among `records` of `hull`, if any.
+fn recordOfHull(records: []const hull_instance_for_pool.HullCombatRecord, hull: types.HullInstanceId) ?hull_instance_for_pool.HullCombatRecord {
+    for (records) |rec| if (rec.hull_instance_id == hull) return rec;
+    return null;
+}
+
+test "a merc company's drawn units take the enemy hits through the player's per-hit rules, the next draws after the phase dice" {
+    // docs/p5d-conflict-world-design.md R3: the same per-hit owner on both
+    // sides. Each battle is replayed by hand on a copy of the campaign
+    // before it: the same draw, then `applyHits` from the stream right after
+    // the phase dice. The fight must leave exactly that damage, so no
+    // outcome roll is drawn before the enemy hits.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4021 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try seedMercPoolContractForTest(&gs, co, 12, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 100, .battle_loss_pct = 30 });
+    c.enemy_lances = 2;
+    const lct_bv: i64 = chassis_mod.find("LCT-1V").?.bv;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var destroyed_seen: usize = 0;
+    var damaged_seen: usize = 0;
+    var candidates_checked: usize = 0;
+    var battles: u32 = 0;
+    while (battles < 12 and c.status == .active) : (battles += 1) {
+        var replay = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer replay.deinit();
+        const observed = try observeEngagementForTest(&gs, c.id);
+        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        try testing.expectEqual(opposition.drawn_units.len, observed.inputs.enemy_engaged);
+        const final = (try courseOf(observed.inputs, observed.dice, .unattended)).finished;
+        replay.view.rng = observed.rng_after_dice;
+        var log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+        defer log.deinit(replay.view.scratch());
+        _ = try applyHits(&replay.view, .enemy, opposition.drawn_units, final.enemy_hits, &log);
+        try testing.expect(log.items.len <= final.enemy_hits);
+
+        const hulls_lost = gs.stats.hulls_lost;
+        const people_kia = gs.stats.people_kia;
+        const records_before = gs.hull_combat_records.items.len;
+        try resolveEngagement(&gs, c);
+        const report = &gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+        const records = gs.hull_combat_records.items[records_before..];
+
+        // The player's report and statistics carry the player's hits alone.
+        var player_destroyed: u32 = 0;
+        for (report.hulls) |h| {
+            player_destroyed += @intFromBool(h.destroyed);
+            try testing.expect(std.mem.indexOfScalar(types.UnitId, opposition.drawn_units, h.unit) == null);
+        }
+        try testing.expectEqual(hulls_lost + player_destroyed, gs.stats.hulls_lost);
+        try testing.expectEqual(people_kia + report.kia, gs.stats.people_kia);
+
+        // Each drawn unit's record is the replayed hits' fold, and its unit
+        // carries exactly that damage or is struck off destroyed.
+        var hits_on_record: usize = 0;
+        var destroyed_bv: i64 = 0;
+        var destroyed_hulls: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+        for (opposition.drawn, opposition.drawn_units) |hid, uid| {
+            const rec = recordOfHull(records, hid) orelse return error.TestUnexpectedResult;
+            try testing.expectEqualDeep(foldHullRecord(hid, uid, 0, log.items, report.id, c.id), rec);
+            hits_on_record += rec.hits_taken;
+            if (rec.destroyed) {
+                try testing.expect(gs.unit(uid) == null);
+                destroyed_bv += lct_bv;
+                try destroyed_hulls.append(arena.allocator(), hid);
+                continue;
+            }
+            const live = gs.unit(uid).?;
+            const replayed = replay.view.unit(uid).?;
+            try testing.expectEqual(replayed.armor_pct, live.armor_pct);
+            try testing.expectEqual(replayed.slots.items.len, live.slots.items.len);
+            for (replayed.slots.items, live.slots.items) |want, got| try testing.expectEqual(want.condition, got.condition);
+            damaged_seen += @intFromBool(rec.hits_taken > 0);
+        }
+        destroyed_seen += destroyed_hulls.items.len;
+        try testing.expectEqual(log.items.len, hits_on_record);
+        try testing.expectEqual(destroyed_bv, report.enemy_destroyed_bv);
+        // A held field's claim offers exactly the destroyed units' hulls.
+        if (report.held_field and report.salvage.claimed_bv > 0) {
+            try testing.expectEqual(destroyed_hulls.items.len, report.salvage.candidates.len);
+            for (destroyed_hulls.items, report.salvage.candidates) |hid, cand| try testing.expectEqual(hid, cand.hull_instance_id);
+            candidates_checked += 1;
+        }
+        // Every merc-owned active hull is still a unit's or on offer: a
+        // lost field's dispersal took exactly the destroyed ones.
+        try expectMercUnitMirror(&gs);
+        try answerBattleDecisions(&gs);
+        try expectMercUnitMirror(&gs);
+    }
+    try testing.expect(destroyed_seen > 0 and damaged_seen > 0 and candidates_checked > 0);
+}
+
+test "a merc unit damaged in battle keeps its damage, is drawn again on the contract, and fields its condition's share of its BV" {
+    // docs/p5d-conflict-world-design.md R3 and decision R3-D3: a damaged
+    // merc unit fights on weaker, as a damaged player hull does.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4022 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    const lct_bv: i64 = chassis_mod.find("LCT-1V").?.bv;
+    const company: types.MercCompanyId = @enumFromInt(1);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    // A pristine draw fields every hull's whole chassis BV.
+    {
+        var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer staged.deinit();
+        const first = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        try testing.expectEqual(@as(usize, 4), first.drawn.len);
+        try testing.expectEqual(lct_bv * 4, first.enemy_bv_override.?);
+    }
+    // Fight until a drawn unit comes out of a battle damaged but whole.
+    const damaged: types.UnitId = found: {
+        var battles: u32 = 0;
+        while (battles < 12 and c.status == .active) : (battles += 1) {
+            try resolveEngagement(&gs, c);
+            try answerBattleDecisions(&gs);
+            for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, company) and u.conditionPct() < 100) break :found u.id;
+        }
+        return error.TestUnexpectedResult;
+    };
+    const u = gs.unit(damaged).?;
+    // Its record on this contract no longer keeps it out of the draw.
+    const rec = recordOfHull(gs.hull_combat_records.items, u.hull_instance_id).?;
+    try testing.expect(rec.contract_id == c.id and !rec.destroyed and rec.hits_taken > 0);
+    var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+    defer staged.deinit();
+    const next = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+    // The company's whole line stands within one draw, so every unit is drawn.
+    try testing.expect(std.mem.indexOfScalar(types.UnitId, next.drawn_units, damaged) != null);
+    var expected_bv: i64 = 0;
+    for (next.drawn_units) |uid| expected_bv += @divTrunc(lct_bv * gs.unit(uid).?.conditionPct(), 100);
+    try testing.expectEqual(expected_bv, next.enemy_bv_override.?);
+    try testing.expect(expected_bv < lct_bv * @as(i64, @intCast(next.drawn_units.len)));
 }
 
 test "pool-path salvage decision holds the turn until resolved" {

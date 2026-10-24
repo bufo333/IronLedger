@@ -431,6 +431,11 @@ draws on the same contract via `HullCombatRecord`. An empty or absent pool for a
 faction is a bloodless forfeit win (score += forfeit, no hull mutations). State falls back to
 abstract RAT-roll when no faction rosters are seeded (existing tests unaffected).
 
+**Changed by P5d R3:** the per-hull outcome roll and the combat-ineffective exclusion are the
+faction and `PER` pools' only. A merc company's drawn units take the enemy line's per-hit
+damage instead (`battle.applyHits`, ARCHITECTURE.md §7 "The phased engagement"): its
+destroyed units are its losses, and a damaged survivor stays drawable.
+
 P3e.5b-3b (sim/p3e-5b-3b-salvage-link): `SalvageCandidate.hull_instance_id` links pool-path candidates to real drawn hulls; `takeSalvage` transfers the existing instance to the player (chosen) or finalises it as permanently_destroyed (unchosen); salvage decision is mandatory on the pool path (turn-blocking); exchange clause routes destroyed drawn hulls to employer faction immediately; contract-ending held-field salvage queues even when the contract completed in the same engagement. Shipped schema v55.
 
 ### §8.F What P3e.3's `rival_rosters` becomes (rename/rekey inventory)

@@ -7179,8 +7179,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 4912797696472881480), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 7715974238940557070), hash_before);
+    try std.testing.expectEqual(@as(u64, 14668809505038983605), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 7126576757626945542), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -7608,8 +7608,8 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // service requires available, physically local technicians and local pool
     // teams (docs/p2-artillery-operations-design.md,
     // Condition, maintenance, repairs and shared hours).
-    try std.testing.expectEqual(@as(u64, 4912797696472881480), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 7715974238940557070), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 14668809505038983605), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 7126576757626945542), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -7619,7 +7619,12 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     var buf: [128]u8 = undefined;
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &buf) orelse "");
     const commands = @import("../sim/commands.zig");
-    for ([_]*GameState{ &gs, &loaded }) |g| _ = try commands.execute(g, .{ .advance_days = 60 });
+    // The year can end on a due engagement; each copy fights it as the
+    // played year does before advancing.
+    for ([_]*GameState{ &gs, &loaded }) |g| {
+        try @import("../sim/tick.zig").clearHolds(g);
+        _ = try commands.execute(g, .{ .advance_days = 60 });
+    }
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &buf) orelse "");
 }
 
@@ -10590,6 +10595,58 @@ test "seeded faction hull pool survives a save/load round-trip with identical st
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &diff_buf) orelse "");
     try std.testing.expectEqual(before, digest.stateHash(&loaded));
     try std.testing.expectEqual(@as(usize, 12), loaded.faction_rosters.count());
+}
+
+test "a merc company's battle damage survives save and load, and the campaign fights on identically" {
+    // Rules 46, 53, 70; docs/p5d-conflict-world-design.md R3: a drawn merc
+    // unit's armour and slot damage persists through its unit rows.
+    const battle = @import("../sim/battle.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 4023 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try foundCampaignForTest(&gs, "T", .LC, .line_officer);
+    const co = try @import("../sim/starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try battle.seedMercPoolContractForTest(&gs, co, 8, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    c.enemy_lances = 2;
+    const contract = c.id;
+    // A saved company names its band (the fixture's skeleton is the
+    // replacement band's), and a saved rival its archetype and the contract
+    // it is linked to, from which the load rebuilds `rival_ids`.
+    gs.merc_companies.getPtr(@enumFromInt(1)).?.band_key = merc_band.replacementBand().key;
+    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
+    rival.archetype_key = gs.merc_companies.get(@enumFromInt(1)).?.archetype_key;
+    rival.contract = c.id;
+    const fight = struct {
+        fn once(g: *GameState, id: types.ContractId) !void {
+            try battle.resolveEngagement(g, g.contracts.getPtr(id).?);
+            while (g.event_queue.blocking()) |ev| try contract_events.resolveChoice(g, ev.id, ev.default_choice);
+            while (g.battle_reports.unread()) |r| _ = g.battle_reports.markRead(r.id);
+        }
+    };
+    // Fight until a merc unit carries battle damage.
+    const damaged: types.UnitId = found: {
+        for (0..12) |_| {
+            try fight.once(&gs, contract);
+            for (gs.units.values()) |*u| if (u.outfit == .merc_company and u.conditionPct() < 100) break :found u.id;
+        }
+        return error.TestUnexpectedResult;
+    };
+
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try store.save(&gs);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    const saved = gs.unit(damaged).?;
+    const restored = loaded.unit(damaged).?;
+    try std.testing.expectEqual(saved.armor_pct, restored.armor_pct);
+    for (saved.slots.items, restored.slots.items) |s, r| try std.testing.expectEqual(s.condition, r.condition);
+    // Both fight the next battle the same way.
+    for ([_]*GameState{ &gs, &loaded }) |g| try fight.once(g, contract);
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
 }
 
 test "seeded merc company hull pool survives a save/load round-trip with identical stateHash (P3e.5a)" {

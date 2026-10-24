@@ -68,7 +68,21 @@ pub fn roeRoll(roe: force.Roe) i32 {
     };
 }
 
-pub const ContactBand = enum { won, even, lost };
+pub const ContactBand = enum {
+    won,
+    even,
+    lost,
+
+    /// The same contact read from the enemy's line: a contact one side won
+    /// the other lost, and an even one stays even.
+    pub fn mirror(self: ContactBand) ContactBand {
+        return switch (self) {
+            .won => .lost,
+            .even => .even,
+            .lost => .won,
+        };
+    }
+};
 
 /// How contact went: the roll, its margin over `phases.par`, its band, and
 /// the hit share and momentum the band carries.
@@ -84,6 +98,16 @@ pub const Contact = struct {
 fn contactBand(margin: i32) ContactBand {
     const p = tuning.battle.phases.contact;
     return if (margin >= p.won_margin) .won else if (margin <= p.lost_margin) .lost else .even;
+}
+
+/// The share of a line a contact band hits (`tuning.battle.phases.contact`).
+fn contactHitPct(band: ContactBand) i32 {
+    const p = tuning.battle.phases.contact;
+    return switch (band) {
+        .won => p.won_hit_pct,
+        .even => p.even_hit_pct,
+        .lost => p.lost_hit_pct,
+    };
 }
 
 /// The momentum a contact band carries into the decisive roll.
@@ -108,11 +132,7 @@ pub fn contactVerdict(die: u8, mods: Mods, roe: force.Roe) Contact {
         .margin = margin,
         .band = band,
         .momentum = contactMomentum(band),
-        .hit_pct = switch (band) {
-            .won => p.contact.won_hit_pct,
-            .even => p.contact.even_hit_pct,
-            .lost => p.contact.lost_hit_pct,
-        },
+        .hit_pct = contactHitPct(band),
     };
 }
 
@@ -186,7 +206,8 @@ pub const Hits = struct {
 /// Hits the whole line takes by the end of the decisive phase: the outcome's
 /// share (`tuning.battle.hit_pct`), more for a lost stand under hold, less
 /// for a cautious company already pulling back, clamped to the draw share by
-/// a reserve lance, and at least one hit short of a decisive victory.
+/// a reserve lance, and at least one hit short of a decisive victory. An
+/// empty line takes none.
 pub fn decisiveHits(outcome: autoresolve.Outcome, roe: force.Roe, reserve_present: bool, engaged: usize) Hits {
     const tb = tuning.battle;
     const rt = tuning.loss.roe;
@@ -203,10 +224,23 @@ pub fn decisiveHits(outcome: autoresolve.Outcome, roe: force.Roe, reserve_presen
     const reserve_steadied = reserve_present and lost_fight and hit_pct > reserve_floor;
     if (reserve_steadied) hit_pct = reserve_floor;
     const hits: u32 = @intCast(@max(
-        @as(usize, if (outcome == .decisive_victory) 0 else 1),
+        @as(usize, if (outcome == .decisive_victory or engaged == 0) 0 else 1),
         engaged * hit_pct / 100,
     ));
     return .{ .hits = hits, .hit_pct = hit_pct, .reserve_steadied = reserve_steadied };
+}
+
+/// Hits the enemy line of `enemy_engaged` drawn units takes in contact: the
+/// share of the contact band read from its side (`ContactBand.mirror`).
+pub fn enemyContactHits(band: ContactBand, enemy_engaged: usize) u32 {
+    return lineHits(enemy_engaged, contactHitPct(band.mirror()));
+}
+
+/// Hits the enemy line takes by the end of the decisive phase: the share of
+/// the verdict read from its side (`Outcome.mirror`), fought at standard ROE
+/// with no reserve (`decisiveHits`).
+pub fn enemyDecisiveHits(outcome: autoresolve.Outcome, enemy_engaged: usize) u32 {
+    return decisiveHits(outcome.mirror(), .standard, false, enemy_engaged).hits;
 }
 
 pub const Pursuit = struct {
@@ -422,6 +456,9 @@ pub const Inputs = struct {
     roe: force.Roe,
     /// Hulls in the line.
     engaged: usize,
+    /// A merc company's drawn units in the enemy line; 0 when the enemy is a
+    /// faction or PER pool or the abstraction, whose losses are not hits.
+    enemy_engaged: usize = 0,
     /// A pilot in the line has Edge to spend.
     edge_available: bool,
     /// A reserve-tasked lance stands behind the line (P4e).
@@ -458,6 +495,11 @@ pub const Final = struct {
     /// The commander covered the recovery (`battle_recovery.situation`).
     covered: bool = false,
     enemy_loss_bonus_pct: u8 = 0,
+    /// Hits the enemy line takes over the whole battle, from the same
+    /// verdicts read from its side: the larger of its contact and decisive
+    /// hits, and a pursuit that runs it down adds `enemy_loss_bonus_pct` of
+    /// the line (`extraHits`). 0 when `Inputs.enemy_engaged` is.
+    enemy_hits: u32 = 0,
     /// The reserve was committed at the contact pause.
     reserve_committed: bool = false,
     lever_records: [max_levers]battle_report.BattleLever = undefined,
@@ -501,9 +543,9 @@ fn contactPause(in: Inputs, orders: []const Order) LeverError!ContactPause {
 }
 
 /// The decisive phase under the contact pause's ROE and levers: its verdict,
-/// and the hits the line has taken by its end, which a committed reserve no
-/// longer clamps. Records the phase on `final` and returns the pause it
-/// reaches.
+/// and the hits each line has taken by its end, which a committed reserve no
+/// longer clamps on the player's. Records the phase on `final` and returns
+/// the pause it reaches.
 fn decisivePhase(in: Inputs, dice: Dice, contact: Contact, contact_hits: u32, roe: force.Roe, given: []const Order, final: *Final) PhaseReport {
     const lever_mod = decisiveMod(given);
     const committed = reserveCommitted(given);
@@ -515,6 +557,7 @@ fn decisivePhase(in: Inputs, dice: Dice, contact: Contact, contact_hits: u32, ro
     final.held_field = held;
     final.withdrew = cautiousWithdrawal(decisive.outcome, roe);
     final.hits = so_far;
+    final.enemy_hits = @max(final.enemy_hits, enemyDecisiveHits(decisive.outcome, in.enemy_engaged));
     final.hit_pct = total.hit_pct;
     final.reserve_steadied = total.reserve_steadied;
     final.edge_used = decisive.edge_used;
@@ -545,6 +588,9 @@ fn terminalPhase(in: Inputs, dice: Dice, held: bool, roe: force.Roe, last: Order
             const extra = extraHits(in.engaged, p.extra_hit_pct);
             final.hits += extra;
             final.enemy_loss_bonus_pct = p.enemy_loss_bonus_pct;
+            // A pursuit that runs the enemy down hits its loss bonus's share
+            // of the enemy line; a repulsed one carries no bonus.
+            final.enemy_hits += extraHits(in.enemy_engaged, p.enemy_loss_bonus_pct);
             final.push(.{ .phase = .pursuit, .order = last, .roe = roe, .margin = p.margin, .hits = extra });
         },
         .consolidate => final.push(.{ .phase = .pursuit, .order = last, .roe = roe }),
@@ -584,6 +630,7 @@ pub fn run(in: Inputs, dice: Dice, orders: []const Order) LeverError!Course {
         .edge_used = false,
         .roe = in.roe,
         .recovery_roe = in.roe,
+        .enemy_hits = enemyContactHits(contact.band, in.enemy_engaged),
     };
     final.push(.{ .phase = .contact, .order = .engage, .roe = in.roe, .ratio_bonus = in.mods.ratio_bonus, .scenario_mod = in.mods.scenario_mod, .roe_roll = roeRoll(in.roe), .margin = contact.margin, .hits = contact_hits });
 
@@ -920,6 +967,71 @@ test "pursuitVerdict and coverVerdict band the pursuit die; the course adds thei
     const covered = (try run(test_inputs, lost, &.{ .engage, .press_on, .cover_recovery })).finished;
     try std.testing.expect(covered.covered and !withdrawn.covered);
     try std.testing.expectEqual(withdrawn.hits + extraHits(12, p.cover.extra_hit_pct), covered.hits);
+}
+
+test "the enemy line takes the mirrored contact and decisive hits, and the player's figures stay as they are" {
+    const p = tuning.battle.phases;
+    for (std.enums.values(ContactBand)) |band| try std.testing.expectEqual(band, band.mirror().mirror());
+    // A contact the player won costs the enemy the lost band's share.
+    try std.testing.expectEqual(lineHits(10, p.contact.lost_hit_pct), enemyContactHits(.won, 10));
+    try std.testing.expectEqual(lineHits(10, p.contact.even_hit_pct), enemyContactHits(.even, 10));
+    try std.testing.expectEqual(lineHits(10, p.contact.won_hit_pct), enemyContactHits(.lost, 10));
+    // A player's decisive victory is the enemy's rout at standard ROE, no reserve.
+    try std.testing.expectEqual(decisiveHits(.rout, .standard, false, 8).hits, enemyDecisiveHits(.decisive_victory, 8));
+    try std.testing.expectEqual(decisiveHits(.decisive_victory, .standard, false, 8).hits, enemyDecisiveHits(.rout, 8));
+    // An empty enemy line takes nothing, not the one-hit floor.
+    try std.testing.expectEqual(@as(u32, 0), enemyDecisiveHits(.decisive_victory, 0));
+
+    var in = test_inputs;
+    in.enemy_engaged = 8;
+    var seen = std.EnumSet(autoresolve.Outcome).initEmpty();
+    for (2..13) |contact_die| for (2..13) |decisive_die| {
+        const dice: Dice = .{ .contact = @intCast(contact_die), .decisive = @intCast(decisive_die), .edge = 7, .pursuit = 7 };
+        const pause = (try run(in, dice, &.{ .engage, .press_on })).paused;
+        const last: Order = if (pause.held_field) .consolidate else .withdraw;
+        const done = (try run(in, dice, &.{ .engage, .press_on, last })).finished;
+        const band = contactVerdict(dice.contact, test_mods, .standard).band;
+        // The larger of the enemy's contact and decisive hits; consolidating
+        // or withdrawing after the decisive phase adds none.
+        try std.testing.expectEqual(@max(enemyContactHits(band, 8), enemyDecisiveHits(done.outcome, 8)), done.enemy_hits);
+        seen.insert(done.outcome);
+        // Without an enemy line the course is the same for the player and
+        // hits no enemy.
+        const bare = (try run(test_inputs, dice, &.{ .engage, .press_on, last })).finished;
+        try std.testing.expectEqual(@as(u32, 0), bare.enemy_hits);
+        try std.testing.expectEqual(bare.hits, done.hits);
+        try std.testing.expectEqualDeep(bare.phases(), done.phases());
+        // A withdrawal after contact leaves the enemy only the contact hits.
+        const withdrawn = (try run(in, dice, &.{ .engage, .withdraw })).finished;
+        try std.testing.expectEqual(enemyContactHits(band, 8), withdrawn.enemy_hits);
+        // Covering the recovery from a lost field adds none.
+        if (!pause.held_field) {
+            const covered = (try run(in, dice, &.{ .engage, .press_on, .cover_recovery })).finished;
+            try std.testing.expectEqual(done.enemy_hits, covered.enemy_hits);
+        }
+    };
+    try std.testing.expectEqual(std.enums.values(autoresolve.Outcome).len, seen.count());
+}
+
+test "a pursuit that runs the enemy down hits its loss bonus's share of the enemy line; a repulsed one adds nothing" {
+    const p = tuning.battle.phases;
+    var in = test_inputs;
+    in.enemy_engaged = 8;
+    var repulsed: usize = 0;
+    var ran_down: usize = 0;
+    for (2..13) |die| {
+        const held: Dice = .{ .contact = 7, .decisive = 12, .edge = 7, .pursuit = @intCast(die) };
+        const consolidated = (try run(in, held, &.{ .engage, .press_on, .consolidate })).finished;
+        const pursued = (try run(in, held, &.{ .engage, .press_on, .pursue })).finished;
+        if (pursuitVerdict(@intCast(die)).band == .repulsed) {
+            repulsed += 1;
+            try std.testing.expectEqual(consolidated.enemy_hits, pursued.enemy_hits);
+        } else {
+            ran_down += 1;
+            try std.testing.expectEqual(consolidated.enemy_hits + extraHits(8, p.pursuit.enemy_loss_bonus_pct), pursued.enemy_hits);
+        }
+    }
+    try std.testing.expect(repulsed > 0 and ran_down > 0);
 }
 
 test "legalOrders: the course refuses an order that is not legal where it is given" {
