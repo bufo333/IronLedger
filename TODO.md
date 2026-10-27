@@ -164,8 +164,13 @@ A package has one primary invariant or subsystem outcome.
   lost-field wrecks, survivors keep their damage, stay drawable and field
   BV × condition; the outcome-only merc draw and exclusion scan go, faction
   and PER pools keep them; no tuning or schema change.
-- [ ] P5d R4 wreck custody parity: whoever holds the field keeps the wrecks;
-  the merc re-home and merc dispersal go. Needs R3.
+- [x] P5d R4 wreck custody parity: whoever holds the field keeps the wrecks;
+  a merc company that holds it keeps its destroyed drawn units as
+  `.destroyed` wrecks with their damage, in their lance seats, never drawn or
+  counted again; the merc re-home and merc dispersal go, faction and PER
+  pools keep theirs; a liquidation strikes a wreck off and finalizes its hull
+  instead of listing it; no NPC drag-off roll, and a player hull lost to a
+  merc company stays a held hull; no tuning or schema change.
 - [ ] P5d R5 NPC crews: pilots and techs as people of the outfit, hired at seed
   and founding; casualties apply; readiness is the player's crewed readiness.
   Needs R2 and P2.

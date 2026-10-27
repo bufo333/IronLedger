@@ -301,10 +301,17 @@ cheap, copyable, and impossible to mix up.
   player's (§7 "The phased engagement"), and nothing repairs an NPC unit, so
   the damage stays: the unit fights on at its condition. A liquidation still
   lists a damaged unit's hull at the pristine listing condition, and the paid
-  draw and the lifecycle buy count it as a whole hull. Seed,
-  the monthly lifecycle buy and replacement, the paid black-market draw and
-  a lost field's recovery create these units; liquidation and a destroyed
-  drawn hull strike them off, the skeleton staying. Units are created in
+  draw and the lifecycle buy count it as a whole hull. Whoever holds the
+  field keeps the wrecks: a drawn unit destroyed on a field the company
+  holds stays its unit, `.destroyed` with its wreck cause, armour and slots,
+  in its lance seat, and its hull stays the company's. Nothing repairs it, it
+  is never drawn again and no strength predicate counts it, so the lifecycle
+  buy replaces it. A liquidation never lists a wreck: it strikes the unit off
+  and finalizes its hull as the player's unclaimed wreck is
+  (`GameState.finalizeDestroyedWreck`). Seed, the monthly lifecycle buy and
+  replacement, and the paid black-market draw create these units;
+  liquidation and a drawn unit destroyed on a field the player holds strike
+  them off, the skeleton staying. Units are created in
   purchase order and removed with an ordered removal, so a company's units in
   `GameState.units` order are its hulls in the order every NPC draw sees
   them. The strength predicates (`rivals.mercCompanyHullCounts`,
@@ -762,8 +769,9 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   Consolidating, covering or withdrawing adds none. The hits land through
   the player's own per-hit rules (`battle.applyHits`) on the drawn units'
   armour and slots; the destroyed ones are the enemy's losses (destroyed
-  BV, salvage candidates, a lost field's wrecks) and are struck off, and the
-  others keep their damage and are drawn again. A drawn unit fields its
+  BV, and on a field the player holds its salvage candidates, struck off).
+  When the company holds the field it keeps them as its wrecks (§5
+  "Ownership"). The others keep their damage and are drawn again. A drawn unit fields its
   chassis BV × its condition (`Unit.conditionPct`). Its losses never count
   toward the player's statistics, compensation or losses line, and the AAR
   shows the enemy's destroyed BV and kills only. A faction or PER pool's
@@ -1290,11 +1298,10 @@ listing is visible; 0 = already available; fail-closed migration default).
 listing Y" predicate (`buyerEligible`), for lost-field wreck dispersal
 (`disperseEnemyWrecks`), for monthly NPC black-market consumption
 (`runNpcBlackMarketDraw`), and for monthly pirate-pool trickle
-(`runPirateReplenishment`). When the battle field is lost on the pool path,
-`disperseEnemyWrecks` gives every drawn destroyed enemy hull a terminal
-disposition: up to `tuning.market.enemy_recovery_capacity` hulls re-home to
-their source, a faction's roster or a new pristine unit of the merc company
-(§5 "Ownership"); the remainder transfer to `.market`
+(`runPirateReplenishment`). When the battle field is lost against a
+faction or PER pool, `disperseEnemyWrecks` gives every drawn destroyed enemy
+hull a terminal disposition: up to `tuning.market.enemy_recovery_capacity`
+hulls re-home to the faction's roster; the remainder transfer to `.market`
 and surface as dispersed black-market listings on black-market worlds other than the battle
 world. `buyerEligible` applies per-buyer reach gating: pirate buyers reach
 only PER-faction worlds; merc companies reach only non-PER worlds; the player

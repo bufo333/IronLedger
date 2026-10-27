@@ -285,8 +285,10 @@ brigade treasury can't teleport. And when a company rotates home overweight,
 cold storage turns spare hulls into a cheap strategic reserve that takes
 weeks, not hours, to wake back up.
 
-Lost-field wrecks do not vanish. The enemy recovers a limited number; the rest
-become delayed, dispersed black-market listings. Pirate bands and active rival
+Lost-field wrecks do not vanish. A house force or a pirate band recovers a
+limited number; the rest become delayed, dispersed black-market listings. A
+rival merc company that holds the field keeps its wrecks: they stay in its
+lances, out of the fight, and it buys replacements. Pirate bands and active rival
 merc companies may buy those listings before the player returns to the board.
 Rival companies pay the listing price, and buy only hulls they can afford and
 still need to reach strength.
@@ -355,9 +357,10 @@ against a new hull and says when it is not worth doing.
 Losing the field is worse. Whoever holds it keeps the wrecks: without a
 salvage lance, trucks or a DropShip on-world, a rout leaves hulls to the
 enemy — gone — and their pilots may walk out or be taken, a ransom to pay
-or a prisoner to trade. Enemy wrecks left on a lost field are not idle:
-the enemy recovers what it can, and the rest quietly surface as grey-market
-offers at trading hubs across the Inner Sphere, days or weeks later. The enemy is a force of its own, posted with the
+or a prisoner to trade. Enemy wrecks left on a lost field are not idle: a
+rival company keeps its own, and a house force or pirate band recovers what
+it can while the rest quietly surface as grey-market offers at trading hubs
+across the Inner Sphere, days or weeks later. The enemy is a force of its own, posted with the
 offer (the board says what the intel can read, `candidates` gives each
 company's odds), and it does not shrink as your company wears down. A
 company's **rules of engagement** decide how it takes a turning fight:

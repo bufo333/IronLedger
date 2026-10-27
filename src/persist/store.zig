@@ -10649,6 +10649,61 @@ test "a merc company's battle damage survives save and load, and the campaign fi
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
 }
 
+test "a merc company's kept wreck survives save and load, and the campaign fights on identically" {
+    // Rules 46, 53, 70; docs/p5d-conflict-world-design.md R4: a wreck the
+    // company kept from a field it held persists through its unit rows,
+    // status, wreck cause and slots included.
+    const battle = @import("../sim/battle.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 4039 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try foundCampaignForTest(&gs, "T", .LC, .line_officer);
+    const co = try @import("../sim/starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try battle.seedMercPoolContractForTest(&gs, co, 8, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    c.enemy_lances = 2;
+    const contract = c.id;
+    gs.merc_companies.getPtr(@enumFromInt(1)).?.band_key = merc_band.replacementBand().key;
+    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
+    rival.archetype_key = gs.merc_companies.get(@enumFromInt(1)).?.archetype_key;
+    rival.contract = c.id;
+    // Under cautious orders a draw gives up the field, so the company keeps
+    // what it wrecks there. Fight until it holds a wreck.
+    gs.force(co).?.roe = .cautious;
+    const kept: types.UnitId = found: {
+        for (0..12) |_| {
+            try battle.resolveEngagement(&gs, gs.contracts.getPtr(contract).?);
+            while (gs.event_queue.blocking()) |ev| try contract_events.resolveChoice(&gs, ev.id, ev.default_choice);
+            while (gs.battle_reports.unread()) |r| _ = gs.battle_reports.markRead(r.id);
+            for (gs.units.values()) |u| if (u.outfit == .merc_company and u.status == .destroyed) break :found u.id;
+        }
+        return error.TestUnexpectedResult;
+    };
+
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try store.save(&gs);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    const saved = gs.unit(kept).?;
+    const restored = loaded.unit(kept).?;
+    try std.testing.expectEqual(saved.status, restored.status);
+    try std.testing.expectEqual(saved.wreck, restored.wreck);
+    try std.testing.expectEqual(saved.armor_pct, restored.armor_pct);
+    try std.testing.expectEqual(saved.force, restored.force);
+    try std.testing.expectEqual(saved.slots.items.len, restored.slots.items.len);
+    for (saved.slots.items, restored.slots.items) |s, r| try std.testing.expectEqual(s.condition, r.condition);
+    // Both fight the next battle the same way, the wreck left out of it.
+    for ([_]*GameState{ &gs, &loaded }) |g| {
+        try battle.resolveEngagement(g, g.contracts.getPtr(contract).?);
+        while (g.event_queue.blocking()) |ev| try contract_events.resolveChoice(g, ev.id, ev.default_choice);
+    }
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(unit_mod.UnitStatus.destroyed, gs.unit(kept).?.status);
+}
+
 test "seeded merc company hull pool survives a save/load round-trip with identical stateHash (P3e.5a)" {
     // Rules 47, 67 / P3e.5a: a campaign seeded with merc company hull pools via
     // create_commander survives save → load with an identical stateHash.

@@ -135,18 +135,18 @@ pub fn makeDispersedListing(
 }
 
 /// Single owner of the lost-field terminal-disposition rule for drawn enemy
-/// wrecks (docs/p3f-faction-loop-design.md §3, design §8 invariants; rule 20/76).
+/// wrecks of a faction or `PER` pool (docs/p3f-faction-loop-design.md §3,
+/// design §8 invariants; rule 20/76). A merc company that holds the field
+/// keeps its destroyed units as wrecks (ARCHITECTURE.md §5 "Ownership"), so
+/// its source is not representable here.
 ///
 /// Called by battle.resolveEngagement after writeHullCombatRecords, only on
-/// the pool path and only on a lost field (`pool_path and !held_field`). At
-/// that point each hull in `wrecks` is pool-removed, `.active`, enemy-owned,
-/// and in no roster and the hull of no unit — the limbo state §3.1
-/// describes. This function gives every such hull exactly one terminal
-/// disposition:
-///   - The first `min(len, enemy_recovery_capacity)` hulls re-home to their
-///     explicit source: a faction's roster, or a new pristine `.ready` unit
-///     of the merc company placed in its company by
-///     `toe.placementDestination`.
+/// a faction or `PER` pool and only on a lost field. At that point each hull
+/// in `wrecks` is pool-removed, `.active`, owned by faction `source_faction`,
+/// and in no roster — the limbo state §3.1 describes. This function gives
+/// every such hull exactly one terminal disposition:
+///   - The first `min(len, enemy_recovery_capacity)` hulls re-home to the
+///     faction's roster.
 ///   - The remainder transfer to `.market` and surface as dispersed
 ///     black-market listings on worlds other than the battle world.
 ///
@@ -154,52 +154,20 @@ pub fn makeDispersedListing(
 /// (no draw); for each dispersed hull in order: (a) draw world index, then
 /// (b) draw delay.
 ///
-/// What a lost-field disposition needs before its commit: for a merc source,
-/// its company force and one prepared unit per candidate hull
-/// (`candidates[i]`'s is `units[i]`); empty for a faction source.
-pub const PreparedWreckDispersal = struct {
-    company: types.ForceId = .none,
-    candidates: []const types.HullInstanceId = &.{},
-    units: []unit_mod.Unit = &.{},
-};
-
-/// Reserve every destination the lost-field terminal-disposition rule can
-/// touch for up to `max_wrecks` hulls drawn from `candidates`, and for a
-/// merc source prepare one unit per candidate (its list in `list_alloc`).
-/// The source roster or company force must already exist for a pool-path
-/// battle; a merc company without its force is `CorruptSave`. This changes
-/// no gameplay value and consumes no RNG.
+/// Reserve every destination the rule can touch for up to `max_wrecks`
+/// hulls. The faction's roster must already exist for a pool-path battle.
+/// This changes no gameplay value and consumes no RNG.
 pub fn prepareEnemyWreckDispersal(
     gs: *GameState,
     alloc: std.mem.Allocator,
-    list_alloc: std.mem.Allocator,
     max_wrecks: usize,
-    source_owner: hull_instance_mod.HullOwner,
-    candidates: []const types.HullInstanceId,
-) !PreparedWreckDispersal {
-    if (max_wrecks == 0) return .{};
+    source_faction: []const u8,
+) !void {
+    if (max_wrecks == 0) return;
 
     try gs.hull_ownership_history.ensureUnusedCapacity(alloc, max_wrecks);
     try gs.market_listings.ensureUnusedCapacity(alloc, max_wrecks);
-    switch (source_owner) {
-        .faction => |key| {
-            try gs.faction_rosters.getPtr(key).?.ensureUnusedCapacity(alloc, max_wrecks);
-            return .{};
-        },
-        .merc_company => |id| {
-            const company = rivals.mercCompanyForce(gs, id) orelse return error.CorruptSave;
-            try toe.reserveCompanyPlacements(&gs.forces, gs.allocator(), company, max_wrecks);
-            const keys = try list_alloc.alloc([]const u8, candidates.len);
-            for (candidates, keys) |hid, *key| key.* = gs.hull_instances.get(hid).?.base_key;
-            const batch = try gs.prepareUnitBatch(list_alloc, keys);
-            for (batch.units, candidates) |*u, hid| {
-                u.outfit = .{ .merc_company = id };
-                u.hull_instance_id = hid;
-            }
-            return .{ .company = company, .candidates = try list_alloc.dupe(types.HullInstanceId, candidates), .units = batch.units };
-        },
-        else => unreachable,
-    }
+    try gs.faction_rosters.getPtr(source_faction).?.ensureUnusedCapacity(alloc, max_wrecks);
 }
 
 /// Give each lost-field wreck exactly one terminal disposition. Callers must
@@ -207,9 +175,8 @@ pub fn prepareEnemyWreckDispersal(
 /// consumes `.battle` draws only for dispersed hulls and cannot allocate.
 pub fn commitEnemyWreckDispersal(
     gs: *GameState,
-    prepared: PreparedWreckDispersal,
     wrecks: []const types.HullInstanceId,
-    source_owner: hull_instance_mod.HullOwner,
+    source_faction: []const u8,
     battle_day: u32,
     battle_planet_key: []const u8,
     rng: *rng_mod.Rng,
@@ -229,21 +196,16 @@ pub fn commitEnemyWreckDispersal(
         }
     }
 
-    const prior_owner_key = switch (source_owner) {
-        .faction => |key| key,
-        .merc_company => |id| gs.merc_companies.getPtr(id).?.faction_key,
-        else => unreachable,
-    };
     const effective_cap: usize = if (worlds_len == 0) wrecks.len else recovered_n;
     const dispersed = wrecks[effective_cap..];
     const recovered = wrecks[0..effective_cap];
 
     var next_listing: u32 = gs.next_listing_id;
 
-    // Recovery returns wrecks to their explicit source owner, not merely its faction.
+    // Recovery returns wrecks to their source faction's roster.
     for (recovered) |hid| {
         const inst = gs.hull_instances.getPtr(hid).?;
-        inst.owner = source_owner;
+        inst.owner = .{ .faction = source_faction };
         inst.status = .active;
         for (gs.hull_ownership_history.items) |*h| {
             if (h.hull_instance_id == hid and h.isOpen()) h.close(battle_day);
@@ -253,17 +215,9 @@ pub fn commitEnemyWreckDispersal(
             .from_day = battle_day,
             .to_day = null,
             .acquisition_type = .transfer,
-            .prior_owner_key = prior_owner_key,
+            .prior_owner_key = source_faction,
         });
-        switch (source_owner) {
-            .faction => |key| gs.faction_rosters.getPtr(key).?.appendAssumeCapacity(hid),
-            .merc_company => {
-                const at = std.mem.indexOfScalar(types.HullInstanceId, prepared.candidates, hid).?;
-                const uid = gs.commitNextUnit(prepared.units[at]);
-                toe.commitPlacementInCompany(gs, uid, prepared.company);
-            },
-            else => unreachable,
-        }
+        gs.faction_rosters.getPtr(source_faction).?.appendAssumeCapacity(hid);
     }
 
     // Dispersal: transfer to .market and build a black-market listing.
@@ -291,7 +245,7 @@ pub fn commitEnemyWreckDispersal(
             .from_day = battle_day,
             .to_day = null,
             .acquisition_type = .transfer,
-            .prior_owner_key = prior_owner_key,
+            .prior_owner_key = source_faction,
         });
 
         const listing = makeDispersedListing(gs, hid, lid, worlds[widx], battle_day, delay);
@@ -309,15 +263,13 @@ pub fn disperseEnemyWrecks(
     gs: *GameState,
     alloc: std.mem.Allocator,
     wrecks: []const types.HullInstanceId,
-    source_owner: hull_instance_mod.HullOwner,
+    source_faction: []const u8,
     battle_day: u32,
     battle_planet_key: []const u8,
     rng: *rng_mod.Rng,
 ) !void {
-    var list_arena = std.heap.ArenaAllocator.init(gs.scratch());
-    defer list_arena.deinit();
-    const prepared = try prepareEnemyWreckDispersal(gs, alloc, list_arena.allocator(), wrecks.len, source_owner, wrecks);
-    commitEnemyWreckDispersal(gs, prepared, wrecks, source_owner, battle_day, battle_planet_key, rng);
+    try prepareEnemyWreckDispersal(gs, alloc, wrecks.len, source_faction);
+    commitEnemyWreckDispersal(gs, wrecks, source_faction, battle_day, battle_planet_key, rng);
 }
 
 /// Single owner of the monthly NPC black-market consumption rule
@@ -743,7 +695,7 @@ test "disperseEnemyWrecks: recovers up to capacity, disperses the remainder to o
     std.mem.copyForwards(types.HullInstanceId, buf[0..n], wrecks[0..n]);
 
     var rng = rng_mod.Rng.init(7201);
-    try disperseEnemyWrecks(&gs, gs.allocator(), buf[0..n], .{ .faction = faction_key }, battle_day, battle_planet, &rng);
+    try disperseEnemyWrecks(&gs, gs.allocator(), buf[0..n], faction_key, battle_day, battle_planet, &rng);
 
     // Check recovered hulls.
     const roster = gs.faction_rosters.get(faction_key).?;
@@ -807,7 +759,7 @@ test "disperseEnemyWrecks: every pool wreck reaches exactly one terminal disposi
     defer testing.allocator.free(wrecks);
 
     var rng = rng_mod.Rng.init(7202);
-    try disperseEnemyWrecks(&gs, gs.allocator(), wrecks, .{ .faction = faction_key }, battle_day, battle_planet, &rng);
+    try disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng);
 
     // Verify: no hull in the input is still owner==.faction while absent from roster.
     const roster = gs.faction_rosters.get(faction_key).?;
@@ -837,59 +789,6 @@ test "disperseEnemyWrecks: every pool wreck reaches exactly one terminal disposi
             else => try testing.expect(false), // unexpected owner type
         }
     }
-}
-
-test "disperseEnemyWrecks: each recovered merc-company wreck becomes a pristine unit placed in its company" {
-    var gs = GameState.init(testing.allocator, .{ .seed = 7204 });
-    defer gs.deinit();
-
-    const merc_id: types.MercCompanyId = @enumFromInt(1);
-    const faction_key = "DC";
-    const battle_day: u32 = 300;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{
-        .id = merc_id,
-        .faction_key = faction_key,
-    });
-    try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
-
-    const n: u32 = tuning.market.enemy_recovery_capacity;
-    const wrecks = try testing.allocator.alloc(types.HullInstanceId, n);
-    defer testing.allocator.free(wrecks);
-    for (wrecks, 0..) |*hid, i| {
-        hid.* = @enumFromInt(gs.next_hull_instance_id);
-        gs.next_hull_instance_id += 1;
-        try gs.hull_instances.put(gs.allocator(), hid.*, .{
-            .id = hid.*,
-            .base_key = "LCT-1V",
-            .owner = .{ .merc_company = merc_id },
-            .status = .active,
-        });
-        try gs.hull_ownership_history.append(gs.allocator(), .{
-            .hull_instance_id = hid.*,
-            .from_day = 0,
-            .to_day = null,
-            .acquisition_type = .initial,
-            .prior_owner_key = faction_key,
-        });
-        _ = i;
-    }
-
-    var rng = rng_mod.Rng.init(7204);
-    try disperseEnemyWrecks(&gs, gs.allocator(), wrecks, .{ .merc_company = merc_id }, battle_day, "galatea", &rng);
-
-    try testing.expectEqualSlices(types.HullInstanceId, wrecks, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), merc_id));
-    const first_lance = gs.force(rivals.mercCompanyForce(&gs, merc_id).?).?.children.items[0];
-    for (wrecks) |hid| {
-        const inst = gs.hull_instances.getPtr(hid).?;
-        try testing.expectEqual(hull_instance_mod.OwnerType.merc_company, std.meta.activeTag(inst.owner));
-    }
-    for (gs.units.values()) |u| {
-        try testing.expectEqual(unit_mod.UnitStatus.ready, u.status);
-        try testing.expectEqual(@as(u8, 100), u.armor_pct);
-        for (u.slots.items) |slot| try testing.expectEqual(unit_mod.PartCondition.ok, slot.condition);
-        try testing.expectEqual(first_lance, u.force);
-    }
-    try testing.expect(gs.faction_rosters.get(faction_key) == null);
 }
 
 test "disperseEnemyWrecks: a failing allocator leaves stateHash unchanged" {
@@ -933,47 +832,13 @@ test "disperseEnemyWrecks: a failing allocator leaves stateHash unchanged" {
         gs.arena.child_allocator = failing.allocator();
 
         var rng = rng_mod.Rng.init(7203 + @as(u64, i));
-        if (disperseEnemyWrecks(&gs, gs.allocator(), wrecks, .{ .faction = faction_key }, battle_day, battle_planet, &rng)) |_| {
+        if (disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng)) |_| {
             // Success: state must have changed.
             try testing.expect(digest.stateHash(&gs) != before);
             break;
         } else |err| {
             try testing.expectEqual(error.OutOfMemory, err);
             try testing.expectEqual(before, digest.stateHash(&gs));
-        }
-    }
-
-    // A merc company's lost field: each recovered wreck becomes a unit placed
-    // in its company, so a failure also leaves units, forces and every id
-    // counter as they were.
-    gs.arena.child_allocator = outer.allocator();
-    const merc_id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .faction_key = faction_key, .band_key = "band_3" });
-    try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
-    const merc_wrecks = try outer.allocator().alloc(types.HullInstanceId, n);
-    for (merc_wrecks) |*hid| {
-        hid.* = @enumFromInt(gs.next_hull_instance_id);
-        gs.next_hull_instance_id += 1;
-        try gs.hull_instances.put(gs.allocator(), hid.*, .{ .id = hid.*, .base_key = "LCT-1V", .owner = .{ .merc_company = merc_id } });
-        try gs.hull_ownership_history.append(gs.allocator(), .{ .hull_instance_id = hid.*, .acquisition_type = .initial, .prior_owner_key = faction_key });
-    }
-    const merc_before = digest.stateHash(&gs);
-    const counters_before = .{ gs.next_unit_id, gs.next_force_id, gs.next_listing_id, gs.next_hull_instance_id };
-    i = 0;
-    while (true) : (i += 1) {
-        gs.arena.state.used_list = null;
-        gs.arena.state.free_list = null;
-        var failing = testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = i });
-        gs.arena.child_allocator = failing.allocator();
-
-        var rng = rng_mod.Rng.init(7203 + @as(u64, i));
-        if (disperseEnemyWrecks(&gs, gs.allocator(), merc_wrecks, .{ .merc_company = merc_id }, battle_day, battle_planet, &rng)) |_| {
-            try testing.expectEqual(@min(n, tuning.market.enemy_recovery_capacity), (try rivals.mercCompanyHullsForTest(&gs, outer.allocator(), merc_id)).len);
-            break;
-        } else |err| {
-            try testing.expectEqual(error.OutOfMemory, err);
-            try testing.expectEqual(merc_before, digest.stateHash(&gs));
-            try testing.expectEqual(counters_before, .{ gs.next_unit_id, gs.next_force_id, gs.next_listing_id, gs.next_hull_instance_id });
         }
     }
 }
