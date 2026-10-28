@@ -158,7 +158,7 @@ the player's owner.
 | Unpaid acquisition (defect candidate) | Observed | `runNpcBlackMarketDraw` gives active merc companies up to `npc_black_market_draws_per_month` (2, `tuning.zon` 137) unit listings per month (`black_market.zig` 315–382) and `black_market.zig` contains no `cbills` reference, so this owner does not debit the buyer and does not check a roster target. Whether another owner charges it is unverified; P5d.4a proves it with a regression first. **Fixed by P5d.4a:** its regression confirmed the draw left cash unchanged; merc draws now pay the listing price and take only hulls the company needs and can afford. | R9 (the merc draw path goes) |
 | Roster composition at seed | Present (flat) | 12 companies (`merc_company_count`, `tuning.zon` 505), each 8 hulls rolled from the faction pool on `.rosters` (`seedMercCompanies`, `roster_seed.zig` 175–283; `roster_gen.rollFactionPoolOne` returns a mek chassis per its test, `src/gen/roster_gen.zig` 116). Archetypes (11 rows, `data/tables/rival_archetypes.zon`) carry key, name, doctrine, faction side, unit noun and arcs — no size, quality or skull band. **Changed by P5d.4b:** every company has a `band_key`; the 12 companies are seeded in the band table's fixed mix (3/4/3/2), each with 16 hulls (`seedMercCompanies`). **Changed by P5d R2:** each seeded company gets its root company force with four line lances (the last the Recon Lance) and its 16 hulls as `.ready` mek units, four to a lance, the seed composition unchanged. | R2 (units), §L8 (bands kept) |
 | Roster progression | **Absent** | No band, experience, quality or growth field on `MercCompany`; strength changes only by the fill-to-target buy, battle loss/recovery and dissolution. | R13 |
-| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5. | R2, R5 |
+| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. | R2, R5b |
 | Air | Partial | A reserve of `merc_company_air_reserve_lances` (1) × `force.lance_size` (4, `src/domain/force.zig` 191) aerospace hulls is bought automatically once the line is full (`merc_lifecycle.zig` 392–393). Not earned; whether NPC aerospace takes part in battles is unverified. | R13 |
 | Artillery | **Absent and refused** | Loading refuses any artillery-catalogue hull in a merc-company roster (`src/sim/artillery.zig` 345–347, 381). **Changed by P5d R2:** the refusal covers a merc company's units through the unit walk. | P5d.4l (D29) |
 | Design intent vs code | Mismatch noted | `docs/p2-conventional-combat-design.md` §NPC Policy (95–109) says NPC "combat, loss, repair, salvage, and persistence call the same P2 rule owners as the player" and assigns the 16-mek target to the later NPC economy increment. The code above has no NPC repair owner. ROADMAP P5d.4 records the owner-approved target: 12 companies, 16 active mechs, 50M C-bills. | R1–R13 |
@@ -496,7 +496,7 @@ for every kind.
   fight without one.
 - **Aggressor hires** happen during `preparing`, through one policy owner
   that calls the player's acceptance. A candidate must:
-  - be ready by the player's crewed readiness over its units (R5);
+  - be ready by the player's crewed readiness over its units (R5b);
   - be home and not on another contract;
   - not be affiliated with a foe of the hiring faction;
   - not hold the other side's position (`OppositeSide`);
@@ -921,8 +921,8 @@ NPC-only mechanism.
 **Target architecture.**
 
 1. **One owner fact.** `types.Outfit = union(enum) { player, merc_company:
-   MercCompanyId }` is carried by `Unit` and `Force` (R1), `Person` (R5) and
-   `Hq` (R6). A loader refuses any reference across outfits that the rules
+   MercCompanyId }` is carried by `Unit` and `Force` (R1), `Person` (R5a)
+   and `Hq` (R6). A loader refuses any reference across outfits that the rules
    below do not allow.
 2. **Shared collections, shared IDs.** NPC entities live in the same
    `gs.units`, `gs.forces`, `gs.people` and `gs.hqs` maps under the same
@@ -930,8 +930,8 @@ NPC-only mechanism.
    player function that takes an id, works on them unchanged. Battle
    reports, bay jobs and salvage keep one ID space.
 3. **Player scope is one predicate per kind** (`Unit.ownedByPlayer`,
-   `Force.ownedByPlayer`, and their `Person` and `Hq` counterparts in R5 and
-   R6). Every walk that renders, aggregates or applies player-only policy —
+   `Force.ownedByPlayer`, `Person.ownedByPlayer`, and the `Hq` counterpart
+   in R6). Every walk that renders, aggregates or applies player-only policy —
    queries, checklist, rating, payroll, contract eligibility, starter
    company, commands — admits only `outfit == .player`, from R1 on. A later
    increment opens a rule to NPC outfits by routing that rule's money and
@@ -1093,13 +1093,14 @@ John before approval.
 | **R2** NPC hulls are units | Each merc company's meks and reserves as `Unit`s (full slots from the chassis loadout) in its own company `Force` with lances by the player's TO&E rules; `merc_company_rosters` and its table go; seed, lifecycle buy, paid draw and liquidation create and remove units; strength predicates read units (hull-only, named narrowly); migration builds pristine units from v78 rosters | R1 | migration fixture; seed composition unchanged per band |
 | **R3** per-hit battle damage both sides | On a merc contract the enemy line takes phase hits from the same verdicts read from its side (`battle_phases` `Final.enemy_hits`): `lineHits` at the mirrored contact band (`ContactBand.mirror`), `decisiveHits` for the mirrored outcome (`Outcome.mirror`: decisive victory ↔ rout, victory ↔ defeat, draw ↔ draw) at standard ROE with no reserve, the larger of the two, and a pursuit that runs it down adds `extraHits` at its `enemy_loss_bonus_pct`; `applyHits` damages the drawn units; the destroyed units are the enemy's losses (destroyed BV, salvage candidates, lost-field wrecks, removal) and the rest keep their damage and stay drawable; fielded BV is chassis BV × condition; the merc outcome roll and exclusion scan are gone, and faction and PER pools keep both (P4); no tuning, schema or AAR change | R2, P4 | the same per-hit owner on both sides; balance run reported |
 | **R4** wreck custody parity | The holder keeps the wrecks: a merc company holding the field keeps its destroyed drawn units as `.destroyed` wrecks with their damage, in their lance seats, its hulls still its own, as a held field keeps the player's; they are never drawn or counted again; the merc re-home and merc dispersal are gone, and faction and PER pools keep theirs (P4); a liquidation strikes a wreck off and finalizes its hull (`finalizeDestroyedWreck`) instead of listing it; no NPC drag-off roll, and a player hull lost to a merc company stays a held hull | R3 | asymmetric field-holder test |
-| **R5** NPC crews | Pilots and techs as `Person`s with `outfit`, hired at seed and founding; casualties apply; NPC readiness is the player's crewed readiness; the hull-only predicate and the BV insolvency floor go | R2, P2 | casualty on an NPC pilot by the player's per-hit code |
+| **R5a** person ownership | `Person` carries an `Outfit`; every person walk is player-scoped through one predicate; commands and queries read an NPC person id as unknown; seat owners stay within the person's outfit; persisted at v80; no production path creates an NPC person | R2, P2 | person isolation twin over a weekly, payday and monthly pass and a deployed engagement; query isolation; command refusals consume nothing; round trip, load refusals and the v79 → v80 migration |
+| **R5b** NPC crews | Pilots and techs as `Person`s of the outfit, hired at seed and founding; casualties apply; NPC readiness is the player's crewed readiness; the hull-only predicate and the BV insolvency floor go | R5a, P2 | casualty on an NPC pilot by the player's per-hit code |
 | **R6** NPC base HQ | The base is an `Hq` in the outfit with P3's facilities; cash moves from `cbills` to its treasury; reach is its board and arrival the player's delivery; `npc_base.zig`, `merc_hull_arrivals` and `npc_market_reach_ly` go | R2, P3 | asymmetric two-base purchase test (rule 71) |
-| **R7** field repair parity | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5, R6 | repair cost equals the player's for the same slot |
+| **R7** field repair parity | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5b, R6 | repair cost equals the player's for the same slot |
 | **R8** mechbay parity | NPC structural repair, rebuild and fabrication at its base HQ by `hq_ops` once home; a write-off follows `beyondEconomicalRepair` | R7 | bay limits apply to NPC jobs |
 | **R9** procurement parity | NPC meks and parts bought by `buyListing` / `orderPart` at its HQ or company site, chosen by band policy and `spareDemand` / `componentDemand`; `selectNpcProcurement`, `stageBuy` and the merc draw path go | R6, R8 | refusal consumes nothing; shared market |
 | **R10** sale parity | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9 | sale price equals `unitSaleValue` |
-| **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5, R6, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
+| **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5b, R6, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
 | **R12** operating costs and solvency | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 | R11, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof | R12 | §L9 recovery and its no-supply twin |
 | **P5d.1k** present forces are the opposition | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11 | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
@@ -1118,8 +1119,8 @@ prerequisites, and no increment adds a recurring cost before the increment
 that provides the matching income (R12 after R11).
 
 **Delivery order:** P5d.2, P5d.3, 4a, 4b, 4c, 1a, 1b, 1c, 1d, 1e, 1f, 1g, 1h
-(all landed), then the parity increments R1, R2, R3, R4, R5, R6, R7, R8,
-R9, R10, R11, R12, R13, then the political chain R11 → 1k (the companies on
+(all landed), then the parity increments R1, R2, R3, R4, R5a, R5b, R6, R7,
+R8, R9, R10, R11, R12, R13, then the political chain R11 → 1k (the companies on
 contracts are the opposition; the counter-hire goes) → P5d.5 → 1l, 1m (hires
 as R11 contracts) → 4k (co-located recruiting reads the base HQ's world) →
 1n, 1o (a fill is an R11 contract), 1p → 4l (D29; NPC artillery can use the
@@ -1158,7 +1159,7 @@ removed.
 | P5d.1 — NPC commitments | §D | R11 (an NPC company's contract) |
 | P5d.1 — location and transit | §A | 1h (location); R6 (base HQ); R11 (transit) |
 | P5d.1 — pay | §D | R11 (the player's contract pay into the company's treasury) |
-| P5d.1 — readiness | §D | R5 (the player's crewed readiness); R11 (readiness test for a hire) |
+| P5d.1 — readiness | §D | R5b (the player's crewed readiness); R11 (readiness test for a hire) |
 | P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5 (doctrine-based battle withdrawal) |
 | P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5 (concede or breach when unable to field) |
 | P5d.1 — completion | §D "Release", §C resolution | R11 |

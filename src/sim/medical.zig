@@ -135,7 +135,7 @@ pub fn healDays(gs: *GameState, care: Care, home_hq: types.HqId) u32 {
         var wounded_here: u32 = 0;
         var it = gs.people.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.status == .wounded and gs.homeHqOf(entry.value_ptr) == home_hq) wounded_here += 1;
+            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.status == .wounded and gs.homeHqOf(entry.value_ptr) == home_hq) wounded_here += 1;
         }
         if (wounded_here > medbayCoverAt(gs, home_hq)) days = @intCast(types.applyBp(days, m.understaffed_bp));
         // Home hospital at this HQ shortens the stay.
@@ -147,7 +147,7 @@ pub fn healDays(gs: *GameState, care: Care, home_hq: types.HqId) u32 {
         var wounded: u32 = 0;
         var it = gs.people.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.status == .wounded) wounded += 1;
+            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.status == .wounded) wounded += 1;
         }
         if (wounded > medbayCover(gs)) days = @intCast(types.applyBp(days, m.understaffed_bp));
         if (care == .field_mash) days = @intCast(types.applyBp(days, m.mash_bp)); // MASH lance forward surgery
@@ -178,7 +178,7 @@ pub fn bedCapacity(gs: *GameState, company: types.ForceId) u32 {
     // per two medics.
     var medics: u32 = 0;
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (isActiveMedic(e.value_ptr) and gs.companyOf(e.value_ptr.assigned_force) == company) {
+    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and isActiveMedic(e.value_ptr) and gs.companyOf(e.value_ptr.assigned_force) == company) {
         medics += 1;
     };
     return beds + (if (beds > 0) @min(medics, beds) else medics / 2);
@@ -201,6 +201,7 @@ pub fn medicalStaff(gs: *GameState) MedicalStaff {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
+        if (!p.ownedByPlayer()) continue;
         if (isActiveDoctor(p)) st.doctors += 1;
         if (isActiveMedic(p)) st.medics += 1;
     }
@@ -214,7 +215,7 @@ pub fn medicalStaffAt(gs: *GameState, hq_id: types.HqId) MedicalStaff {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (gs.homeHqOf(p) != hq_id) continue;
+        if (!p.ownedByPlayer() or gs.homeHqOf(p) != hq_id) continue;
         if (isActiveDoctor(p)) st.doctors += 1;
         if (isActiveMedic(p)) st.medics += 1;
     }
@@ -244,6 +245,7 @@ pub fn runDailyHealing(gs: *GameState) !void {
     var lit = gs.people.iterator();
     while (lit.next()) |entry| {
         const p = entry.value_ptr;
+        if (!p.ownedByPlayer()) continue;
         if (p.leave_until_day) |until| if (gs.clock.day_index >= until) {
             p.leave_until_day = null;
         };
@@ -257,7 +259,7 @@ pub fn runDailyHealing(gs: *GameState) !void {
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .wounded or p.wound_heal_day == null) continue;
+        if (!p.ownedByPlayer() or p.status != .wounded or p.wound_heal_day == null) continue;
         try patients.append(gs.scratch(), .{
             .id = p.id,
             .priority = p.medbay_priority,
@@ -299,7 +301,7 @@ pub fn runDailyHealing(gs: *GameState) !void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .wounded) continue;
+        if (!p.ownedByPlayer() or p.status != .wounded) continue;
         if (p.wound_heal_day == null) {
             // Nobody heals in a corridor: the player admits the wounded
             // (`admit`), and only then does triage run — unless the medbay
@@ -356,7 +358,7 @@ pub fn runMonthlyTurnover(gs: *GameState) !u32 {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active) continue;
+        if (!p.ownedByPlayer() or p.status != .active) continue;
         // Nobody walks out mid-contract: notice waits for the tour to end.
         if (posture.isCompanyDeployed(gs, gs.companyOf(p.assigned_force))) continue;
         // Age: past the line they hang up the neurohelmet.
@@ -401,6 +403,7 @@ pub fn runDailyTraining(gs: *GameState) !void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
+        if (!p.ownedByPlayer()) continue;
         const t = p.training orelse continue;
         if (gs.clock.day_index < t.done_day) continue;
         p.training = null;
@@ -429,7 +432,7 @@ pub fn runWeeklyRest(gs: *GameState) !void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks()) continue;
 
         const company = gs.companyOf(p.assigned_force);
         if (posture.isCompanyHome(gs, company)) {
@@ -517,7 +520,7 @@ pub fn setAutoAdmit(gs: *GameState, on: bool) void {
     if (on) {
         // Nobody waits for the morning round: admit today's wounded now.
         var it = gs.people.iterator();
-        while (it.next()) |e| if (e.value_ptr.status == .wounded and !e.value_ptr.medbay_admitted) {
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .wounded and !e.value_ptr.medbay_admitted) {
             e.value_ptr.medbay_admitted = true;
         };
     }
@@ -581,7 +584,7 @@ pub fn trainCompany(gs: *GameState, company: types.ForceId, skill_opt: ?types.Sk
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (gs.companyOf(p.assigned_force) != company) continue;
+        if (!p.ownedByPlayer() or gs.companyOf(p.assigned_force) != company) continue;
         if (p.status != .active or !p.isAvailable(gs.clock.day_index) or p.training != null) {
             r.busy += 1;
             continue;

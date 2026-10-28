@@ -407,7 +407,7 @@ fn runTrainingLances(gs: *GameState) void {
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active) continue;
+        if (!p.ownedByPlayer() or p.status != .active) continue;
         const lance = gs.forces.getPtr(p.assigned_force) orelse continue;
         if (lance.role != .training) continue;
         if (!posture.isCompanyHome(gs, gs.companyOf(lance.id))) continue;
@@ -618,7 +618,7 @@ fn runContracts(gs: *GameState) !void {
                 var pit = gs.people.iterator();
                 while (pit.next()) |pentry| {
                     const p = pentry.value_ptr;
-                    if (!p.isOnBooks() or !toe.personInCompany(gs, p, c.assigned_company)) continue;
+                    if (!p.ownedByPlayer() or !p.isOnBooks() or !toe.personInCompany(gs, p, c.assigned_company)) continue;
                     p.fatigue = person_mod.applyFatigue(p.fatigue, gain);
                 }
                 try gs.log(.rotation, .{ .company = c.assigned_company, .contract = c.id }, "[rotation] tour complete: +{d} fatigue banked ({d} battles, {d} casualties)", .{
@@ -668,7 +668,7 @@ fn runFinances(gs: *GameState) !void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status == .active) p.xp += monthly_service_xp;
+        if (p.ownedByPlayer() and p.status == .active) p.xp += monthly_service_xp;
     }
     // Seats and experience set ranks before pay is counted; service
     // awards come due.

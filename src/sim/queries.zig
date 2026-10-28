@@ -143,7 +143,7 @@ pub fn personText(alloc: Alloc, p: *const person_mod.Person) ![]const u8 {
 }
 
 pub fn personName(alloc: Alloc, gs: *GameState, id: types.PersonId) ![]const u8 {
-    const p = gs.person(id) orelse return "—";
+    const p = playerPerson(gs, id) orelse return "—";
     return personText(alloc, p);
 }
 
@@ -162,6 +162,12 @@ pub fn forceName(alloc: Alloc, gs: *GameState, id: types.ForceId) ![]const u8 {
 fn playerUnit(gs: *GameState, id: types.UnitId) ?*unit_mod.Unit {
     const u = gs.unit(id) orelse return null;
     return if (u.ownedByPlayer()) u else null;
+}
+
+/// `playerUnit` for a person id.
+fn playerPerson(gs: *GameState, id: types.PersonId) ?*person_mod.Person {
+    const p = gs.person(id) orelse return null;
+    return if (p.ownedByPlayer()) p else null;
 }
 
 /// `playerUnit` for a force id.
@@ -234,7 +240,7 @@ pub fn status(alloc: Alloc, gs: *GameState) !Status {
     };
     var headcount: u32 = 0;
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (e.value_ptr.isOnBooks()) {
+    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.isOnBooks()) {
         headcount += 1;
     };
     const warnings = try checklist.turnWarnings(gs, alloc);
@@ -2213,7 +2219,7 @@ pub fn unassigned(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (p.status != .active or p.posted_hq != .none) continue;
+        if (!p.ownedByPlayer() or p.status != .active or p.posted_hq != .none) continue;
         if (p.role != .mekwarrior and p.role != .tech_mek and p.role != .vehicle_crew and p.role != .tech_mechanic) continue;
         if (crew.hasAssetAssignment(gs, p.id)) continue;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "{d: <6} {s: <23} {s: <14} {s: <10} {s}", .{ @intFromEnum(p.id), try std.fmt.allocPrint(alloc, "{s}", .{try personText(alloc, p)}), @tagName(p.role), @tagName(p.experience()), if (p.isAvailable(day)) "" else "{a}unavailable{/}" }));
@@ -3305,6 +3311,7 @@ pub fn summary(alloc: Alloc, gs: *GameState) ![]const []const u8 {
         var kill_bv: u64 = 0;
         var it = gs.people.iterator();
         while (it.next()) |e| {
+            if (!e.value_ptr.ownedByPlayer()) continue;
             kills += e.value_ptr.kills;
             kill_bv += e.value_ptr.kill_bv;
         }
@@ -3356,7 +3363,7 @@ pub fn summary(alloc: Alloc, gs: *GameState) ![]const []const u8 {
         var retired: u32 = 0;
         var pow: u32 = 0;
         var it = gs.people.iterator();
-        while (it.next()) |e| switch (e.value_ptr.status) {
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer()) switch (e.value_ptr.status) {
             .active => active += 1,
             .wounded => wounded += 1,
             .kia => kia += 1,
@@ -3465,6 +3472,7 @@ fn loyaltyNote(alloc: Alloc, p: *const person_mod.Person, day: u32) ![]const u8 
 
 /// What letting this person go would cost today; `fired` halves it.
 pub fn severanceOwed(gs: *GameState, id: types.PersonId, fired: bool) types.CBills {
+    if (playerPerson(gs, id) == null) return 0;
     const share: types.Bp = if (fired) @import("../domain/tuning.zig").t.person.fire_severance_bp else types.full_bp;
     return @import("personnel.zig").severanceOwed(gs, id, share);
 }
@@ -3503,7 +3511,7 @@ pub fn people(alloc: Alloc, gs: *GameState, filter: HallFilter) !People {
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (p.isGone()) continue;
+        if (!p.ownedByPlayer() or p.isGone()) continue;
         total += 1;
         if (!filter.matches(p.role)) continue;
         if (filter == .wounded and p.status != .wounded) continue;
@@ -3671,7 +3679,7 @@ pub fn readinessLines(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]c
     var pit = gs.people.iterator();
     while (pit.next()) |pe| {
         const p = pe.value_ptr;
-        if (gs.companyOf(p.assigned_force) != company) continue;
+        if (!p.ownedByPlayer() or gs.companyOf(p.assigned_force) != company) continue;
         if (p.status == .wounded) {
             var where: std.ArrayListUnmanaged(u8) = .empty;
             for (p.injuries.items) |inj| {
@@ -3691,7 +3699,7 @@ pub fn readinessLines(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]c
 
 pub fn personRecord(alloc: Alloc, gs: *GameState, id: types.PersonId) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const p = gs.person(id) orelse return out.toOwnedSlice(alloc);
+    const p = playerPerson(gs, id) orelse return out.toOwnedSlice(alloc);
     const day = gs.clock.day_index;
     try out.append(alloc, try std.fmt.allocPrint(alloc, "{{a}}{s} {s}{{/}}{s}  ·  {s} · {s} · {s}{s}", .{ p.rank.abbrev(), try personText(alloc, p), if (p.callsign) |c| try std.fmt.allocPrint(alloc, " \"{s}\"", .{try table.plain(alloc, c)}) else "", @tagName(p.role), @tagName(p.experience()), p.rank.name(), if (p.rank_pinned) " (pinned — :promote <id> <rank> unpin lets seats decide)" else "" }));
     try out.append(alloc, try std.fmt.allocPrint(alloc, "status      {s}{s}", .{ try statusText(alloc, gs, p), if (p.status == .wounded) (if (p.wound_heal_day) |h| try std.fmt.allocPrint(alloc, " · discharged day {d} ({d} days)", .{ h, h -| day }) else if (p.medbay_admitted) " · triage tomorrow" else " · {c}not admitted — [m] admits{/}") else "" }));
@@ -3794,7 +3802,7 @@ pub const PersonActions = struct {
 /// Eligibility for the person-detail modal actions (rule 20, 34). Returns an
 /// all-false struct when the id is unknown (matches personRecord convention).
 pub fn personActions(alloc: Alloc, gs: *GameState, id: types.PersonId) !PersonActions {
-    const p = gs.person(id) orelse return PersonActions{
+    const p = playerPerson(gs, id) orelse return PersonActions{
         .can_seat = false,
         .can_transfer = false,
         .can_post = false,
@@ -3831,7 +3839,7 @@ pub const Seat = struct {
 /// Open pilot/tech seats this person could take, across the outfit.
 pub fn openSeats(alloc: Alloc, gs: *GameState, id: types.PersonId) ![]Seat {
     var out: std.ArrayListUnmanaged(Seat) = .empty;
-    const p = gs.person(id) orelse return out.toOwnedSlice(alloc);
+    const p = playerPerson(gs, id) orelse return out.toOwnedSlice(alloc);
     var it = gs.units.iterator();
     while (it.next()) |e| {
         const u = e.value_ptr;
@@ -6201,7 +6209,7 @@ pub fn companyChoices(alloc: Alloc, gs: *GameState, what: enum { unit, person, s
             blocked = @import("toe.zig").transferBlock(gs, u.?) orelse "";
         },
         .person => {
-            p = gs.person(@enumFromInt(subject)) orelse return out.toOwnedSlice(alloc);
+            p = playerPerson(gs, @enumFromInt(subject)) orelse return out.toOwnedSlice(alloc);
             from = gs.companyOf(p.?.assigned_force);
             if (posture.isCompanyDeployed(gs, from) or personnel_owner.artilleryDepartureBlocked(gs, p.?.id)) blocked = "their company is deployed";
         },
@@ -6256,7 +6264,7 @@ pub fn companyChoices(alloc: Alloc, gs: *GameState, what: enum { unit, person, s
 /// HQs a person could be posted to: the short-handed ones first.
 pub fn hqChoices(alloc: Alloc, gs: *GameState, person_id: types.PersonId) ![]PickRow {
     var out: std.ArrayListUnmanaged(PickRow) = .empty;
-    const p = gs.person(person_id) orelse return out.toOwnedSlice(alloc);
+    const p = playerPerson(gs, person_id) orelse return out.toOwnedSlice(alloc);
     var it = gs.hqs.iterator();
     while (it.next()) |e| {
         const h = e.value_ptr;
@@ -6299,7 +6307,7 @@ pub fn crewChoices(alloc: Alloc, gs: *GameState, unit_id: types.UnitId) ![]PickR
     while (pit.next()) |e| {
         const p = e.value_ptr;
         const slot: crew.Slot = if (p.role == pilot_role) .pilot else if (tech_role != null and p.role == tech_role.?) .tech else continue;
-        if (!p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks()) continue;
         const b = crew.assignBlock(gs, u, p);
         const why: []const u8 = if (b) |x| crew.assignBlockText(x) else "";
         const assignment = crew.operatingAssignment(gs, p.id);
@@ -6406,7 +6414,7 @@ pub fn artilleryCrewChoices(alloc: Alloc, gs: *GameState, id: types.ArtilleryFor
     for (artillery_rules_q.seats, f.crew, 0..) |seat, occupant, seat_index| {
         if (occupant != .none) continue;
         for (gs.people.values()) |*p| {
-            if (p.role != .vehicle_crew or !p.isOnBooks()) continue;
+            if (!p.ownedByPlayer() or p.role != .vehicle_crew or !p.isOnBooks()) continue;
             const why = try artilleryWhy(artillery_crew_q.crewEligibility(gs, f, seat, p));
             const skill = p.skill(artillery_rules_q.seatSkill(seat));
             const skill_text = if (skill) |s| try std.fmt.allocPrint(alloc, "{d}", .{s}) else "—";
@@ -6431,7 +6439,7 @@ pub fn artilleryTechChoices(alloc: Alloc, gs: *GameState, id: types.ArtilleryFor
     var keys: std.ArrayListUnmanaged(u64) = .empty;
     const f = gs.artillery_formations.getPtr(id) orelse return rows.toOwnedSlice(alloc);
     for (gs.people.values()) |*p| {
-        if (p.role != .tech_mechanic or !p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or p.role != .tech_mechanic or !p.isOnBooks()) continue;
         const why = try artilleryWhy(artillery_crew_q.techEligibility(gs, f, p));
         const skill = p.skill(.tech_mechanic);
         const skill_text = if (skill) |s| try std.fmt.allocPrint(alloc, "{d}", .{s}) else "—";
@@ -7452,7 +7460,7 @@ pub fn companyRoster(alloc: Alloc, gs: *GameState, co: types.ForceId) ![]const [
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
         const p = entry.value_ptr;
-        if (gs.companyOf(p.assigned_force) != co or !p.role.isTech()) continue;
+        if (!p.ownedByPlayer() or gs.companyOf(p.assigned_force) != co or !p.role.isTech()) continue;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "    #{d: <3} {s: <20} {s: <13} {d: >2}/{d: <2}h{s}", .{
             @intFromEnum(p.id), try personText(alloc, p), @tagName(p.role), maintenance.techWeeklyLoadHours(gs, p.id), maintenance.techWeeklyHoursAvailable(gs, p), if (!p.isAvailable(day)) " (unavailable)" else "",
         }));
@@ -7461,7 +7469,7 @@ pub fn companyRoster(alloc: Alloc, gs: *GameState, co: types.ForceId) ![]const [
     var pit2 = gs.people.iterator();
     while (pit2.next()) |entry| {
         const p = entry.value_ptr;
-        if (gs.companyOf(p.assigned_force) != co or !p.isAvailable(day)) continue;
+        if (!p.ownedByPlayer() or gs.companyOf(p.assigned_force) != co or !p.isAvailable(day)) continue;
         if (!p.role.isCombat() or crew.operatingAssignment(gs, p.id) != null) continue;
         try pool.appendSlice(alloc, try std.fmt.allocPrint(alloc, " #{d} {s} ({s})", .{ @intFromEnum(p.id), try table.plain(alloc, p.last_name), @tagName(p.role) }));
     }
@@ -7481,14 +7489,14 @@ pub fn hqRoster(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []cons
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.posted_hq != hq_id or !p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or p.posted_hq != hq_id or !p.isOnBooks()) continue;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "  #{d: <3} {s: <20} {s: <16} {s}", .{ @intFromEnum(p.id), try personText(alloc, p), @tagName(p.role), @tagName(p.experience()) }));
     }
     var pool: std.ArrayListUnmanaged(u8) = .empty;
     var pit2 = gs.people.iterator();
     while (pit2.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active or !crew.isUnassigned(gs, p)) continue;
+        if (!p.ownedByPlayer() or p.status != .active or !crew.isUnassigned(gs, p)) continue;
         try pool.appendSlice(alloc, try std.fmt.allocPrint(alloc, " #{d} {s} ({s})", .{ @intFromEnum(p.id), try table.plain(alloc, p.last_name), @tagName(p.role) }));
     }
     try out.append(alloc, try std.fmt.allocPrint(alloc, "  unposted & unassigned:{s}", .{if (pool.items.len > 0) pool.items else " none"}));
@@ -7505,7 +7513,7 @@ pub fn medbay(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     var wounded: u32 = 0;
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
-        if (entry.value_ptr.status == .wounded) wounded += 1;
+        if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.status == .wounded) wounded += 1;
     }
     try out.append(alloc, try std.fmt.allocPrint(alloc, "medbay: {d} patients | {d} beds at home | {d} doctors, {d} medics (cover {d})", .{
         wounded, medical.homeBedCapacity(gs, seat), ms.doctors, ms.medics, medical.medbayCoverAt(gs, seat),
@@ -7513,7 +7521,7 @@ pub fn medbay(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     var pit2 = gs.people.iterator();
     while (pit2.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .wounded) continue;
+        if (!p.ownedByPlayer() or p.status != .wounded) continue;
         const left = if (p.wound_heal_day) |d| d -| gs.clock.day_index else 0;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "  #{d: <3} {s: <20} {s: <12} priority {d}  {d} days left{s}", .{
             @intFromEnum(p.id), try personText(alloc, p), @tagName(p.role), p.medbay_priority, left, if (p.wound_heal_day == null) " (awaiting triage)" else "",
@@ -7949,7 +7957,7 @@ pub fn pnlLines(alloc: Alloc, gs: *GameState, from_day: u32, to_day: u32, filter
 
 /// One person in a line, for a command's echo.
 pub fn personLine(alloc: Alloc, gs: *GameState, id: types.PersonId) !?[]const u8 {
-    const p = gs.person(id) orelse return null;
+    const p = playerPerson(gs, id) orelse return null;
     return try std.fmt.allocPrint(alloc, "#{d}: {s} ({s} {s}, {s}/mo)", .{ @intFromEnum(id), try personText(alloc, p), @tagName(p.experience()), @tagName(p.role), try money(alloc, p.monthlySalary()) });
 }
 
@@ -8053,7 +8061,11 @@ pub fn commanderLine(alloc: Alloc, gs: *GameState) ![]const u8 {
 
 /// "Roster 42 | payroll 300,000/mo | hull upkeep 60,000/mo".
 pub fn payrollLine(alloc: Alloc, gs: *GameState) ![]const u8 {
-    return try std.fmt.allocPrint(alloc, "Roster {d} | payroll {s}/mo | hull upkeep {s}/mo", .{ gs.people.count(), try money(alloc, treasury.monthlyPayroll(gs)), try money(alloc, treasury.monthlyHullUpkeep(gs)) });
+    var roster: usize = 0;
+    for (gs.people.values()) |*p| if (p.ownedByPlayer()) {
+        roster += 1;
+    };
+    return try std.fmt.allocPrint(alloc, "Roster {d} | payroll {s}/mo | hull upkeep {s}/mo", .{ roster, try money(alloc, treasury.monthlyPayroll(gs)), try money(alloc, treasury.monthlyHullUpkeep(gs)) });
 }
 
 /// The hangar in one line: quality spread, broken slots, structure spares.
@@ -12457,14 +12469,15 @@ test "a news row whose day lies before the calendar's first date is corrupt, not
     try std.testing.expectError(error.CorruptSave, newsRows(a, &gs, newswire_rows));
 }
 
-test "every player view reads the same with another outfit's units and forces present as without them, and reads their ids as unknown ones" {
-    // ARCHITECTURE.md §5 "Ownership": each view below walks units or forces
-    // and admits only the player's, or resolves a unit or force id to the
-    // player's only. Twin A holds another outfit's company force (with local
-    // funds and field stores), lance and two units (one damaged, one
-    // wrecked); twin B only advanced its
-    // counters, so every id agrees and A's foreign ids name nothing in B.
-    // Both hold a pooled artillery carrier, so its company picker walks.
+test "every player view reads the same with another outfit's units, forces and people present as without them, and reads their ids as unknown ones" {
+    // ARCHITECTURE.md §5 "Ownership": each view below walks units, forces or
+    // people and admits only the player's, or resolves a unit, force or
+    // person id to the player's only. Twin A holds another outfit's company
+    // force (with local funds and field stores), lance, two units (one
+    // damaged, one wrecked) and people (`ForeignOutfitForTest`); twin B only
+    // advanced its counters, so every id agrees and A's foreign ids name
+    // nothing in B. Both hold a pooled artillery carrier, so its company,
+    // crew and mechanic pickers walk.
     const commands = @import("commands.zig");
     const campaign_scripts = @import("campaign_scripts.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7804 }), GameState.init(std.testing.allocator, .{ .seed = 7804 }) };
@@ -12493,9 +12506,10 @@ test "every player view reads the same with another outfit's units and forces pr
     const Ctx = struct { co: types.ForceId, lance: types.ForceId, hq: types.HqId, unit: types.UnitId, person: types.PersonId, formation: types.ArtilleryFormationId, part: []const u8 };
     const player: Ctx = .{ .co = co, .lance = lance, .hq = hq, .unit = unit, .person = person, .formation = formation, .part = part_key };
     // The other outfit's ids, each in the place of the player's: its damaged
-    // unit with its company and lance, then its wreck with the two swapped.
-    const foreign_damaged: Ctx = .{ .co = fx.force, .lance = fx.lance, .hq = hq, .unit = fx.units[0], .person = person, .formation = formation, .part = part_key };
-    const foreign_wreck: Ctx = .{ .co = fx.lance, .lance = fx.force, .hq = hq, .unit = fx.units[1], .person = person, .formation = formation, .part = part_key };
+    // unit with its company, lance and seated pilot, then its wreck with the
+    // two forces swapped and its wounded mekwarrior.
+    const foreign_damaged: Ctx = .{ .co = fx.force, .lance = fx.lance, .hq = hq, .unit = fx.units[0], .person = fx.person(.pilot), .formation = formation, .part = part_key };
+    const foreign_wreck: Ctx = .{ .co = fx.lance, .lance = fx.force, .hq = hq, .unit = fx.units[1], .person = fx.person(.wounded), .formation = formation, .part = part_key };
     const views = .{
         struct {
             fn run(al: Alloc, gs: *GameState, _: Ctx) !Status {
@@ -12813,6 +12827,82 @@ test "every player view reads the same with another outfit's units and forces pr
         struct {
             fn run(_: Alloc, gs: *GameState, c: Ctx) !u32 {
                 return stockCount(gs, .{ .company = c.co }, "medical_supplies");
+            }
+        },
+        // The views walking people, and those taking a person id.
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !People {
+                return people(al, gs, .all);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return unassigned(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return medbay(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return hqRoster(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const u8 {
+                return payrollLine(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Rating {
+                return rating(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return artilleryCrewChoices(al, gs, c.formation);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return artilleryTechChoices(al, gs, c.formation);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return personName(al, gs, c.person);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.CBills {
+                return severanceOwed(gs, c.person, true);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return personRecord(al, gs, c.person);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !PersonActions {
+                return personActions(al, gs, c.person);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return companyChoices(al, gs, .person, @intFromEnum(c.person));
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return hqChoices(al, gs, c.person);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !?[]const u8 {
+                return personLine(al, gs, c.person);
             }
         },
     };

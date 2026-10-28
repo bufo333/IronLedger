@@ -222,12 +222,21 @@ pub const Person = struct {
     medbay_admitted: bool = false,
     /// In-progress training program (regional/brigade HQ only, ARCH §9.7).
     training: ?struct { skill: types.SkillType, done_day: u32 } = null,
+    /// Whose books they are on (`types.Outfit`).
+    outfit: types.Outfit = .player,
 
     pub fn deinit(self: *Person, alloc: std.mem.Allocator) void {
         self.skills.deinit(alloc);
         self.injuries.deinit(alloc);
         self.awards.deinit(alloc);
         self.abilities.deinit(alloc);
+    }
+
+    /// The player employs this person. The one player-scope test for people
+    /// (rule 3; ARCHITECTURE.md §5 "Ownership"): every player rule, view and
+    /// command walk of `GameState.people` skips a person it rejects.
+    pub fn ownedByPlayer(self: *const Person) bool {
+        return self.outfit == .player;
     }
 
     pub fn has(self: *const Person, ability_key: []const u8) bool {

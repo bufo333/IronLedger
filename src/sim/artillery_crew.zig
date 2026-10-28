@@ -205,6 +205,7 @@ pub fn autoAssignPrepared(gs: *GameState, company: types.ForceId) !u32 {
             var best: ?types.PersonId = null;
             var best_skill: u8 = std.math.maxInt(u8);
             for (gs.people.values()) |*p| {
+                if (!p.ownedByPlayer()) continue;
                 crewEligibility(gs, f, seat, p) catch |err| switch (err) {
                     error.ArtilleryNoServiceSite, error.Unavailable, error.ArtilleryUnqualified, error.ArtilleryPersonAbsent, error.ArtilleryPersonSeated => continue,
                     else => unreachable,
@@ -239,6 +240,7 @@ pub fn bestMechanic(gs: *GameState, f: *const dom.Formation, require_hours: bool
     var best_skill: u8 = std.math.maxInt(u8);
     const maintenance = @import("maintenance.zig");
     for (gs.people.values()) |*p| {
+        if (!p.ownedByPlayer()) continue;
         techEligibility(gs, f, p) catch |err| switch (err) {
             error.ArtilleryNoServiceSite, error.Unavailable, error.ArtilleryUnqualified, error.ArtilleryPersonAbsent, error.ArtilleryPersonSeated => continue,
             else => unreachable,

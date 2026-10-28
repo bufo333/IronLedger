@@ -266,26 +266,32 @@ cheap, copyable, and impossible to mix up.
   in the save, shown on rosters, AARs, and reports); the outfit name is
   campaign state and its displayed crest comes from the company emblems.
   Deployed companies also hold **local operating funds** (§9.8).
-- **Ownership** — every `Unit` and `Force` carries its owner, a
+- **Ownership** — every `Unit`, `Force` and `Person` carries its owner, a
   `types.Outfit`: `.player` or `.merc_company` naming one company in
   `GameState.merc_companies` (docs/p5d-conflict-world-design.md §L, decision
-  P1). Units and forces of every owner share the one `units` and `forces`
-  collections and their ID counters, so every accessor and every player
-  function that takes an id works on either. Player scope is one predicate
-  per kind, `Unit.ownedByPlayer` and `Force.ownedByPlayer`: every rule,
-  query, checklist, rating, payroll, maintenance, repair, carry-bill, supply,
-  transfer, starter and contract walk skips an entity it rejects. Only
-  persistence save and load, the digest, campaign backup and restore,
-  prepared storage copies, `GameState.deinit` and integrity validation see
-  every owner. `commands.execute` refuses a payload `UnitId` or `ForceId`
-  naming another outfit's entity as `UnknownUnit` / `UnknownForce`, the
-  refusal an unknown id gets, so no command reaches it. Likewise every query
-  taking a unit, force, company-site or company-treasury id resolves it to
-  the player's only,
-  so a view reads another outfit's id exactly as an unknown one. A unit's force, a
-  force's parent, children and units, and a non-player unit's hull instance
-  share one owner; people and HQs are the player's, so another outfit's unit
-  holds no pilot, tech or berth and its force no commander or supplying HQ.
+  P1). Units, forces and people of every owner share the one `units`,
+  `forces` and `people` collections and their ID counters, so every accessor
+  and every player function that takes an id works on any of them. Player
+  scope is one predicate per kind, `Unit.ownedByPlayer`,
+  `Force.ownedByPlayer` and `Person.ownedByPlayer`: every rule, query,
+  checklist, rating, payroll, morale, retention, turnover, training, rest,
+  medical, award, rank, share, staffing, maintenance, repair, carry-bill,
+  supply, transfer, artillery crewing, starter and contract walk skips an
+  entity it rejects. Only persistence save and load, the digest, campaign
+  backup and restore, prepared storage copies, `GameState.deinit` and
+  integrity validation see every owner. `commands.execute` refuses a payload
+  `UnitId`, `ForceId` or `PersonId` naming another outfit's entity as
+  `UnknownUnit` / `UnknownForce` / `UnknownPerson`, the refusal an unknown id
+  gets, so no command reaches it. Likewise every query taking a unit, force,
+  person, company-site or company-treasury id resolves it to the player's
+  only, so a view reads another outfit's id exactly as an unknown one. A
+  unit's force, pilot and tech, a force's parent, children and units, a
+  person's force, and a non-player unit's hull instance share one owner, and
+  the seat owners (`personnel.vacateSeats`, `crew.assignSlot`) clear a
+  person's seats only on units of that person's outfit. HQs are the
+  player's (R6 gives them an owner), so another outfit's unit holds no
+  berth, its force no commander or supplying HQ, and its person no HQ
+  posting. No production path puts a person on another outfit's books.
   **A merc company's hulls are its units.** Every merc company, dissolved
   ones included, holds one root company force of its outfit from its founding
   (`toe.npcCompanySkeleton`): named for the company, with its band's line
@@ -1637,8 +1643,8 @@ a test that differs names the first value that did not survive
 (`digest.firstStateDifference`).
 
 **Current format boundary.** New empty stores
-initialize schema 78 transactionally. Existing store and campaign versions
-must both be 78 once the store is open; a schema 71 to 77 store is
+initialize schema 80 transactionally. Existing store and campaign versions
+must both be 80 once the store is open; a schema 71 to 79 store is
 migrated on open (below), older formats (70 included) are refused intact and newer
 formats retain their distinct refusal before persistent mutation. A nonempty unversioned
 database is not a new store, and a current store is validated without healing
@@ -1739,10 +1745,11 @@ campaign holds is not checked: the start year is not saved.
 **Older stores migrate on open** through a chain of migrations, each from
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
-→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78
-and v78 → v79; a v72 store the last seven; a v73 store the last six; a v74
-store the last five; a v75 store the last four; a v76 store the last three;
-a v77 store the last two; a v78 store only v78 → v79. The whole chain
+→ v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
+v78 → v79 and v79 → v80; a v72 store the last eight; a v73 store the last
+seven; a v74 store the last six; a v75 store the last five; a v76 store the
+last four; a v77 store the last three; a v78 store the last two; a v79
+store only v79 → v80. The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
 foreign_key_check` (else `CorruptStore`), the current schema check and a
 load of every campaign (`requireCampaignsLoad`: a campaign the loader
@@ -1763,8 +1770,9 @@ their v74 definitions, `ddl_v75` is v74's plus `news_item`, `ddl_v76` is
 v75's with `merc_company` in its v76 definition plus `merc_hull_arrival`,
 `ddl_v77` and `index_ddl_v77` are v76's unchanged, `ddl_v78` and
 `index_ddl_v78` are v77's plus `merc_company_unit` and `merc_company_force`
-and their `cid` indexes, and the current `ddl` and `index_ddl` are v78's
-without `merc_company_roster` and its index.
+and their `cid` indexes, `ddl_v79` and `index_ddl_v79` are v78's without
+`merc_company_roster` and its index, and the current `ddl` and `index_ddl`
+are v79's plus `merc_company_person` and its `cid` index.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -1858,33 +1866,46 @@ without `merc_company_roster` and its index.
   then drops `merc_company_roster` and sets every campaign and the store to
   79. It reads no seed and draws no RNG; no other value, id, counter or
   stream changes.
+- **v79 → v80** (`migrateV79ToV80`). The source check: every v79 table and
+  column (`ddl_v79`), every v79 index (`index_ddl_v79`), neither
+  `merc_company_person` nor its index, and only v79 campaigns. It creates
+  the table empty, because every v79 person is the player's, and its `cid`
+  index, and sets every campaign and the store to 80. It reads no seed and
+  draws no RNG; every other value, id, counter and stream is unchanged.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v79 — for a campaign with merc companies, the same state with their
-holdings as v78 → v79 rebuilds them — and plays on as it would have.
+at v80 — for a campaign with merc companies migrated from before v79, the
+same state with their holdings as v78 → v79 rebuilds them — and plays on as
+it would have.
 
-**Unit and force owners** (schema 78; §5 "Ownership"): `merc_company_unit`
-and `merc_company_force` hold one row per unit or force a merc company
-owns, `(cid, unit_id | force_id, merc_company_id)`, keyed by the entity and
-referencing it and its company. A player unit or force has no row; a held
-hull is always the player's and never has one. The load sets each owner
-from its row and refuses, as `CorruptSave`, a value not stored as an
-integer, an id outside 1..`u32`, a row for no unit or force (a held hull
-included), and an owner naming no company; the schema refuses a second row
-for one entity. `validateReferences` then refuses any reference across
-owners: a unit whose force, or a force whose parent, child or listed unit,
-has another owner; another outfit's unit with a pilot, tech or berth, or a
-hull instance not owned by the same company; another outfit's force with a
-commander or supplying HQ; and a player-only record naming another
-outfit's unit or force (a contract's or offer's company or tasked lance, a
-person's force, a bay job, a unit transfer, a refit plan, a held hull's
-lance, a supply policy, a fund courier or standing policy, a ledger
-transaction, a pending event, an artillery placement). Since schema 79 the
-merc holdings must keep their producers' shape: every merc company, dissolved
-or not, has exactly one root company force of its outfit and every force of
-its outfit lies in that force's tree; every unit of a merc company sits in a
-force and embodies an active hull that no faction roster, held hull or other
-unit holds; and a dissolved company owns no unit. Each is `CorruptSave`.
+**Unit, force and person owners** (schemas 78 and 80; §5 "Ownership"):
+`merc_company_unit`, `merc_company_force` and, from schema 80,
+`merc_company_person` hold one row per unit, force or person a merc company
+owns, `(cid, unit_id | force_id | person_id, merc_company_id)`, keyed by the
+entity and referencing it and its company. A player unit, force or person
+has no row; a held hull is always the player's and never has one. The load
+sets each owner from its row and refuses, as `CorruptSave`, a value not
+stored as an integer, an id outside 1..`u32`, a row for no unit, force or
+person (a held hull included), and an owner naming no company; the schema
+refuses a second row for one entity. `validateReferences` then refuses any
+reference across owners: a unit whose force, pilot or tech, a force whose
+parent, child or listed unit, or a person whose force has another owner;
+another outfit's unit with a berth, or a hull instance not owned by the same
+company; another outfit's force with a commander or supplying HQ; another
+outfit's person posted to an HQ, or held as or holding a prisoner (`pow`,
+`mia`); a player-only record naming another outfit's unit, force or person
+(a contract's or offer's company or tasked lance, a bay job, a unit
+transfer, a refit plan, a held hull's lance, a supply policy, a fund courier
+or standing policy, a ledger transaction, a pending event or decision and
+the person it is about, an artillery placement, crew seat or mechanic, a
+force's commander, a hull's maintenance tech, an officer arc). Battle
+reports are history and are not checked. Since schema 79 the merc holdings
+must keep their producers' shape: every merc company, dissolved or not, has
+exactly one root company force of its outfit and every force of its outfit
+lies in that force's tree; every unit of a merc company sits in a force and
+embodies an active hull that no faction roster, held hull or other unit
+holds; and a dissolved company owns no unit and has no person on its books.
+Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`

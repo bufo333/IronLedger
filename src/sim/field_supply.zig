@@ -92,7 +92,7 @@ pub fn plan(alloc: std.mem.Allocator, gs: *GameState, company: types.ForceId, tr
     {
         var wounded: u32 = 0;
         var pit = gs.people.iterator();
-        while (pit.next()) |e| if (e.value_ptr.status == .wounded and gs.companyOf(e.value_ptr.assigned_force) == company) {
+        while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .wounded and gs.companyOf(e.value_ptr.assigned_force) == company) {
             wounded += 1;
         };
         const share = @max(tuning.field_supply.medical_base_tons, cap * medical_share_pct / 100);

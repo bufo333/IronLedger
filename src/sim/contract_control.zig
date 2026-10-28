@@ -141,7 +141,7 @@ fn onBooks(gs: *GameState) u32 {
     var n: u32 = 0;
     var it = gs.people.iterator();
     while (it.next()) |e| {
-        if (e.value_ptr.isOnBooks()) n += 1;
+        if (e.value_ptr.ownedByPlayer() and e.value_ptr.isOnBooks()) n += 1;
     }
     return n;
 }

@@ -301,7 +301,7 @@ pub fn companyHeadcount(gs: *GameState, company_id: types.ForceId) u32 {
     while (it.next()) |entry| {
         const p = entry.value_ptr;
         // Prisoners eat too.
-        if (!(p.isOnBooks() or p.status == .pow)) continue;
+        if (!p.ownedByPlayer() or !(p.isOnBooks() or p.status == .pow)) continue;
         if (personInCompany(gs, p, company_id)) n += 1;
     }
     return n;
@@ -712,7 +712,7 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
     while (fit.next()) |e| if (e.value_ptr.ownedByPlayer() and gs.companyOf(e.value_ptr.id) == co) try fids.append(gs.scratch(), e.value_ptr.id);
     var n_depart: usize = 0;
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (personInCompany(gs, e.value_ptr, co) and e.value_ptr.isOnBooks()) {
+    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and personInCompany(gs, e.value_ptr, co) and e.value_ptr.isOnBooks()) {
         n_depart += 1;
     };
 
@@ -741,7 +741,7 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
     pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (personInCompany(gs, p, co) and p.isOnBooks()) {
+        if (p.ownedByPlayer() and personInCompany(gs, p, co) and p.isOnBooks()) {
             _ = try personnel.depart(gs, p.id, .resigned, types.full_bp, "severance (disbanded)");
             p.assigned_force = .none;
         }

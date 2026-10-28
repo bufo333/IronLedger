@@ -129,10 +129,12 @@ pub fn assignSlot(gs: *GameState, unit_id: types.UnitId, slot: Slot, person_id: 
         .any => unreachable,
         .pilot => {
             if (p.role != unit_mod.crewRoleFor(u.kind)) return error.WrongRole;
-            // One seat per pilot.
+            // One seat per pilot, among the units of the pilot's own outfit:
+            // a unit's seats hold only its outfit's people (ARCHITECTURE.md
+            // §5 "Ownership").
             var it = gs.units.iterator();
             while (it.next()) |entry| {
-                if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.pilot == person_id) entry.value_ptr.pilot = .none;
+                if (std.meta.eql(entry.value_ptr.outfit, p.outfit) and entry.value_ptr.pilot == person_id) entry.value_ptr.pilot = .none;
             }
             u.pilot = person_id;
             p.assigned_force = u.force;
@@ -178,7 +180,7 @@ fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
             var found = false;
             while (pit.next()) |pe| {
                 const p = pe.value_ptr;
-                if (p.role != role or !p.isAvailable(gs.clock.day_index) or p.posted_hq != .none) continue;
+                if (!p.ownedByPlayer() or p.role != role or !p.isAvailable(gs.clock.day_index) or p.posted_hq != .none) continue;
                 if (gs.companyOf(p.assigned_force) != company and p.assigned_force != .none) continue;
                 if (artillery_crew.isSeated(gs, p.id)) continue;
                 if (pilot_spent and p.isUnfit()) continue; // no better off
@@ -542,6 +544,40 @@ test "assignments — roles enforced, one seat per pilot, hall hiring" {
     const before_hash = digest.stateHash(&gs);
     try std.testing.expectError(Error.NoSuchCandidate, commands.execute(&gs, .{ .hire_candidate = @as(types.CandidateId, @enumFromInt(99999)) }));
     try std.testing.expectEqual(before_hash, digest.stateHash(&gs));
+}
+
+test "seating a pilot clears their previous seat only among units of their own outfit" {
+    // ARCHITECTURE.md §5 "Ownership": a unit's seats hold only its outfit's
+    // people. Each outfit has a unit whose pilot field names the other
+    // outfit's pilot, so a walk across outfits would clear it.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7806 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    const co = (try commands.execute(&gs, .{ .new_company = "Alpha" })).created_force;
+    const lance = gs.force(gs.force(co).?.children.items[0]).?;
+    const player_old = lance.units.items[0];
+    const player_new = lance.units.items[1];
+    const mine = gs.unit(player_old).?.pilot;
+    const foreign: types.Outfit = .{ .merc_company = gs.merc_companies.keys()[0] };
+    const foreign_old = try gs.addUnit("SHD-2H");
+    const foreign_new = try gs.addUnit("SHD-2H");
+    const foreign_crossed = try gs.addUnit("SHD-2H");
+    for ([_]types.UnitId{ foreign_old, foreign_new, foreign_crossed }) |id| gs.unit(id).?.outfit = foreign;
+    const theirs = try gs.hirePerson("Foreign", "Pilot", .mekwarrior);
+    gs.person(theirs).?.outfit = foreign;
+    gs.unit(foreign_old).?.pilot = theirs;
+    gs.unit(player_new).?.pilot = theirs;
+    gs.unit(foreign_crossed).?.pilot = mine;
+
+    try assignSlot(&gs, foreign_new, .pilot, theirs);
+    try std.testing.expectEqual(theirs, gs.unit(foreign_new).?.pilot);
+    try std.testing.expectEqual(types.PersonId.none, gs.unit(foreign_old).?.pilot);
+    try std.testing.expectEqual(theirs, gs.unit(player_new).?.pilot);
+
+    try assignSlot(&gs, player_new, .pilot, mine);
+    try std.testing.expectEqual(mine, gs.unit(player_new).?.pilot);
+    try std.testing.expectEqual(types.PersonId.none, gs.unit(player_old).?.pilot);
+    try std.testing.expectEqual(mine, gs.unit(foreign_crossed).?.pilot);
 }
 
 test "artillery occupancy agrees with ordinary command and seat pickers" {

@@ -1,17 +1,18 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 79, the current store and campaign format. Schema
--- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77 or
--- v78 store reaches 79 on open through each migration in turn, all in one
--- transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73 adds
--- `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75 adds
--- `news_item`, v75 → v76 rebuilds `merc_company` and adds
+-- Matches schema_version 80, the current store and campaign format. Schema
+-- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
+-- v78 or v79 store reaches 80 on open through each migration in turn, all in
+-- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
+-- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
+-- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
 -- `merc_hull_arrival`, v76 → v77 adds the `theme` setting, v77 → v78 adds
 -- `merc_company_unit` and `merc_company_force`, v78 → v79 makes each merc
--- company's roster its units and forces and drops `merc_company_roster`; see
--- each at its table). Older and newer formats are refused before persistent
--- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 79.
+-- company's roster its units and forces and drops `merc_company_roster`,
+-- v79 → v80 adds `merc_company_person`; see each at its table). Older and
+-- newer formats are refused before persistent mutation under
+-- docs/engineering-contract.md rule 51; only empty stores initialize schema
+-- 80.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -1422,6 +1423,28 @@ CREATE TABLE merc_company_force (
     FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_merc_company_force_cid ON merc_company_force(cid);
+
+-- merc_company_person: the owner of every person a merc company employs
+-- (ARCHITECTURE.md §5 "Ownership"; v80), the shape of merc_company_unit. A
+-- player person has no row. The load refuses a row for no person, an id
+-- outside 1..u32, a non-integer and a company that does not exist;
+-- validateReferences refuses a person whose force, or a unit whose pilot or
+-- tech, has another owner, another outfit's person posted to an HQ or held
+-- as or holding a prisoner, a player-only record naming another outfit's
+-- person, and a person on the books of a dissolved company.
+--
+-- Migration v79 → v80: every v79 person is the player's, so the table is
+-- created empty.
+CREATE TABLE merc_company_person (
+    cid              INTEGER NOT NULL,
+    person_id        INTEGER NOT NULL CHECK (typeof(person_id)='integer' AND person_id BETWEEN 1 AND 4294967295), -- -> person.id
+    merc_company_id  INTEGER NOT NULL CHECK (typeof(merc_company_id)='integer' AND merc_company_id BETWEEN 1 AND 4294967295), -- -> merc_company.id, the owner
+    PRIMARY KEY (cid, person_id),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, person_id) REFERENCES person(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_merc_company_person_cid ON merc_company_person(cid);
 
 -- personage: world personages (docs/p5d-conflict-world-design.md §B, v70;
 -- key and family_key v72). One ruler per world whose faction hires, one

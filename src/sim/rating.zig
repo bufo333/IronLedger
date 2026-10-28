@@ -83,7 +83,7 @@ pub fn report(gs: *GameState) !Report {
         var pit = gs.people.iterator();
         while (pit.next()) |e| {
             const p = e.value_ptr;
-            if (p.status != .active or !p.role.isCombat()) continue;
+            if (!p.ownedByPlayer() or p.status != .active or !p.role.isCombat()) continue;
             sum += p.skill(p.role.primarySkill()) orelse 7;
             n += 1;
         }
@@ -106,7 +106,7 @@ pub fn report(gs: *GameState) !Report {
         }
         var officers: u32 = 0;
         var pit = gs.people.iterator();
-        while (pit.next()) |e| if (e.value_ptr.status == .active and e.value_ptr.rank.isOfficer()) {
+        while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .active and e.value_ptr.rank.isOfficer()) {
             officers += 1;
         };
         const desk_score: i32 = if (need == 0) 10 else @intCast(have * 10 / need);

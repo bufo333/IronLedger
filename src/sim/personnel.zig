@@ -134,7 +134,7 @@ pub fn adjustMoraleAll(gs: *GameState, delta: i32) u32 {
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (!p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks()) continue;
         p.addMorale(delta);
         touched += 1;
     }
@@ -148,6 +148,7 @@ pub fn refreshShares(gs: *GameState) u32 {
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
+        if (!p.ownedByPlayer()) continue;
         const due = p.sharesDue(gs.clock.day_index);
         if (due > p.shares) gained += 1;
         p.shares = due;
@@ -190,7 +191,7 @@ pub fn prepareProfitShare(alloc: std.mem.Allocator, gs: *GameState, contract_id:
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (!p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks()) continue;
         total_shares += p.shares;
     }
     if (total_shares == 0) return .{ .holders = &.{}, .paid = 0, .posting = null, .log_line = null };
@@ -203,7 +204,7 @@ pub fn prepareProfitShare(alloc: std.mem.Allocator, gs: *GameState, contract_id:
     var it2 = gs.people.iterator();
     while (it2.next()) |e| {
         const p = e.value_ptr;
-        if (!p.isOnBooks() or p.shares == 0) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks() or p.shares == 0) continue;
         paid += per_share * p.shares;
         holders += 1;
         try holder_ids.append(alloc, p.id);
@@ -250,7 +251,10 @@ pub fn payShares(gs: *GameState, contract_id: types.ContractId, company: types.F
 
 /// Clear every pilot/tech slot that points at this person (rule 20: one owner
 /// for seat-vacating; called by `depart`, `transferPerson` and `postToHq`).
+/// A unit's seats hold only people of its own outfit (ARCHITECTURE.md §5
+/// "Ownership"), so only units of the person's outfit are visited.
 fn vacateSeats(gs: *GameState, person_id: types.PersonId) void {
+    const outfit = (gs.person(person_id) orelse return).outfit;
     for (gs.artillery_formations.values()) |*f| {
         for (&f.crew) |*id| if (id.* == person_id) {
             id.* = .none;
@@ -259,7 +263,7 @@ fn vacateSeats(gs: *GameState, person_id: types.PersonId) void {
     }
     var uit = gs.units.iterator();
     while (uit.next()) |ue| {
-        if (!ue.value_ptr.ownedByPlayer()) continue;
+        if (!std.meta.eql(ue.value_ptr.outfit, outfit)) continue;
         if (ue.value_ptr.pilot == person_id) ue.value_ptr.pilot = .none;
         if (ue.value_ptr.tech == person_id) ue.value_ptr.tech = .none;
     }
@@ -385,7 +389,7 @@ pub fn companyCrewStats(gs: *GameState, company: types.ForceId) CrewStats {
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (!p.isOnBooks() or !toe.personInCompany(gs, p, company)) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks() or !toe.personInCompany(gs, p, company)) continue;
         st.heads += 1;
         fat += p.fatigue;
         mor += p.morale;
@@ -426,7 +430,7 @@ pub fn techHours(gs: *GameState, company: types.ForceId) TechHours {
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (!p.role.isTech() or !p.isAvailable(gs.clock.day_index) or gs.companyOf(p.assigned_force) != company) continue;
+        if (!p.ownedByPlayer() or !p.role.isTech() or !p.isAvailable(gs.clock.day_index) or gs.companyOf(p.assigned_force) != company) continue;
         have += maintenance.techWeeklyHoursAvailable(gs, p);
     }
     return .{ .needed = needed, .have = have };
@@ -438,7 +442,7 @@ pub fn manningHave(gs: *GameState, company: types.ForceId, role: person_mod.Role
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (p.role != role or !p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or p.role != role or !p.isOnBooks()) continue;
         if (gs.companyOf(p.assigned_force) == company) have += 1;
     }
     return have;
@@ -534,7 +538,7 @@ pub fn prepareContractTour(alloc: std.mem.Allocator, gs: *GameState, company: ty
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.isOnBooks() or !toe.personInCompany(gs, p, company)) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks() or !toe.personInCompany(gs, p, company)) continue;
         var awards: std.ArrayListUnmanaged(PreparedAward) = .empty;
         for (award_mod.table) |a| {
             if (p.hasAward(a.key) or projectedCounter(p, a.kind, gs.clock.day_index, outstanding) < a.threshold) continue;
@@ -600,7 +604,7 @@ pub fn checkAllAwards(gs: *GameState) !u32 {
     var ids: std.ArrayListUnmanaged(types.PersonId) = .empty;
     defer ids.deinit(gs.scratch());
     var it = gs.people.iterator();
-    while (it.next()) |e| try ids.append(gs.scratch(), e.value_ptr.id);
+    while (it.next()) |e| if (e.value_ptr.ownedByPlayer()) try ids.append(gs.scratch(), e.value_ptr.id);
     for (ids.items) |id| n += try checkAwards(gs, id);
     return n;
 }
@@ -615,7 +619,7 @@ pub fn refreshRanks(gs: *GameState) !u32 {
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (p.status != .active or p.rank_pinned) continue;
+        if (!p.ownedByPlayer() or p.status != .active or p.rank_pinned) continue;
         const r = rank_mod.Rank.forExperience(p.experience());
         if (p.rank != r) {
             if (@intFromEnum(r) > @intFromEnum(p.rank)) changed += 1;
@@ -694,7 +698,7 @@ pub fn setOfficeStaff(gs: *GameState, hq: types.HqId, role: person_mod.Role, del
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (p.status == .active and p.role == role and p.posted_hq == hq) last = p.id;
+        if (p.ownedByPlayer() and p.status == .active and p.role == role and p.posted_hq == hq) last = p.id;
     }
     if (last == .none) return error.NoOneInRole;
     try fire(gs, last);
@@ -932,6 +936,33 @@ test "severance is a month per year served, capped; a firing pays half; under a 
     try std.testing.expectEqual(pay, paid); // half of two months
     try std.testing.expectEqual(funds - pay, gs.funds);
     try std.testing.expectEqual(person_mod.Status.resigned, gs.person(vet).?.status);
+}
+
+test "a departure clears seats only on units of the leaver's own outfit" {
+    // ARCHITECTURE.md §5 "Ownership": a unit's seats hold only its outfit's
+    // people. Each unit's tech field names the other outfit's person, so a
+    // walk across outfits would clear it.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7805 });
+    defer gs.deinit();
+    const foreign: types.Outfit = .{ .merc_company = @enumFromInt(1) };
+    const player_unit = try gs.addUnit("SHD-2H");
+    const foreign_unit = try gs.addUnit("SHD-2H");
+    gs.unit(foreign_unit).?.outfit = foreign;
+    const mine = try gs.hirePerson("Player", "Pilot", .mekwarrior);
+    const theirs = try gs.hirePerson("Foreign", "Pilot", .mekwarrior);
+    gs.person(theirs).?.outfit = foreign;
+    gs.unit(player_unit).?.pilot = mine;
+    gs.unit(player_unit).?.tech = theirs;
+    gs.unit(foreign_unit).?.pilot = theirs;
+    gs.unit(foreign_unit).?.tech = mine;
+
+    _ = try depart(&gs, theirs, .resigned, 0, "test departure");
+    try std.testing.expectEqual(types.PersonId.none, gs.unit(foreign_unit).?.pilot);
+    try std.testing.expectEqual(theirs, gs.unit(player_unit).?.tech);
+
+    _ = try depart(&gs, mine, .resigned, 0, "test departure");
+    try std.testing.expectEqual(types.PersonId.none, gs.unit(player_unit).?.pilot);
+    try std.testing.expectEqual(mine, gs.unit(foreign_unit).?.tech);
 }
 
 test "shares are paid pro rata from the contract's net at the configured share" {

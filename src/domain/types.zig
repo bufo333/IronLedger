@@ -100,10 +100,11 @@ pub const RivalId = enum(u32) { none = 0, _ };
 /// typed so a merc company reference cannot be passed where a rival or actor index is
 /// expected (rule 56).
 pub const MercCompanyId = enum(u32) { none = 0, _ };
-/// The owner of a unit or force (ARCHITECTURE.md §5 "Ownership"): the
-/// player, or one merc company, whose `.merc_company` id names a company in
-/// `GameState.merc_companies`. Units and forces of every owner share one ID
-/// space and one collection; a player rule sees only the player's. The
+/// The owner of a unit, force or person (ARCHITECTURE.md §5 "Ownership"):
+/// the player, or one merc company, whose `.merc_company` id names a company
+/// in `GameState.merc_companies`. Units, forces and people of every owner
+/// share one ID space and one collection per kind; a player rule sees only
+/// the player's. The
 /// `.player` field default is a construction value: a loader sets the
 /// owner from its stored rows and never relies on the default (rule 47).
 pub const Outfit = union(enum) {

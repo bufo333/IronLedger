@@ -676,7 +676,7 @@ fn applyEffectsFor(gs: *GameState, effects: []const events.Effect, contract: ?*c
                 // A prisoner of that house, held anywhere by the outfit.
                 var traded: ?*@import("../domain/person.zig").Person = null;
                 var pit = gs.people.iterator();
-                while (pit.next()) |e| if (e.value_ptr.status == .pow and std.mem.eql(u8, e.value_ptr.faction, p.faction)) {
+                while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .pow and std.mem.eql(u8, e.value_ptr.faction, p.faction)) {
                     traded = e.value_ptr;
                     break;
                 };
@@ -1078,7 +1078,7 @@ pub fn applyToCompany(gs: *GameState, company: types.ForceId, stat: PersonStat, 
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active or !toe.personInCompany(gs, p, company)) continue;
+        if (!p.ownedByPlayer() or p.status != .active or !toe.personInCompany(gs, p, company)) continue;
         switch (stat) {
             .morale => p.addMorale(delta),
             .fatigue => p.addFatigue(delta),

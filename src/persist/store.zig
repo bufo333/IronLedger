@@ -65,14 +65,15 @@ const artillery_battle_store = @import("artillery_battle_store.zig");
 const artillery = @import("../sim/artillery.zig");
 const artillery_catalogue = @import("../domain/artillery_catalogue.zig");
 
-pub const schema_version = 79;
+pub const schema_version = 80;
 
 /// The oldest format this executable reads (rule 51). Every format from it
 /// up to `schema_version` opens through successive migrations in place:
 /// v71 → v72 (`migrateV71ToV72`), v72 → v73 (`migrateV72ToV73`), v73 → v74
 /// (`migrateV73ToV74`), v74 → v75 (`migrateV74ToV75`), v75 → v76
 /// (`migrateV75ToV76`), v76 → v77 (`migrateV76ToV77`), v77 → v78
-/// (`migrateV77ToV78`), then v78 → v79 (`migrateV78ToV79`).
+/// (`migrateV77ToV78`), v78 → v79 (`migrateV78ToV79`), then v79 → v80
+/// (`migrateV79ToV80`).
 pub const oldest_supported_schema_version = 71;
 
 /// The client's look, a store-wide setting (`setting` row `theme`; docs/tui.md
@@ -83,10 +84,22 @@ pub const Theme = enum(i64) { standard = 1, classic = 2, high_contrast = 3 };
 /// v76 → v77 migration gives every store (rule 51).
 pub const default_theme: Theme = .standard;
 
-/// Every table of schema v79: schema v78's without `merc_company_roster`.
-/// A merc company's hulls are its units (ARCHITECTURE.md §5 "Ownership"),
-/// saved through `unit`, `force` and their owner tables.
-const ddl: [:0]const u8 = std.fmt.comptimePrint("{s}", .{withoutLine(ddl_v78, tableLine(ddl_v78, "merc_company_roster"))});
+/// Every table of schema v80: schema v79's, then `merc_company_person`.
+const ddl: [:0]const u8 = ddl_v79 ++ "\n" ++ merc_company_person_v80_ddl;
+
+/// Schema v80's `merc_company_person` table (ARCHITECTURE.md §5
+/// "Ownership"): `merc_company_unit`'s shape over people. A player person
+/// has no row.
+const merc_company_person_v80_ddl =
+    \\CREATE TABLE IF NOT EXISTS merc_company_person (cid INTEGER NOT NULL, person_id INTEGER NOT NULL CHECK (typeof(person_id)='integer' AND person_id BETWEEN 1 AND 4294967295), merc_company_id INTEGER NOT NULL CHECK (typeof(merc_company_id)='integer' AND merc_company_id BETWEEN 1 AND 4294967295), PRIMARY KEY (cid, person_id), FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, person_id) REFERENCES person(cid, id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED);
+;
+
+/// Every table of schema v79, frozen: schema v78's without
+/// `merc_company_roster`. A merc company's hulls are its units
+/// (ARCHITECTURE.md §5 "Ownership"), saved through `unit`, `force` and their
+/// owner tables. `migrateV79ToV80` validates a v79 store against it. Never
+/// edited.
+const ddl_v79: [:0]const u8 = std.fmt.comptimePrint("{s}", .{withoutLine(ddl_v78, tableLine(ddl_v78, "merc_company_roster"))});
 
 /// Every table of schema v78, frozen: schema v77's, then `merc_company_unit`
 /// and `merc_company_force`. `migrateV78ToV79` validates a v78 store
@@ -260,8 +273,14 @@ const conflict_v73_ddl =
     \\CREATE TABLE IF NOT EXISTS conflict (cid INTEGER NOT NULL, ord INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), id INTEGER NOT NULL CHECK (typeof(id)='integer' AND id BETWEEN 1 AND 4294967295), template_key TEXT NOT NULL CHECK (typeof(template_key)='text' AND length(template_key) > 0), planet_key TEXT NOT NULL CHECK (typeof(planet_key)='text' AND length(planet_key) > 0), aggressor_faction TEXT NOT NULL CHECK (typeof(aggressor_faction)='text' AND length(aggressor_faction) > 0), aggressor_personage INTEGER NOT NULL CHECK (typeof(aggressor_personage)='integer' AND aggressor_personage BETWEEN 1 AND 4294967295), defender_faction TEXT NOT NULL CHECK (typeof(defender_faction)='text' AND length(defender_faction) > 0), defender_personage INTEGER NOT NULL CHECK (typeof(defender_personage)='integer' AND defender_personage BETWEEN 1 AND 4294967295), instigator INTEGER NOT NULL CHECK (typeof(instigator)='integer' AND instigator BETWEEN 1 AND 4294967295), staging_planet_key TEXT NOT NULL CHECK (typeof(staging_planet_key)='text' AND length(staging_planet_key) > 0), opened_day INTEGER NOT NULL CHECK (typeof(opened_day)='integer' AND opened_day BETWEEN 0 AND 4294967295), discovery_day INTEGER NOT NULL CHECK (typeof(discovery_day)='integer' AND discovery_day BETWEEN 0 AND 4294967295), strike_day INTEGER NOT NULL CHECK (typeof(strike_day)='integer' AND strike_day BETWEEN 0 AND 4294967295), expires_day INTEGER NOT NULL CHECK (typeof(expires_day)='integer' AND expires_day BETWEEN 0 AND 4294967295), local_lances INTEGER NOT NULL CHECK (typeof(local_lances)='integer' AND local_lances BETWEEN 1 AND 255), local_quality TEXT NOT NULL CHECK (typeof(local_quality)='text' AND local_quality IN ('green','regular','veteran','elite')), local_lance_bv INTEGER NOT NULL CHECK (typeof(local_lance_bv)='integer' AND local_lance_bv >= 0), local_lance_tons INTEGER NOT NULL CHECK (typeof(local_lance_tons)='integer' AND local_lance_tons BETWEEN 0 AND 4294967295), strike_lances INTEGER NOT NULL CHECK (typeof(strike_lances)='integer' AND strike_lances BETWEEN 1 AND 255), strike_quality TEXT NOT NULL CHECK (typeof(strike_quality)='text' AND strike_quality IN ('green','regular','veteran','elite')), strike_lance_bv INTEGER NOT NULL CHECK (typeof(strike_lance_bv)='integer' AND strike_lance_bv >= 0), strike_lance_tons INTEGER NOT NULL CHECK (typeof(strike_lance_tons)='integer' AND strike_lance_tons BETWEEN 0 AND 4294967295), outcome TEXT CHECK (outcome IS NULL OR (typeof(outcome)='text' AND outcome IN ('aggressor_won','defender_held'))), CHECK (opened_day < discovery_day AND discovery_day < strike_day AND strike_day < expires_day), PRIMARY KEY (cid, id), UNIQUE (cid, ord), FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, aggressor_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, defender_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, instigator) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED);
 ;
 
+/// Every index of schema v80: schema v79's and `ix_merc_company_person_cid`.
+const index_ddl: [:0]const u8 = index_ddl_v79 ++ "\n" ++ merc_company_person_v80_index_ddl;
+
+const merc_company_person_v80_index_ddl = "CREATE INDEX IF NOT EXISTS ix_merc_company_person_cid ON merc_company_person(cid);";
+
 /// Every index of schema v79: schema v78's without `merc_company_roster`'s.
-const index_ddl: [:0]const u8 = std.fmt.comptimePrint("{s}", .{withoutLine(index_ddl_v78, merc_company_roster_index_ddl)});
+/// Never edited.
+const index_ddl_v79: [:0]const u8 = std.fmt.comptimePrint("{s}", .{withoutLine(index_ddl_v78, merc_company_roster_index_ddl)});
 
 /// The `cid` index of schema v78's `merc_company_roster`.
 const merc_company_roster_index_ddl = "CREATE INDEX IF NOT EXISTS ix_merc_company_roster_cid ON merc_company_roster(cid);";
@@ -390,7 +409,7 @@ const tables = [_][]const u8{
     "operation_task",      "operation_intervention", "battle_report_task",    "actor",                 "world_state",         "rival",              "officer_arc",              "hull_instance",       "hull_loadout",
     "artillery_formation", "artillery_crew",         "artillery_slot",        "artillery_offer",       "hull_combat_record",  "maintenance_entry",  "hull_ownership_history",   "faction_roster",      "merc_company",
     "retired_hq",          "artillery_battle",       "artillery_battle_seat", "artillery_battle_slot", "battle_report_phase", "battle_in_progress", "battle_in_progress_order", "battle_report_lever", "contract_situation",
-    "personage",           "personage_relation",     "conflict",              "news_item",             "merc_hull_arrival",   "merc_company_unit",  "merc_company_force",
+    "personage",           "personage_relation",     "conflict",              "news_item",             "merc_hull_arrival",   "merc_company_unit",  "merc_company_force",       "merc_company_person",
 };
 
 // Indexes for per-campaign tables (A28/D31): cid filters on every load;
@@ -618,6 +637,17 @@ const units_v79_steps = [_][:0]const u8{
     "UPDATE setting SET value = 79 WHERE key = 'schema_version'",
 };
 
+/// The schema v79 → v80 steps, in order (`migrateV79ToV80`): the new
+/// `merc_company_person` table, empty (every v79 person is the player's),
+/// its index, and the store and every campaign at v80. No existing table
+/// changes.
+const person_v80_steps = [_][:0]const u8{
+    std.fmt.comptimePrint("CREATE TABLE merc_company_person{s}", .{merc_company_person_v80_ddl["CREATE TABLE IF NOT EXISTS merc_company_person".len..]}),
+    "CREATE INDEX ix_merc_company_person_cid ON merc_company_person(cid)",
+    "UPDATE campaign SET schema_version = 80",
+    "UPDATE setting SET value = 80 WHERE key = 'schema_version'",
+};
+
 /// Migration steps as one script, for the `migrations` registry.
 fn migrationScript(comptime steps: []const [:0]const u8) [:0]const u8 {
     var s: []const u8 = "";
@@ -835,6 +865,9 @@ pub const Store = struct {
         // company force (a Zig reconstruction, `migrateV78ToV79`), then
         // `merc_company_roster` is dropped.
         .{ .from = 78, .to = 79, .table = "merc_company_roster", .column = "", .sql = migrationScript(&units_v79_steps) },
+        // v79 → v80: the new `merc_company_person` table, empty: every v79
+        // person is the player's (`migrateV79ToV80`).
+        .{ .from = 79, .to = 80, .table = "merc_company_person", .column = "", .sql = migrationScript(&person_v80_steps) },
     };
 
     pub fn open(path: [*:0]const u8) !Store {
@@ -935,10 +968,11 @@ pub const Store = struct {
     /// each of `contract_conflict_v74_steps`; from v74 or older the v74
     /// source check and each of `news_item_v75_steps`; from v75 or older
     /// the v75 source check and each of `merc_company_v76_steps`; from v76
-    /// or older the v76 source check and each of `theme_v77_steps`; then the
-    /// v77 or older the v77 source check and each of `outfit_v78_steps`;
-    /// then the v78 source check, the holdings reconstruction and each of
-    /// `units_v79_steps`; then the foreign-key check, the current schema
+    /// or older the v76 source check and each of `theme_v77_steps`; from v77
+    /// or older the v77 source check and each of `outfit_v78_steps`; from
+    /// v78 or older the v78 source check, the holdings reconstruction and
+    /// each of `units_v79_steps`; then the v79 source check and each of
+    /// `person_v80_steps`; then the foreign-key check, the current schema
     /// check, the campaign load check and COMMIT.
     fn migrationStepCount(from: u32) usize {
         const v71_part: usize = if (from == 71) 1 + personage_v72_steps.len else 0;
@@ -948,7 +982,8 @@ pub const Store = struct {
         const v75_part: usize = if (from <= 75) 1 + merc_company_v76_steps.len else 0;
         const v76_part: usize = if (from <= 76) 1 + theme_v77_steps.len else 0;
         const v77_part: usize = if (from <= 77) 1 + outfit_v78_steps.len else 0;
-        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + 2 + units_v79_steps.len + 4;
+        const v78_part: usize = if (from <= 78) 2 + units_v79_steps.len else 0;
+        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + v78_part + 1 + person_v80_steps.len + 4;
     }
 
     /// The migration chain (rule 51; docs/p5d-conflict-world-design.md §J):
@@ -956,10 +991,11 @@ pub const Store = struct {
     /// through each migration in turn, all in one transaction with foreign
     /// keys off. A v71 store runs `migrateV71ToV72`, `migrateV72ToV73`,
     /// `migrateV73ToV74`, `migrateV74ToV75`, `migrateV75ToV76`,
-    /// `migrateV76ToV77`, `migrateV77ToV78` and `migrateV78ToV79`; a v72
-    /// store the last seven; a v73 store the last six; a v74 store the last
-    /// five; a v75 store the last four; a v76 store the last three; a v77
-    /// store the last two; a v78 store only `migrateV78ToV79`. Each
+    /// `migrateV76ToV77`, `migrateV77ToV78`, `migrateV78ToV79` and
+    /// `migrateV79ToV80`; a v72 store the last eight; a v73 store the last
+    /// seven; a v74 store the last six; a v75 store the last five; a v76
+    /// store the last four; a v77 store the last three; a v78 store the last
+    /// two; a v79 store only `migrateV79ToV80`. Each
     /// validates its frozen source format before its own statements, so a
     /// malformed or mixed-version store is `CorruptStore` before any change.
     /// The chain ends with an empty `PRAGMA foreign_key_check` (else
@@ -984,7 +1020,8 @@ pub const Store = struct {
         if (from <= 75) try migrateV75ToV76(db, &fault);
         if (from <= 76) try migrateV76ToV77(db, &fault);
         if (from <= 77) try migrateV77ToV78(db, &fault);
-        try migrateV78ToV79(db, &fault);
+        if (from <= 78) try migrateV78ToV79(db, &fault);
+        try migrateV79ToV80(db, &fault);
         try fault.before();
         {
             const dangling = try db.prepare("PRAGMA foreign_key_check");
@@ -1262,6 +1299,32 @@ pub const Store = struct {
             while (try campaigns.next()) try reconstructV79Holdings(db, arena.allocator(), campaigns.int(0));
         }
         for (units_v79_steps) |step| {
+            try fault.before();
+            try db.exec(step);
+        }
+    }
+
+    /// Schema v79 → v80, inside `migrate`'s transaction. Schema v80 adds the
+    /// `merc_company_person` table and its index and changes no existing
+    /// table. The source check: the store holds every v79 table and column
+    /// (`ddl_v79`) and every v79 index (`index_ddl_v79`), neither the new
+    /// table nor its index, and every campaign is at v79; otherwise
+    /// `CorruptStore`. Then `person_v80_steps`. The reconstruction: every v79
+    /// person is the player's, the outfit a missing row stands for, so the
+    /// table starts empty. It reads no seed and draws no RNG; every other
+    /// value, ID, counter and RNG stream is unchanged, so a migrated campaign
+    /// loads and plays on as an ordinary v80 campaign.
+    fn migrateV79ToV80(db: sqlite.Db, fault: *Fault) !void {
+        try fault.before();
+        try validateSchema(db, ddl_v79);
+        try validateIndexes(db, index_ddl_v79);
+        {
+            const present = try db.prepare("SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_person', 'ix_merc_company_person_cid')");
+            defer present.finalize();
+            if (!try present.next() or present.int(0) != 0) return error.CorruptStore;
+        }
+        try requireCampaignsAt(db, 79);
+        for (person_v80_steps) |step| {
             try fault.before();
             try db.exec(step);
         }
@@ -3247,10 +3310,11 @@ pub const Store = struct {
         }
     }
 
-    /// Save each unit's and force's owner other than the player: one
-    /// `merc_company_unit` or `merc_company_force` row naming the entity and
-    /// its company. A player unit or force has no row; a held hull is
-    /// always the player's (ARCHITECTURE.md §5 "Ownership").
+    /// Save each unit's, force's and person's owner other than the player:
+    /// one `merc_company_unit`, `merc_company_force` or `merc_company_person`
+    /// row naming the entity and its company. A player unit, force or person
+    /// has no row; a held hull is always the player's (ARCHITECTURE.md §5
+    /// "Ownership").
     fn saveOutfits(self: Store, gs: *GameState, cid: i64) !void {
         const units = try self.db.prepare("INSERT INTO merc_company_unit VALUES (?1,?2,?3)");
         defer units.finalize();
@@ -3270,17 +3334,27 @@ pub const Store = struct {
                 try forces.run();
             },
         };
+        const people = try self.db.prepare("INSERT INTO merc_company_person VALUES (?1,?2,?3)");
+        defer people.finalize();
+        for (gs.people.values()) |p| switch (p.outfit) {
+            .player => {},
+            .merc_company => |company| {
+                try people.bindAll(.{ cid, @as(i64, @intFromEnum(p.id)), @as(i64, @intFromEnum(company)) });
+                try people.run();
+            },
+        };
     }
 
-    /// Set each unit's and force's owner from its `merc_company_unit` or
-    /// `merc_company_force` row; an entity without a row is the player's
-    /// (rule 47: the owner always comes from what is stored). A value not
-    /// stored as an integer, an id outside 1..`u32`, a row for no unit (a
-    /// held hull included) or no force, and a second row for one entity are
-    /// `CorruptSave`. `validateReferences` checks the company and every
-    /// cross-outfit reference.
+    /// Set each unit's, force's and person's owner from its
+    /// `merc_company_unit`, `merc_company_force` or `merc_company_person`
+    /// row; an entity without a row is the player's (rule 47: the owner
+    /// always comes from what is stored). A value not stored as an integer,
+    /// an id outside 1..`u32`, a row for no unit (a held hull included), no
+    /// force or no person, and a second row for one entity are `CorruptSave`.
+    /// `validateReferences` checks the company and every cross-outfit
+    /// reference.
     fn loadOutfits(self: Store, gs: *GameState, cid: i64) !void {
-        inline for (.{ "unit", "force" }) |kind| {
+        inline for (.{ "unit", "force", "person" }) |kind| {
             const st = try self.db.prepare("SELECT " ++ kind ++ "_id, merc_company_id, typeof(" ++ kind ++ "_id)='integer' AND typeof(merc_company_id)='integer' FROM merc_company_" ++ kind ++ " WHERE cid = ?1 ORDER BY " ++ kind ++ "_id");
             defer st.finalize();
             try st.bindAll(.{cid});
@@ -3291,8 +3365,10 @@ pub const Store = struct {
                 if (company == .none) return error.CorruptSave;
                 const owned = if (comptime std.mem.eql(u8, kind, "unit"))
                     gs.units.getPtr(try toId(types.UnitId, st.int(0)))
+                else if (comptime std.mem.eql(u8, kind, "force"))
+                    gs.forces.getPtr(try toId(types.ForceId, st.int(0)))
                 else
-                    gs.forces.getPtr(try toId(types.ForceId, st.int(0)));
+                    gs.people.getPtr(try toId(types.PersonId, st.int(0)));
                 const entity = owned orelse return error.CorruptSave;
                 if (entity.outfit != .player) return error.CorruptSave;
                 entity.outfit = .{ .merc_company = company };
@@ -5653,18 +5729,23 @@ fn validateReferences(gs: *GameState) error{CorruptSave}!void {
     try validateOutfits(gs);
 }
 
-/// Ownership (ARCHITECTURE.md §5 "Ownership"; rule 47): every unit and
-/// force names a live owner, and no reference crosses outfits. A unit's
-/// force, a force's parent, children and units, and a non-player unit's
-/// hull instance belong to the same outfit; people and HQs are the
-/// player's, so a non-player unit holds no pilot, tech or berth and a
-/// non-player force no commander or supplying HQ; and every player-only
-/// record names only player units and forces. A merc company's holdings
-/// keep their producers' shape: exactly one root company force per company,
-/// dissolved or not, every force of its outfit in that tree, and every unit
-/// of a live company in a force, embodying an active hull that no faction
-/// roster, held hull or other unit holds. Run after every reference
-/// resolves (`validateReferences`); a broken owner is `CorruptSave`.
+/// Ownership (ARCHITECTURE.md §5 "Ownership"; rule 47): every unit, force
+/// and person names a live owner, and no reference crosses outfits. A
+/// unit's force, pilot and tech, a force's parent, children and units, a
+/// person's force, and a non-player unit's hull instance belong to the same
+/// outfit. HQs are the player's, so a non-player unit holds no berth, a
+/// non-player force no commander or supplying HQ, and a non-player person
+/// no HQ posting. Every player-only record names only player units, forces
+/// and people: a force's commander, an artillery formation's crew and
+/// mechanic, a hull's maintenance tech, an officer arc and a pending event
+/// or decision; and a non-player person is no prisoner, held or holding.
+/// Battle reports are history and are not checked. A merc company's
+/// holdings keep their producers' shape: exactly one root company force per
+/// company, dissolved or not, every force of its outfit in that tree, every
+/// unit of a live company in a force, embodying an active hull that no
+/// faction roster, held hull or other unit holds, and no person on the
+/// books of a dissolved company. Run after every reference resolves
+/// (`validateReferences`); a broken owner is `CorruptSave`.
 fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
     const Owner = struct {
         fn live(outfit: types.Outfit, gsp: *const GameState) error{CorruptSave}!void {
@@ -5685,14 +5766,24 @@ fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
         fn sameForce(id: types.ForceId, outfit: types.Outfit, gsp: *const GameState) error{CorruptSave}!void {
             if (gsp.forces.getPtr(id)) |f| if (!std.meta.eql(f.outfit, outfit)) return error.CorruptSave;
         }
+        /// A referenced person (`.none` allowed) is the player's.
+        fn playerPerson(id: types.PersonId, gsp: *const GameState) error{CorruptSave}!void {
+            if (gsp.people.getPtr(id)) |p| if (!p.ownedByPlayer()) return error.CorruptSave;
+        }
+        /// A referenced person (`.none` allowed) has `outfit`.
+        fn samePerson(id: types.PersonId, outfit: types.Outfit, gsp: *const GameState) error{CorruptSave}!void {
+            if (gsp.people.getPtr(id)) |p| if (!std.meta.eql(p.outfit, outfit)) return error.CorruptSave;
+        }
     };
     for (gs.units.values(), 0..) |u, i| {
         try Owner.live(u.outfit, gs);
         try Owner.sameForce(u.force, u.outfit, gs);
+        try Owner.samePerson(u.pilot, u.outfit, gs);
+        try Owner.samePerson(u.tech, u.outfit, gs);
         switch (u.outfit) {
             .player => {},
             .merc_company => |company| {
-                if (u.pilot != .none or u.tech != .none or u.berth_hq != .none) return error.CorruptSave;
+                if (u.berth_hq != .none) return error.CorruptSave;
                 // A merc company's unit sits in one of its forces and is the
                 // one unit of an active hull no faction holds.
                 if (u.force == .none) return error.CorruptSave;
@@ -5740,8 +5831,26 @@ fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
             if (!std.meta.eql(unit_outfit, f.outfit)) return error.CorruptSave;
         }
         if (!f.ownedByPlayer() and (f.commander != .none or f.supplying_hq != .none)) return error.CorruptSave;
+        try Owner.playerPerson(f.commander, gs);
     }
-    for (gs.people.values()) |p| try Owner.playerForce(p.assigned_force, gs);
+    for (gs.people.values()) |p| {
+        try Owner.live(p.outfit, gs);
+        try Owner.sameForce(p.assigned_force, p.outfit, gs);
+        switch (p.outfit) {
+            .player => {},
+            .merc_company => |company| {
+                if (p.posted_hq != .none or p.status == .pow or p.status == .mia) return error.CorruptSave;
+                if (p.isOnBooks() and gs.merc_companies.get(company).?.dissolved_day != 0) return error.CorruptSave;
+            },
+        }
+    }
+    for (gs.artillery_formations.values()) |f| {
+        try Owner.playerPerson(f.tech, gs);
+        for (f.crew) |occupant| try Owner.playerPerson(occupant, gs);
+    }
+    for (gs.maintenance_entries.items) |e| try Owner.playerPerson(e.tech, gs);
+    for (gs.officer_arcs.values()) |oa| try Owner.playerPerson(oa.person, gs);
+    for (gs.event_queue.pending.items) |ev| try Owner.playerPerson(ev.person, gs);
     for ([_][]const contract_mod.Contract{ gs.contracts.values(), gs.contract_offers.items }) |list| for (list) |c| {
         try Owner.playerForce(c.assigned_company, gs);
         for (c.operations.items) |op| for (op.tasks.items) |t| try Owner.playerForce(t.lance, gs);
@@ -7179,8 +7288,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 14668809505038983605), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 7126576757626945542), hash_before);
+    try std.testing.expectEqual(@as(u64, 12565161545777213567), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 11925926159945850848), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -7608,8 +7717,8 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // service requires available, physically local technicians and local pool
     // teams (docs/p2-artillery-operations-design.md,
     // Condition, maintenance, repairs and shared hours).
-    try std.testing.expectEqual(@as(u64, 14668809505038983605), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 7126576757626945542), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 12565161545777213567), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 11925926159945850848), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -12000,7 +12109,7 @@ test "operational save continues through shared service injury repair reload and
     defer continued.deinit();
     try std.testing.expectEqual(digest.stateHash(&loaded), digest.stateHash(&continued));
     // Pin the complete operational command script, including service and injury streams.
-    try std.testing.expectEqual(@as(u64, 6545246894189749221), digest.stateHash(&continued));
+    try std.testing.expectEqual(@as(u64, 2441031261772762156), digest.stateHash(&continued));
 }
 
 test "artillery bay targets round trip and malformed mutually exclusive targets reject loading" {
@@ -13234,7 +13343,7 @@ test "a store or a campaign at format 70 is refused before any change, relations
     defer gs.deinit();
     _ = try @import("../sim/commands.zig").execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     try std.testing.expect(gs.personage_relations.items.len > 0);
-    try std.testing.expectEqual(@as(i64, 79), schema_version);
+    try std.testing.expectEqual(@as(i64, 80), schema_version);
     const raw = try sqlite.Db.open(":memory:");
     defer raw.close();
     var store = try Store.fromDb(raw);
@@ -14227,7 +14336,7 @@ test "the news schema refuses malformed rows without the loader" {
     try expectCurrentRoundTripForTest(store, &gs);
 }
 
-// ---- schema migrations v71 → v72 → v73 → v74 → v75 → v76 → v77 → v78 (rule 51; docs/p5d-conflict-world-design.md §J, §K, §L; docs/tui.md "Rendering"; ARCHITECTURE.md §5 "Ownership") ----
+// ---- schema migrations v71 → v72 → v73 → v74 → v75 → v76 → v77 → v78 → v79 → v80 (rule 51; docs/p5d-conflict-world-design.md §J, §K, §L; docs/tui.md "Rendering"; ARCHITECTURE.md §5 "Ownership") ----
 
 /// A campaign as schema v71 held one: every personage procedural, its clock
 /// at `year`, and, before its first month start, no conflict. A 3025 start
@@ -14391,13 +14500,25 @@ fn v76CampaignForTest(gs: *GameState) !void {
     for (gs.contracts.values()) |c| try std.testing.expect(c.conflict_id != .none);
 }
 
-/// Rewrite a current store into the genuine v78 format: each merc
-/// company's units, in stored order, become its `merc_company_roster` rows
-/// (the frozen v78 table and index); every unit and force a merc company
-/// owns goes, with its slots, memberships, children and owner rows; the
-/// remaining unit and force rows are renumbered in stored order; and version
-/// 78 is on the store and every campaign. The counters are left as stored.
+/// Rewrite a current store whose campaigns hold no merc company's person
+/// into the genuine v79 format: no `merc_company_person` table or index,
+/// and version 79 on the store and every campaign. Every other table is as
+/// v80 holds it (`ddl_v79`).
+fn downgradeToV79ForTest(db: sqlite.Db) !void {
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(db, "SELECT count(*) FROM merc_company_person"));
+    try db.exec("BEGIN; DROP TABLE merc_company_person");
+    try db.exec("UPDATE campaign SET schema_version = 79; UPDATE setting SET value = 79 WHERE key = 'schema_version'; COMMIT");
+}
+
+/// Rewrite a current store into the genuine v78 format: the v79 format
+/// (`downgradeToV79ForTest`) where each merc company's units, in stored
+/// order, become its `merc_company_roster` rows (the frozen v78 table and
+/// index); every unit and force a merc company owns goes, with its slots,
+/// memberships, children and owner rows; the remaining unit and force rows
+/// are renumbered in stored order; and version 78 is on the store and every
+/// campaign. The counters are left as stored.
 fn downgradeToV78ForTest(db: sqlite.Db) !void {
+    try downgradeToV79ForTest(db);
     try db.exec("PRAGMA foreign_keys = OFF");
     defer db.exec("PRAGMA foreign_keys = ON") catch {}; // best-effort: test fixture cleanup.
     try db.exec("BEGIN");
@@ -14580,8 +14701,9 @@ fn sourceRowsFingerprintForTest(db: sqlite.Db, comptime personage_columns: []con
         try hashColumnsForTest(db, &hash, "contract", contract_v73_columns);
         if (try countForTest(db, "SELECT count(*) FROM sqlite_master WHERE name = 'conflict'") > 0) try hashColumnsForTest(db, &hash, "conflict", conflict_v73_columns);
     }
-    const hashed_apart = if (from < 74) "('contract', 'conflict', 'personage', 'merc_company', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')" else if (from < 76) "('personage', 'merc_company', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')" else "('personage', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')";
-    const owner_tables = try countForTest(db, "SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_unit', 'merc_company_force')") == 2;
+    // From v79 the merc holdings are source rows: no migration rebuilds them.
+    const hashed_apart = if (from < 74) "('contract', 'conflict', 'personage', 'merc_company', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')" else if (from < 76) "('personage', 'merc_company', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')" else if (from < 79) "('personage', 'merc_company_roster', 'merc_company_unit', 'merc_company_force')" else "('personage')";
+    const owner_tables = from < 79 and try countForTest(db, "SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_unit', 'merc_company_force')") == 2;
     const tables_query = try db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN " ++ hashed_apart ++ " ORDER BY name");
     defer tables_query.finalize();
     while (try tables_query.next()) {
@@ -14603,7 +14725,7 @@ fn sourceRowsFingerprintForTest(db: sqlite.Db, comptime personage_columns: []con
             count += 1;
         }
         try writer.print(" FROM \"{s}\"", .{table});
-        if (std.mem.eql(u8, table, "meta")) try writer.writeAll(if (from < 73) " WHERE key NOT IN ('next_conflict_id', 'next_news_id', 'next_unit_id', 'next_force_id')" else if (from < 75) " WHERE key NOT IN ('next_news_id', 'next_unit_id', 'next_force_id')" else " WHERE key NOT IN ('next_unit_id', 'next_force_id')");
+        if (std.mem.eql(u8, table, "meta")) try writer.writeAll(if (from < 73) " WHERE key NOT IN ('next_conflict_id', 'next_news_id', 'next_unit_id', 'next_force_id')" else if (from < 75) " WHERE key NOT IN ('next_news_id', 'next_unit_id', 'next_force_id')" else if (from < 79) " WHERE key NOT IN ('next_unit_id', 'next_force_id')" else "");
         // The merc holdings' rows: a merc company owns their unit or force.
         if (owner_tables) for ([_][3][]const u8{
             .{ "unit", "id", "unit" },
@@ -14683,7 +14805,8 @@ fn countForTest(db: sqlite.Db, sql: [:0]const u8) !i64 {
 /// `stripToOlderShapeForTest` or `stripNewsForTest`) into a store, rewrite
 /// it to schema `from`, open it, and prove rule 51's fixture obligations:
 /// the versions read current; every source row survives
-/// (`sourceRowsFingerprintForTest`); the reconstruction holds (each merc
+/// (`sourceRowsFingerprintForTest`); the reconstruction holds (an empty
+/// `merc_company_person` with its index and keys; from before v79 each merc
 /// company's roster rebuilt as its units in its own skeleton
 /// (`rebuildMercHoldingsForTest`, which `gs` takes on first), the two
 /// counters past them, and `merc_company_roster` gone; from before v78 every
@@ -14712,8 +14835,16 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     for (gs.merc_companies.keys(), rosters) |id, *roster| roster.* = try rivals.mercCompanyHullsForTest(gs, arena.allocator(), id);
     var roster_rows: i64 = 0;
     for (rosters) |roster| roster_rows += @intCast(roster.len);
+    // The merc forces after migration: from before v79 each company's
+    // reconstructed skeleton, from v79 the stored forces.
     var skeleton_forces: i64 = 0;
-    for (gs.merc_companies.values()) |company| skeleton_forces += 1 + merc_band.find(company.band_key).?.line_lances;
+    if (from < 79) {
+        for (gs.merc_companies.values()) |company| skeleton_forces += 1 + merc_band.find(company.band_key).?.line_lances;
+    } else for (gs.forces.values()) |f| {
+        if (!f.ownedByPlayer()) skeleton_forces += 1;
+    }
+    const created_units: i64 = if (from < 79) roster_rows else 0;
+    const created_forces: i64 = if (from < 79) skeleton_forces else 0;
 
     // The same state saved directly at the current format, never migrated,
     // its merc holdings as the migration reconstructs them.
@@ -14722,7 +14853,7 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     try saveAsNewForTest(try Store.fromDb(raw), gs);
     const next_unit_before = gs.next_unit_id;
     const next_force_before = gs.next_force_id;
-    try rebuildMercHoldingsForTest(gs);
+    if (from < 79) try rebuildMercHoldingsForTest(gs);
     const direct = try Store.open(":memory:");
     defer direct.close();
     try saveAsNewForTest(direct, gs);
@@ -14738,6 +14869,7 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
         76 => try downgradeToV76ForTest(raw),
         77 => try downgradeToV77ForTest(raw),
         78 => try downgradeToV78ForTest(raw),
+        79 => try downgradeToV79ForTest(raw),
         else => comptime unreachable,
     }
     try std.testing.expectEqual(from >= 72, try Store.hasColumnRt(raw, "personage", "key"));
@@ -14748,7 +14880,9 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     try std.testing.expectEqual(@as(i64, @intFromBool(from >= 76)), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE name = 'merc_hull_arrival'"));
     try std.testing.expectEqual(@as(i64, @intFromBool(from >= 77)), try countForTest(raw, "SELECT count(*) FROM setting WHERE key = 'theme'"));
     try std.testing.expectEqual(@as(i64, if (from >= 78) 2 else 0), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_unit', 'merc_company_force')"));
-    try std.testing.expectEqual(roster_rows, try countForTest(raw, "SELECT count(*) FROM merc_company_roster"));
+    try std.testing.expectEqual(@as(i64, @intFromBool(from < 79)), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE name = 'merc_company_roster'"));
+    if (from < 79) try std.testing.expectEqual(roster_rows, try countForTest(raw, "SELECT count(*) FROM merc_company_roster"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_person', 'ix_merc_company_person_cid')"));
     const conflicts_before: i64 = @intCast(gs.conflicts.count());
     const news_before: i64 = @intCast(gs.news_items.count());
     const arrivals_before: i64 = @intCast(gs.merc_hull_arrivals.count());
@@ -14764,13 +14898,18 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     // Each roster row became one unit of its company and each company a
     // skeleton, every other unit and force the player's; both owner tables
     // exist with their indexes; the roster table and its index are gone; and
-    // the counters advanced by exactly what was created.
+    // the counters advanced by exactly what was created (nothing from v79).
     try std.testing.expectEqual(roster_rows, try countForTest(raw, "SELECT count(*) FROM merc_company_unit"));
     try std.testing.expectEqual(skeleton_forces, try countForTest(raw, "SELECT count(*) FROM merc_company_force"));
     try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE name IN ('merc_company_roster', 'ix_merc_company_roster_cid')"));
     var counter_sql: [128:0]u8 = undefined;
-    try std.testing.expectEqual(@as(i64, next_unit_before) + roster_rows, try countForTest(raw, try std.fmt.bufPrintZ(&counter_sql, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'", .{gs.campaign_id})));
-    try std.testing.expectEqual(@as(i64, next_force_before) + skeleton_forces, try countForTest(raw, try std.fmt.bufPrintZ(&counter_sql, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_force_id'", .{gs.campaign_id})));
+    try std.testing.expectEqual(@as(i64, next_unit_before) + created_units, try countForTest(raw, try std.fmt.bufPrintZ(&counter_sql, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_unit_id'", .{gs.campaign_id})));
+    try std.testing.expectEqual(@as(i64, next_force_before) + created_forces, try countForTest(raw, try std.fmt.bufPrintZ(&counter_sql, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_force_id'", .{gs.campaign_id})));
+    // Every person is the player's: the person owner table is empty, with
+    // its index and its keys to `person` and `merc_company`.
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM merc_company_person"));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_merc_company_person_cid'"));
+    try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(DISTINCT id) FROM pragma_foreign_key_list('merc_company_person') WHERE \"table\" IN ('person', 'merc_company')"));
     try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name IN ('ix_merc_company_unit_cid', 'ix_merc_company_force_cid')"));
     try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(DISTINCT id) FROM pragma_foreign_key_list('merc_company_unit') WHERE \"table\" IN ('unit', 'merc_company')"));
     try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(DISTINCT id) FROM pragma_foreign_key_list('merc_company_force') WHERE \"table\" IN ('force', 'merc_company')"));
@@ -14854,7 +14993,7 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a v71 store reaches v79 through every migration, keeping every row, and its campaign plays on identically" {
+test "a v71 store reaches v80through every migration, keeping every row, and its campaign plays on identically" {
     for ([_]u16{ 3020, personage_data_for_test.reference_year }) |year| {
         errdefer std.debug.print("v71 fixture from a {d} start\n", .{year});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 72101 });
@@ -14864,28 +15003,28 @@ test "a v71 store reaches v79 through every migration, keeping every row, and it
     }
 }
 
-test "a v72 store reaches v79 with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v72 store reaches v80with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73101 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 72);
 }
 
-test "a v73 store reaches v79 with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
+test "a v73 store reaches v80with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74101 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 73);
 }
 
-test "a v74 store reaches v79 with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v74 store reaches v80with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75101 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 74);
 }
 
-test "a v75 store reaches v79 with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
+test "a v75 store reaches v80with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76101 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -14907,14 +15046,14 @@ test "a v75 store reaches v79 with each company on its compatibility base, a Per
     try expectMigratedFixtureForTest(&gs, 75);
 }
 
-test "a v76 store reaches v79 with the standard theme, keeping every row, and its campaign plays on identically" {
+test "a v76 store reaches v80with the standard theme, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 76);
 }
 
-test "a v77 store reaches v79 with the owner tables created, keeping every row, and its campaign plays on identically" {
+test "a v77 store reaches v80with the owner tables created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -14943,14 +15082,49 @@ fn v78CampaignForTest(gs: *GameState) !void {
     try std.testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(gs, gs.allocator(), gs.merc_companies.keys()[1])).len);
 }
 
-test "a v78 store migrates to v79 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
+test "a v78 store reaches v80 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 78);
 }
 
-test "a malformed or mixed-version v78 store, and stores outside v71..v79, are refused unchanged" {
+test "a v79 store reaches v80 with the person owner table created empty, keeping every row, and its campaign plays on identically" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 80101 });
+    defer gs.deinit();
+    try v78CampaignForTest(&gs);
+    try std.testing.expect(gs.people.count() > 0);
+    try expectMigratedFixtureForTest(&gs, 79);
+}
+
+test "a malformed or mixed-version v79 store, and stores outside v71..v80, are refused unchanged" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 80104 });
+    defer gs.deinit();
+    try v78CampaignForTest(&gs);
+    const Case = struct { name: []const u8, sql: [:0]const u8, expected: anyerror };
+    const cases = [_]Case{
+        .{ .name = "a v79 store missing a table", .sql = "DROP TABLE merc_company_force", .expected = error.CorruptStore },
+        .{ .name = "a v79 store missing a column", .sql = "ALTER TABLE event_log DROP COLUMN contract", .expected = error.CorruptStore },
+        .{ .name = "a v79 store missing an owner index", .sql = "DROP INDEX ix_merc_company_unit_cid", .expected = error.CorruptStore },
+        .{ .name = "a v79 store with a person owner table already present", .sql = comptime std.fmt.comptimePrint("{s}", .{merc_company_person_v80_ddl}), .expected = error.CorruptStore },
+        .{ .name = "a v79 store with the person owner index name already taken", .sql = "CREATE INDEX ix_merc_company_person_cid ON merc_company(cid)", .expected = error.CorruptStore },
+        .{ .name = "a v79 store holding a v78 campaign", .sql = "UPDATE campaign SET schema_version = 78", .expected = error.CorruptStore },
+        .{ .name = "a v79 store holding a v80 campaign", .sql = "UPDATE campaign SET schema_version = 80", .expected = error.CorruptStore },
+        .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("v79 refusal case: {s}\n", .{case.name});
+        const raw = try sqlite.Db.open(":memory:");
+        defer raw.close();
+        try saveAsNewForTest(try Store.fromDb(raw), &gs);
+        try downgradeToV79ForTest(raw);
+        try raw.exec(case.sql);
+        try expectStoreRefusedUnchanged(raw, case.expected);
+    }
+}
+
+test "a malformed or mixed-version v78 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79104 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -14985,7 +15159,7 @@ test "a malformed or mixed-version v78 store, and stores outside v71..v79, are r
         .{ .name = "a v78 store holding a v77 campaign", .sql = "UPDATE campaign SET schema_version = 77", .expected = error.CorruptStore },
         .{ .name = "a v78 store holding a v79 campaign", .sql = "UPDATE campaign SET schema_version = 79", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v78 refusal case: {s}\n", .{case.name});
@@ -15078,12 +15252,12 @@ test "a v78 store whose unit or force counter does not exceed every id it issued
     loaded.deinit();
 }
 
-test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77 or v78 chain leaves the store byte-identical, and a clean reopen migrates it" {
+test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, v78 or v79 chain leaves the store byte-identical, and a clean reopen migrates it" {
     // The provoked failures are expected; keep their warnings out of stderr.
     const saved_log_level = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = saved_log_level;
-    inline for (.{ 71, 72, 73, 74, 75, 76, 77, 78 }) |from| {
+    inline for (.{ 71, 72, 73, 74, 75, 76, 77, 78, 79 }) |from| {
         errdefer std.debug.print("v{d} fixture\n", .{from});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 72102 });
         defer gs.deinit();
@@ -15093,13 +15267,13 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77 o
             73 => try v73CampaignForTest(&gs),
             74 => try v74CampaignForTest(&gs),
             75 => try v75CampaignForTest(&gs),
-            78 => try v78CampaignForTest(&gs),
+            78, 79 => try v78CampaignForTest(&gs),
             else => try v76CampaignForTest(&gs),
         }
         const raw = try sqlite.Db.open(":memory:");
         defer raw.close();
         try saveAsNewForTest(try Store.fromDb(raw), &gs);
-        try rebuildMercHoldingsForTest(&gs);
+        if (from < 79) try rebuildMercHoldingsForTest(&gs);
         switch (from) {
             71 => try downgradeToV71ForTest(raw),
             72 => try downgradeToV72ForTest(raw),
@@ -15108,7 +15282,8 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77 o
             75 => try downgradeToV75ForTest(raw),
             76 => try downgradeToV76ForTest(raw),
             77 => try downgradeToV77ForTest(raw),
-            else => try downgradeToV78ForTest(raw),
+            78 => try downgradeToV78ForTest(raw),
+            else => try downgradeToV79ForTest(raw),
         }
         const fixture = try databaseFingerprintForTest(raw);
         const steps = Store.migrationStepCount(from);
@@ -15127,7 +15302,7 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77 o
     }
 }
 
-test "a malformed or mixed-version v72 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v72 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 72104 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
@@ -15140,7 +15315,7 @@ test "a malformed or mixed-version v72 store, and stores outside v71..v79, are r
         .{ .name = "a v72 store holding a v71 campaign", .sql = "UPDATE campaign SET schema_version = 71", .expected = error.CorruptStore },
         .{ .name = "a v72 store holding a v73 campaign", .sql = "UPDATE campaign SET schema_version = 73", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v72 refusal case: {s}\n", .{case.name});
@@ -15153,7 +15328,7 @@ test "a malformed or mixed-version v72 store, and stores outside v71..v79, are r
     }
 }
 
-test "the frozen schema v72 to v77 definitions are byte for byte those formats' DDL, v74 changes only contract and conflict, v75 adds only news_item, v76 changes only merc_company and adds merc_hull_arrival, v77 changes none, v78 adds only merc_company_unit and merc_company_force, and v79 drops only merc_company_roster" {
+test "the frozen schema v72 to v77 definitions are byte for byte those formats' DDL, v74 changes only contract and conflict, v75 adds only news_item, v76 changes only merc_company and adds merc_hull_arrival, v77 changes none, v78 adds only merc_company_unit and merc_company_force, v79 drops only merc_company_roster, and v80 adds only merc_company_person" {
     // SHA-256 and length of `ddl` and `index_ddl` as schemas v72, v74, v75
     // and v76 defined them, and of the `conflict` table schema v73 added.
     const Expected = struct { text: []const u8, len: usize, sha256: *const [64]u8 };
@@ -15191,15 +15366,19 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     // Schema v79 is v78 line for line without `merc_company_roster` and its
     // index.
     var v78_lines = std.mem.splitScalar(u8, ddl_v78, '\n');
-    var v79_lines = std.mem.splitScalar(u8, ddl, '\n');
+    var v79_lines = std.mem.splitScalar(u8, ddl_v79, '\n');
     while (v78_lines.next()) |old| {
         if (std.mem.startsWith(u8, old, "CREATE TABLE IF NOT EXISTS merc_company_roster (")) continue;
         try std.testing.expectEqualStrings(old, v79_lines.next().?);
     }
     try std.testing.expectEqual(@as(?[]const u8, null), v79_lines.next());
-    try std.testing.expectEqual(std.mem.count(u8, index_ddl_v78, "\n") - 1, std.mem.count(u8, index_ddl, "\n"));
+    try std.testing.expectEqual(std.mem.count(u8, index_ddl_v78, "\n") - 1, std.mem.count(u8, index_ddl_v79, "\n"));
     try std.testing.expect(std.mem.indexOf(u8, index_ddl_v78, merc_company_roster_index_ddl) != null);
-    try std.testing.expect(std.mem.indexOf(u8, index_ddl, "merc_company_roster") == null);
+    try std.testing.expect(std.mem.indexOf(u8, index_ddl_v79, "merc_company_roster") == null);
+    // Schema v80 keeps every v79 table and index and adds the person owner
+    // table and its index.
+    try std.testing.expectEqualStrings(ddl_v79 ++ "\n" ++ merc_company_person_v80_ddl, ddl);
+    try std.testing.expectEqualStrings(index_ddl_v79 ++ "\n" ++ merc_company_person_v80_index_ddl, index_ddl);
     // Schema v76 is v75 line for line, but for `merc_company`, whose v76
     // definition is v75's with the base and ready day before its keys, and
     // adds `merc_hull_arrival` and its index.
@@ -15240,7 +15419,7 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     try std.testing.expect(std.mem.indexOf(u8, ddl_v71, personage_v71_ddl) != null);
 }
 
-test "a malformed or mixed-version v73 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v73 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74104 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
@@ -15255,7 +15434,7 @@ test "a malformed or mixed-version v73 store, and stores outside v71..v79, are r
         .{ .name = "a v73 store holding a v72 campaign", .sql = "UPDATE campaign SET schema_version = 72", .expected = error.CorruptStore },
         .{ .name = "a v73 store holding a v74 campaign", .sql = "UPDATE campaign SET schema_version = 74", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v73 refusal case: {s}\n", .{case.name});
@@ -15268,7 +15447,7 @@ test "a malformed or mixed-version v73 store, and stores outside v71..v79, are r
     }
 }
 
-test "a malformed or mixed-version v74 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v74 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75104 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
@@ -15281,7 +15460,7 @@ test "a malformed or mixed-version v74 store, and stores outside v71..v79, are r
         .{ .name = "a v74 store holding a v73 campaign", .sql = "UPDATE campaign SET schema_version = 73", .expected = error.CorruptStore },
         .{ .name = "a v74 store holding a v75 campaign", .sql = "UPDATE campaign SET schema_version = 75", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v74 refusal case: {s}\n", .{case.name});
@@ -15294,7 +15473,7 @@ test "a malformed or mixed-version v74 store, and stores outside v71..v79, are r
     }
 }
 
-test "a malformed or mixed-version v75 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v75 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76104 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -15311,7 +15490,7 @@ test "a malformed or mixed-version v75 store, and stores outside v71..v79, are r
         .{ .name = "a v75 store holding a v74 campaign", .sql = "UPDATE campaign SET schema_version = 74", .expected = error.CorruptStore },
         .{ .name = "a v75 store holding a v76 campaign", .sql = "UPDATE campaign SET schema_version = 76", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v75 refusal case: {s}\n", .{case.name});
@@ -15324,7 +15503,7 @@ test "a malformed or mixed-version v75 store, and stores outside v71..v79, are r
     }
 }
 
-test "a malformed or mixed-version v76 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v76 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77104 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -15348,7 +15527,7 @@ test "a malformed or mixed-version v76 store, and stores outside v71..v79, are r
         .{ .name = "a v76 store holding a v75 campaign", .sql = "UPDATE campaign SET schema_version = 75", .expected = error.CorruptStore },
         .{ .name = "a v76 store holding a v77 campaign", .sql = "UPDATE campaign SET schema_version = 77", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v76 refusal case: {s}\n", .{case.name});
@@ -15361,7 +15540,7 @@ test "a malformed or mixed-version v76 store, and stores outside v71..v79, are r
     }
 }
 
-test "a malformed or mixed-version v77 store, and stores outside v71..v79, are refused unchanged" {
+test "a malformed or mixed-version v77 store, and stores outside v71..v80, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78104 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -15377,7 +15556,7 @@ test "a malformed or mixed-version v77 store, and stores outside v71..v79, are r
         .{ .name = "a v77 store holding a v76 campaign", .sql = "UPDATE campaign SET schema_version = 76", .expected = error.CorruptStore },
         .{ .name = "a v77 store holding a v78 campaign", .sql = "UPDATE campaign SET schema_version = 78", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v77 refusal case: {s}\n", .{case.name});
@@ -15428,7 +15607,7 @@ test "a current store whose theme is missing, not an integer or no theme is refu
     }
 }
 
-test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..v79 are refused unchanged" {
+test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..v80 are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 72103 });
     defer gs.deinit();
     try v71CampaignForTest(&gs, 3020);
@@ -15440,7 +15619,7 @@ test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..
         .{ .name = "a v71 store holding a v70 campaign", .sql = "UPDATE campaign SET schema_version = 70", .expected = error.CorruptStore },
         .{ .name = "a v71 store holding a v72 campaign", .sql = "UPDATE campaign SET schema_version = 72", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v80 store", .sql = "UPDATE setting SET value = 80 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v81 store", .sql = "UPDATE setting SET value = 81 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v71 refusal case: {s}\n", .{case.name});
@@ -15453,11 +15632,11 @@ test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..
     }
 }
 
-// ---- unit and force owners (schema v78; rules 45–47, 50, 53, 70; ARCHITECTURE.md §5 "Ownership") ----
+// ---- unit, force and person owners (schemas v78, v80; rules 45–47, 50, 53, 70; ARCHITECTURE.md §5 "Ownership") ----
 
 /// A v76-shaped played campaign (`v76CampaignForTest`: a company of the
 /// player's on a contract, past a month start) holding another outfit's
-/// company force, lance and two units (`ForeignOutfitForTest`).
+/// company force, lance, two units and people (`ForeignOutfitForTest`).
 const OwnedCampaignForTest = struct {
     fx: @import("../sim/campaign_scripts.zig").ForeignOutfitForTest,
     company: types.ForceId,
@@ -15476,7 +15655,7 @@ fn ownedCampaignForTest(gs: *GameState) !OwnedCampaignForTest {
     return .{ .fx = try @import("../sim/campaign_scripts.zig").ForeignOutfitForTest.insert(gs), .company = company, .lance = lance, .unit = unit };
 }
 
-test "another outfit's units and forces save and load with their owners, every owner is digest-covered, and the campaign plays on identically" {
+test "another outfit's units, forces and people save and load with their owners, every owner is digest-covered, and the campaign plays on identically" {
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78201 });
     defer gs.deinit();
@@ -15492,6 +15671,7 @@ test "another outfit's units and forces save and load with their owners, every o
     try std.testing.expect(foreign_units > 2 and foreign_forces > 1);
     try std.testing.expectEqual(foreign_units, try countForTest(store.db, "SELECT count(*) FROM merc_company_unit"));
     try std.testing.expectEqual(foreign_forces, try countForTest(store.db, "SELECT count(*) FROM merc_company_force"));
+    try std.testing.expectEqual(@as(i64, fx.people.len), try countForTest(store.db, "SELECT count(*) FROM merc_company_person"));
     var loaded = try store.load(std.testing.allocator, gs.campaign_id);
     defer loaded.deinit();
     var difference: [128]u8 = undefined;
@@ -15500,7 +15680,14 @@ test "another outfit's units and forces save and load with their owners, every o
     const outfit: types.Outfit = .{ .merc_company = fx.company };
     for (fx.units) |id| try std.testing.expectEqual(outfit, loaded.unit(id).?.outfit);
     for ([_]types.ForceId{ fx.force, fx.lance }) |id| try std.testing.expectEqual(outfit, loaded.force(id).?.outfit);
-    try std.testing.expect(loaded.unit(owned.unit).?.ownedByPlayer() and loaded.force(owned.company).?.ownedByPlayer());
+    for (fx.people) |id| try std.testing.expectEqual(outfit, loaded.person(id).?.outfit);
+    // The seated, assigned and wounded people keep their places.
+    try std.testing.expectEqual(fx.person(.pilot), loaded.unit(fx.units[0]).?.pilot);
+    try std.testing.expectEqual(fx.person(.tech), loaded.unit(fx.units[0]).?.tech);
+    try std.testing.expectEqual(fx.force, loaded.person(fx.person(.assigned)).?.assigned_force);
+    try std.testing.expectEqual(@as(u32, 1), loaded.person(fx.person(.wounded)).?.openInjuries());
+    const player_pilot = gs.unit(owned.unit).?.pilot;
+    try std.testing.expect(loaded.unit(owned.unit).?.ownedByPlayer() and loaded.force(owned.company).?.ownedByPlayer() and loaded.person(player_pilot).?.ownedByPlayer());
 
     // Each owner moves the digest: a player entity given an owner, and a
     // foreign entity moved to another company.
@@ -15508,11 +15695,14 @@ test "another outfit's units and forces save and load with their owners, every o
     const other: types.Outfit = .{ .merc_company = gs.merc_companies.keys()[1] };
     try expectChangeMovesDigestForTest(&gs, hash, &gs.unit(owned.unit).?.outfit, outfit);
     try expectChangeMovesDigestForTest(&gs, hash, &gs.force(owned.lance).?.outfit, outfit);
+    try expectChangeMovesDigestForTest(&gs, hash, &gs.person(player_pilot).?.outfit, outfit);
     try expectChangeMovesDigestForTest(&gs, hash, &gs.unit(fx.units[0]).?.outfit, other);
     try expectChangeMovesDigestForTest(&gs, hash, &gs.force(fx.force).?.outfit, other);
+    try expectChangeMovesDigestForTest(&gs, hash, &gs.person(fx.person(.wounded)).?.outfit, other);
     try std.testing.expectEqual(hash, digest.stateHash(&gs));
     try std.testing.expectEqual(GameState.Persistence.persisted, GameState.persistenceOf("units"));
     try std.testing.expectEqual(GameState.Persistence.persisted, GameState.persistenceOf("forces"));
+    try std.testing.expectEqual(GameState.Persistence.persisted, GameState.persistenceOf("people"));
 
     // Both play on across two month starts identically, and the loaded
     // campaign saves and loads as an ordinary current one.
@@ -15539,9 +15729,29 @@ test "a broken owner row, an owner naming no company, and a reference across own
     const foreign_lance = @intFromEnum(fx.lance);
     const player_unit = gs.unit(owned.unit).?;
     const second_company = @intFromEnum(gs.merc_companies.keys()[1]);
+    const foreign_pilot = @intFromEnum(fx.person(.pilot));
+    const foreign_tech = @intFromEnum(fx.person(.tech));
     const Case = struct { name: []const u8, sql: []const u8 };
-    var sql: [24][256:0]u8 = undefined;
+    var sql: [32][256:0]u8 = undefined;
     const cases = [_]Case{
+        // The person owner table (rule 47).
+        .{ .name = "a person owner row for no person", .sql = try std.fmt.bufPrintZ(&sql[18], "PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET person_id = 4000000 WHERE person_id = {d}", .{foreign_pilot}) },
+        .{ .name = "a person owner of company 0", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = 0" },
+        .{ .name = "a person owner of a negative company", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = -1" },
+        .{ .name = "a person owner of a company above u32", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = 4294967296" },
+        .{ .name = "a person owner company stored as text", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = 'first'" },
+        .{ .name = "a person owner company stored as a fraction", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = merc_company_id + 0.5" },
+        .{ .name = "a person owner naming no company", .sql = "PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = 4000000" },
+        .{ .name = "a person owner row whose person is stored as a fraction", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET person_id = person_id + 0.5" },
+        .{ .name = "a person owner row whose person is above u32", .sql = try std.fmt.bufPrintZ(&sql[19], "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET person_id = 4294967296 WHERE person_id = {d}", .{foreign_pilot}) },
+        .{ .name = "a second owner row for one person", .sql = "CREATE TABLE loose AS SELECT * FROM merc_company_person; DROP TABLE merc_company_person; ALTER TABLE loose RENAME TO merc_company_person; INSERT INTO merc_company_person SELECT * FROM merc_company_person WHERE person_id = (SELECT min(person_id) FROM merc_company_person)" },
+        // People across owners (validateOutfits).
+        .{ .name = "a player unit with another outfit's pilot", .sql = try std.fmt.bufPrintZ(&sql[20], "UPDATE unit SET pilot = {d} WHERE id = {d}", .{ foreign_pilot, @intFromEnum(owned.unit) }) },
+        .{ .name = "a player unit with another outfit's tech", .sql = try std.fmt.bufPrintZ(&sql[21], "UPDATE unit SET tech = {d} WHERE id = {d}", .{ foreign_tech, @intFromEnum(owned.unit) }) },
+        .{ .name = "another outfit's person serving in a player force", .sql = try std.fmt.bufPrintZ(&sql[22], "UPDATE person SET assigned_force = {d} WHERE id = {d}", .{ @intFromEnum(owned.lance), foreign_pilot }) },
+        .{ .name = "another outfit's person posted to an HQ", .sql = try std.fmt.bufPrintZ(&sql[23], "UPDATE person SET posted_hq = {d} WHERE id = {d}", .{ @intFromEnum(gs.seat()), foreign_pilot }) },
+        .{ .name = "a player force commanded by another outfit's person", .sql = try std.fmt.bufPrintZ(&sql[24], "UPDATE force SET commander = {d} WHERE id = {d}", .{ foreign_pilot, @intFromEnum(owned.company) }) },
+        .{ .name = "a foreign person owned by another company than their unit", .sql = try std.fmt.bufPrintZ(&sql[25], "UPDATE merc_company_person SET merc_company_id = {d} WHERE person_id = {d}", .{ second_company, foreign_pilot }) },
         // The owner tables (rule 47).
         .{ .name = "a unit owner row for no unit", .sql = try std.fmt.bufPrintZ(&sql[0], "PRAGMA foreign_keys=OFF; UPDATE merc_company_unit SET unit_id = 4000000 WHERE unit_id = {d}", .{foreign_unit}) },
         .{ .name = "a force owner row for no force", .sql = try std.fmt.bufPrintZ(&sql[1], "PRAGMA foreign_keys=OFF; UPDATE merc_company_force SET force_id = 4000000 WHERE force_id = {d}", .{foreign_lance}) },
@@ -15568,8 +15778,8 @@ test "a broken owner row, an owner naming no company, and a reference across own
         .{ .name = "a player lance listing a foreign unit", .sql = try std.fmt.bufPrintZ(&sql[3], "UPDATE force_unit SET force_id = {d} WHERE unit_id = {d}", .{ @intFromEnum(owned.lance), foreign_unit }) },
         .{ .name = "a foreign lance under a player company", .sql = try std.fmt.bufPrintZ(&sql[4], "UPDATE force SET parent = {d} WHERE id = {d}", .{ @intFromEnum(owned.company), foreign_lance }) },
         .{ .name = "a player company listing a foreign lance", .sql = try std.fmt.bufPrintZ(&sql[5], "UPDATE force_child SET force_id = {d} WHERE child_id = {d}", .{ @intFromEnum(owned.company), foreign_lance }) },
-        .{ .name = "a foreign unit with a pilot", .sql = try std.fmt.bufPrintZ(&sql[6], "UPDATE unit SET pilot = {d} WHERE id = {d}", .{ @intFromEnum(player_unit.pilot), foreign_unit }) },
-        .{ .name = "a foreign unit with a tech", .sql = try std.fmt.bufPrintZ(&sql[7], "UPDATE unit SET tech = {d} WHERE id = {d}", .{ @intFromEnum(player_unit.pilot), foreign_unit }) },
+        .{ .name = "a foreign unit with another outfit's pilot", .sql = try std.fmt.bufPrintZ(&sql[6], "UPDATE unit SET pilot = {d} WHERE id = {d}", .{ @intFromEnum(player_unit.pilot), foreign_unit }) },
+        .{ .name = "a foreign unit with another outfit's tech", .sql = try std.fmt.bufPrintZ(&sql[7], "UPDATE unit SET tech = {d} WHERE id = {d}", .{ @intFromEnum(player_unit.pilot), foreign_unit }) },
         .{ .name = "a foreign unit with a berth", .sql = try std.fmt.bufPrintZ(&sql[8], "UPDATE unit SET berth_hq = {d} WHERE id = {d}", .{ @intFromEnum(gs.seat()), foreign_unit }) },
         .{ .name = "a foreign force with a commander", .sql = try std.fmt.bufPrintZ(&sql[9], "UPDATE force SET commander = {d} WHERE id = {d}", .{ @intFromEnum(player_unit.pilot), foreign_force }) },
         .{ .name = "a foreign force with a supplying HQ", .sql = try std.fmt.bufPrintZ(&sql[10], "UPDATE force SET supplying_hq = {d} WHERE id = {d}", .{ @intFromEnum(gs.seat()), foreign_force }) },
@@ -15602,8 +15812,10 @@ test "a broken owner row, an owner naming no company, and a reference across own
     for ([_][:0]const u8{
         try std.fmt.bufPrintZ(&statement[0], "INSERT INTO merc_company_unit SELECT cid, unit_id, {d} FROM merc_company_unit", .{second_company}),
         try std.fmt.bufPrintZ(&statement[1], "INSERT INTO merc_company_force SELECT cid, force_id, {d} FROM merc_company_force", .{second_company}),
+        try std.fmt.bufPrintZ(&statement[2], "INSERT INTO merc_company_person SELECT cid, person_id, {d} FROM merc_company_person", .{second_company}),
         "UPDATE merc_company_unit SET merc_company_id = 0",
         "UPDATE merc_company_force SET force_id = -1",
+        "UPDATE merc_company_person SET person_id = 0",
     }) |s| try std.testing.expectError(error.ConstraintViolation, store.db.exec(s));
     try expectCurrentRoundTripForTest(store, &gs);
 }
@@ -15652,9 +15864,10 @@ test "a merc company's holdings out of their producers' shape are refused as cor
     try expectCurrentRoundTripForTest(store, &gs);
 }
 
-test "a player record naming another outfit's unit or force fails reference validation" {
+test "a player record naming another outfit's unit, force or person, and another outfit's person out of place, fail reference validation" {
     // validateReferences, which the load runs on every campaign, for each
-    // player-only record without an owner table of its own.
+    // player-only record without an owner table of its own, and for each
+    // place another outfit's person may not hold.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78203 });
     defer gs.deinit();
     const owned = try ownedCampaignForTest(&gs);
@@ -15662,7 +15875,7 @@ test "a player record naming another outfit's unit or force fails reference vali
     const store = try Store.open(":memory:");
     defer store.close();
     try store.save(&gs);
-    const Mutation = enum { offer, bay_job, transfer_unit, transfer_to, refit_plan, held_hull, supply_policy, courier, policy, pending_event, artillery_company, artillery_field_freight, task_lance, person };
+    const Mutation = enum { offer, bay_job, transfer_unit, transfer_to, refit_plan, held_hull, supply_policy, courier, policy, pending_event, artillery_company, artillery_field_freight, task_lance, person, artillery_crew, artillery_tech, maintenance_tech, officer_arc, pending_person, prisoner, missing, dissolved_company };
     for (std.enums.values(Mutation)) |m| {
         errdefer std.debug.print("record case: {s}\n", .{@tagName(m)});
         var g = try store.load(std.testing.allocator, gs.campaign_id);
@@ -15691,6 +15904,30 @@ test "a player record naming another outfit's unit or force fails reference vali
                 try c.operations.items[c.operations.items.len - 1].tasks.append(alloc, .{ .lance = fx.lance, .task = .reserve });
             },
             .person => g.person(g.unit(owned.unit).?.pilot).?.assigned_force = fx.lance,
+            .artillery_crew, .artillery_tech => {
+                const id: types.ArtilleryFormationId = @enumFromInt(g.next_artillery_formation_id);
+                try g.artillery_formations.put(alloc, id, .{ .id = id, .hull = .none, .acquisition_day = day, .paid_price = 0, .placement = .{ .company = owned.company } });
+                const f = g.artillery_formations.getPtr(id).?;
+                if (m == .artillery_crew) f.crew[0] = fx.person(.pilot) else f.tech = fx.person(.tech);
+            },
+            .maintenance_tech => try g.maintenance_entries.append(alloc, .{ .hull_instance_id = g.unit(owned.unit).?.hull_instance_id, .day = day, .tech = fx.person(.tech) }),
+            .officer_arc => {
+                const id: types.OfficerArcId = @enumFromInt(g.next_officer_arc_id);
+                try g.officer_arcs.put(alloc, id, .{ .id = id, .person = fx.person(.pilot) });
+            },
+            .pending_person => try g.event_queue.pending.append(alloc, .{ .day = day, .kind = .quiet_month, .person = fx.person(.restless) }),
+            .prisoner => g.person(fx.person(.trainee)).?.status = .pow,
+            .missing => g.person(fx.person(.trainee)).?.status = .mia,
+            .dissolved_company => {
+                // A company liquidated as its producer does it, its holdings
+                // released, still loads; a person on its books does not.
+                const dissolved = g.merc_companies.keys()[1];
+                try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(&g, alloc, dissolved, day);
+                try validateReferences(&g);
+                const p = g.person(fx.person(.trainee)).?;
+                p.outfit = .{ .merc_company = dissolved };
+                p.assigned_force = .none;
+            },
         }
         try std.testing.expectError(error.CorruptSave, validateReferences(&g));
     }

@@ -46,7 +46,7 @@ pub fn hqStaff(gs: *GameState, hq_id: types.HqId, role: person_mod.Role) StaffSu
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active or p.posted_hq != hq_id or p.role != role) continue;
+        if (!p.ownedByPlayer() or p.status != .active or p.posted_hq != hq_id or p.role != role) continue;
         s.count += 1;
         s.best_skill = @min(s.best_skill, p.skill(.admin) orelse 7);
     }
@@ -61,7 +61,7 @@ pub fn refreshHqStaffing(gs: *GameState) void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active or p.posted_hq == .none) continue;
+        if (!p.ownedByPlayer() or p.status != .active or p.posted_hq == .none) continue;
         if (gs.hqs.getPtr(p.posted_hq)) |h| h.staff_assigned += 1;
     }
 }
@@ -615,7 +615,7 @@ fn bestTechFor(gs: *GameState, hq_id: types.HqId, u: *const unit_mod.Unit) ?*per
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (p.role != role or !p.isAvailable(gs.clock.day_index)) continue;
+        if (!p.ownedByPlayer() or p.role != role or !p.isAvailable(gs.clock.day_index)) continue;
         const home = if (p.assigned_force != .none) gs.homeHqFor(p.assigned_force) else hq_id;
         if (home != hq_id) continue;
         const sk = p.skill(role.primarySkill()) orelse 7;
@@ -1219,7 +1219,7 @@ pub fn sellHq(gs: *GameState, hq_id: types.HqId) !void {
 /// Remove operational children only; retained history keeps the permanent ID.
 fn cleanupSoldHq(gs: *GameState, hq_id: types.HqId, surviving_seat: types.HqId) void {
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (e.value_ptr.posted_hq == hq_id) {
+    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.posted_hq == hq_id) {
         e.value_ptr.posted_hq = .none;
     };
     var i: usize = 0;

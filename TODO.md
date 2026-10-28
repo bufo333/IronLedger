@@ -171,14 +171,21 @@ A package has one primary invariant or subsystem outcome.
   pools keep theirs; a liquidation strikes a wreck off and finalizes its hull
   instead of listing it; no NPC drag-off roll, and a player hull lost to a
   merc company stays a held hull; no tuning or schema change.
-- [ ] P5d R5 NPC crews: pilots and techs as people of the outfit, hired at seed
-  and founding; casualties apply; readiness is the player's crewed readiness.
-  Needs R2 and P2.
+- [x] P5d R5a NPC person ownership: every person carries their owner, the
+  player or one merc company, saved and validated; every player rule, view
+  and command walk of people sees only the player's (`ownedByPlayer`),
+  commands and queries read another outfit's person as unknown, and a
+  departure or reseating clears seats only on the person's own outfit's
+  units; no production path creates an NPC person; schema v80 with a chained
+  v71–v79 → v80 migration.
+- [ ] P5d R5b NPC crews: pilots and techs as people of the outfit, hired at
+  seed and founding; casualties apply; readiness is the player's crewed
+  readiness. Needs R5a and P2.
 - [ ] P5d R6 NPC base HQ: each company's base is an HQ of its outfit with the
   P3 facilities; cash moves to its treasury; reach is its board and arrival
   the player's delivery; `npc_base` and the arrival map go. Needs R2 and P3.
 - [ ] P5d R7 NPC field repair parity: weekly maintenance and repairs and the
-  post-battle repair push run for NPC outfits. Needs R5 and R6.
+  post-battle repair push run for NPC outfits. Needs R5b and R6.
 - [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at
   the base HQ by the player's bay owners. Needs R7.
 - [ ] P5d R9 NPC procurement parity: meks and parts bought through the
@@ -188,7 +195,7 @@ A package has one primary invariant or subsystem outcome.
   the player's sale owner at real condition. Needs R9.
 - [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
   company forces as contracts under the player's acceptance, travel, pay and
-  release rules (replaces P5d.1i and P5d.1j). Needs R5, R6 and P5.
+  release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6 and P5.
 - [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
   payroll and HQ upkeep owners charge NPC outfits; dissolution by the
   player's solvency rule (P6). Needs R11.

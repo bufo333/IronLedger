@@ -914,7 +914,7 @@ pub fn recoveryPush(gs: *GameState, battle: types.BattleId, company: types.Force
 fn mishapOnTheSortie(gs: *GameState, company: types.ForceId) !bool {
     var candidates: u32 = 0;
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (gs.companyOf(e.value_ptr.assigned_force) == company and e.value_ptr.isOnBooks()) {
+    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and gs.companyOf(e.value_ptr.assigned_force) == company and e.value_ptr.isOnBooks()) {
         candidates += 1;
     };
     if (candidates == 0) return false;
@@ -922,7 +922,7 @@ fn mishapOnTheSortie(gs: *GameState, company: types.ForceId) !bool {
     pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (gs.companyOf(p.assigned_force) != company or !p.isOnBooks()) continue;
+        if (!p.ownedByPlayer() or gs.companyOf(p.assigned_force) != company or !p.isOnBooks()) continue;
         if (pick > 0) {
             pick -= 1;
             continue;
@@ -1602,7 +1602,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 15892125670514822429) else @as(u64, 11432505538700453397), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 7019519818473925542) else @as(u64, 10967428637737004455), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -3000,7 +3000,7 @@ fn applyCompanyAftermath(gs: *GameState, company: types.ForceId, morale_delta: i
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.status != .active or !toe.personInCompany(gs, p, company)) continue;
+        if (!p.ownedByPlayer() or p.status != .active or !toe.personInCompany(gs, p, company)) continue;
         p.addMorale(morale_delta); // Cool Under Fire halves a loss (Person.addMorale)
         p.addFatigue(fatigue_add);
     }
@@ -5374,7 +5374,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // complete campaign (draws, outcomes, records, rosters, reports) fixed.
     const digest = @import("digest.zig");
     const Case = struct { enemy: []const u8, pinned: u64 };
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 422561164652106630 }, .{ .enemy = "PER", .pinned = 5908216947037377886 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 7286519956337721208 }, .{ .enemy = "PER", .pinned = 433161357373236548 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();

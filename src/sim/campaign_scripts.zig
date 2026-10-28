@@ -13,6 +13,8 @@ const force_mod = @import("../domain/force.zig");
 const contract_mod = @import("../domain/contract.zig");
 const battle_report = @import("../domain/battle_report.zig");
 const types = @import("../domain/types.zig");
+const person_mod = @import("../domain/person.zig");
+const tuning = @import("../domain/tuning.zig").t;
 const founding = @import("founding.zig");
 const starter_company = @import("starter_company.zig");
 const contract_market = @import("contract_market.zig");
@@ -168,18 +170,26 @@ pub fn hqForTest(gs: *GameState, planet_key: []const u8) !types.HqId {
 /// line, so the company's strength, pool and procurement are unchanged. The
 /// company force holds local funds and field stores of medical supplies and
 /// armor, so a read that reaches its treasury or stock differs from one
-/// naming no force.
+/// naming no force. The company's people (`Person` indices) are each in a
+/// state a player personnel rule acts on: a mekwarrior seated on the
+/// mothballed unit and a tech serving it, a doctor on the company force, a
+/// wounded mekwarrior with an open injury nobody has triaged or admitted, a
+/// miserable, exhausted veteran past retirement age, and a trainee midway
+/// through a program.
 pub const ForeignOutfitForTest = struct {
     pub const local_funds: types.CBills = 250_000;
     pub const medical_supplies: u32 = 7;
     pub const armor: u32 = 11;
     const chassis_key = "SHD-2H";
+    pub const Person = enum { pilot, tech, assigned, wounded, restless, trainee };
+    const person_count = @typeInfo(Person).@"enum".fields.len;
 
     company: types.MercCompanyId,
     force: types.ForceId,
     lance: types.ForceId,
     units: [2]types.UnitId,
     hulls: [2]types.HullInstanceId,
+    people: [person_count]types.PersonId,
 
     /// Take the fixture's ids from the counters without inserting anything,
     /// so a twin advances its counters exactly as `insert` does.
@@ -187,17 +197,26 @@ pub const ForeignOutfitForTest = struct {
         const company = gs.merc_companies.keys()[0];
         const first_unit = gs.next_unit_id;
         const first_hull = gs.next_hull_instance_id;
+        const first_person = gs.next_person_id;
         const lance: types.ForceId = @enumFromInt(gs.next_force_id);
         gs.next_unit_id += 2;
         gs.next_force_id += 1;
         gs.next_hull_instance_id += 2;
+        gs.next_person_id += person_count;
+        var people: [person_count]types.PersonId = undefined;
+        for (&people, 0..) |*id, i| id.* = @enumFromInt(first_person + @as(u32, @intCast(i)));
         return .{
             .company = company,
             .force = @import("rivals.zig").mercCompanyForce(gs, company).?,
             .lance = lance,
             .units = .{ @enumFromInt(first_unit), @enumFromInt(first_unit + 1) },
             .hulls = .{ @enumFromInt(first_hull), @enumFromInt(first_hull + 1) },
+            .people = people,
         };
+    }
+
+    pub fn person(self: ForeignOutfitForTest, which: Person) types.PersonId {
+        return self.people[@intFromEnum(which)];
     }
 
     /// `reserve`, then insert the entities under those ids.
@@ -225,12 +244,44 @@ pub const ForeignOutfitForTest = struct {
             gs.units.putAssumeCapacity(id, prepared.unit);
             try gs.force(fx.lance).?.units.append(alloc, id);
         }
+        const day = gs.clock.day_index;
+        for (fx.people, 0..) |id, i| {
+            const which: Person = @enumFromInt(i);
+            const role: person_mod.Role = switch (which) {
+                .tech => .tech_mek,
+                .assigned => .doctor,
+                else => .mekwarrior,
+            };
+            var p: person_mod.Person = .{ .id = id, .first_name = "Foreign", .last_name = @tagName(which), .role = role, .recruited_day = day, .assigned_force = fx.force, .outfit = outfit };
+            p.setBirthdayFromAge(day, 30);
+            const slots = role.skillSlots();
+            if (slots.primary) |k| try p.skills.put(alloc, k, 4);
+            if (slots.secondary) |k| try p.skills.put(alloc, k, 5);
+            switch (which) {
+                .pilot => p.assigned_force = fx.lance,
+                .tech, .assigned => {},
+                .wounded => {
+                    p.status = .wounded;
+                    try p.injuries.append(alloc, .{ .location = .left_arm, .severity = 2, .incurred_day = day });
+                },
+                .restless => {
+                    p.morale = 0;
+                    p.fatigue = 100;
+                    p.setBirthdayFromAge(day, tuning.person.age_retire + 1);
+                },
+                .trainee => p.training = .{ .skill = .gunnery_mek, .done_day = day + 10 },
+            }
+            try gs.people.put(alloc, id, p);
+        }
+        gs.unit(fx.units[0]).?.pilot = fx.person(.pilot);
+        gs.unit(fx.units[0]).?.tech = fx.person(.tech);
         return fx;
     }
 
     /// Remove the inserted entities and undo the company force's funds and
     /// stores, leaving every other entry in order.
     pub fn remove(self: ForeignOutfitForTest, gs: *GameState) void {
+        for (self.people) |id| std.debug.assert(gs.people.orderedRemove(id));
         for (self.units) |id| std.debug.assert(gs.units.orderedRemove(id));
         for (self.hulls) |id| std.debug.assert(gs.hull_instances.orderedRemove(id));
         const company = gs.force(self.force).?;
@@ -242,11 +293,12 @@ pub const ForeignOutfitForTest = struct {
     }
 
     /// A digest of the inserted entities as they stand: the units, their
-    /// lance, and the company force's funds and stores.
+    /// lance, the company's people, and the company force's funds and stores.
     pub fn hash(self: ForeignOutfitForTest, gs: *GameState) u64 {
         const digest = @import("digest.zig");
         var h = std.hash.Wyhash.init(0);
         for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
+        for (self.people) |id| digest.update(&h, gs.person(id).?.*);
         digest.update(&h, gs.force(self.lance).?.*);
         digest.update(&h, gs.force(self.force).?.local_funds);
         digest.update(&h, gs.force(self.force).?.stock);
@@ -595,16 +647,17 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     if (deployed) try std.testing.expect(reports >= 2);
     try std.testing.expectEqual(inserted, fx.hash(a));
     for (fx.units) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(id).?.outfit);
+    for (fx.people) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.person(id).?.outfit);
     fx.remove(a);
     var difference: [128]u8 = undefined;
     try std.testing.expectEqualStrings("", digest.firstStateDifference(a, b, &difference) orelse "");
     try std.testing.expectEqual(digest.stateHash(b), digest.stateHash(a));
 }
 
-test "another outfit's units and forces are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
+test "another outfit's units, forces and people are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
     try expectForeignOutfitIgnoredForTest(7801, false, 45);
 }
 
-test "another outfit's units and forces are untouched and unseen while the player's company is deployed and fights" {
+test "another outfit's units, forces and people are untouched and unseen while the player's company is deployed and fights" {
     try expectForeignOutfitIgnoredForTest(7802, true, 45);
 }

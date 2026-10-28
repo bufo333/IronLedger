@@ -837,7 +837,7 @@ pub const GameState = struct {
     /// Does the outfit hold a prisoner of this house (a trade is possible)?
     pub fn holdsPrisonerOf(self: *GameState, faction: []const u8) bool {
         var it = self.people.iterator();
-        while (it.next()) |e| if (e.value_ptr.status == .pow and std.mem.eql(u8, e.value_ptr.faction, faction)) return true;
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .pow and std.mem.eql(u8, e.value_ptr.faction, faction)) return true;
         return false;
     }
 

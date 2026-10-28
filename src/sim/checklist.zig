@@ -287,7 +287,7 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     var projects: std.ArrayListUnmanaged(ProjectKey) = .empty;
     for (gs.hqs.values()) |*h| for (h.projects.items) |p| try projects.append(alloc, .{ .hq = h.id, .project = p });
     var people: std.ArrayListUnmanaged(PersonState) = .empty;
-    for (gs.people.values()) |p| try people.append(alloc, .{ .id = p.id, .status = p.status });
+    for (gs.people.values()) |p| if (p.ownedByPlayer()) try people.append(alloc, .{ .id = p.id, .status = p.status });
     return .{
         .next_event_id = gs.event_queue.next_id,
         .next_listing_id = gs.next_listing_id,
@@ -515,7 +515,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     {
         var n: u32 = 0;
         var pit = gs.people.iterator();
-        while (pit.next()) |e| if (e.value_ptr.status == .wounded and !e.value_ptr.medbay_admitted) {
+        while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.status == .wounded and !e.value_ptr.medbay_admitted) {
             n += 1;
         };
         if (n > 0 and !gs.auto_admit) try out.append(alloc, .{ .kind = .untreated_wounded, .text = try std.fmt.allocPrint(alloc, "{d} wounded await{s} medbay admission (they don't heal until admitted)", .{ n, if (n == 1) "s" else "" }) });
@@ -526,7 +526,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var pit = gs.people.iterator();
         while (pit.next()) |e| {
             const p = e.value_ptr;
-            if (p.status == .active and !posture.isCompanyDeployed(gs, gs.companyOf(p.assigned_force)) and medical.turnoverRisk(p, day) > 0) restless += 1;
+            if (p.ownedByPlayer() and p.status == .active and !posture.isCompanyDeployed(gs, gs.companyOf(p.assigned_force)) and medical.turnoverRisk(p, day) > 0) restless += 1;
         }
         if (restless > 0) try out.append(alloc, .{ .kind = .restless_crew, .text = try std.fmt.allocPrint(alloc, "{d} restless (morale < {d} or fatigue > {d}, a year in) — they roll to quit on payday: rotate home, grant leave, feed and rest them", .{ restless, t.restless_morale, t.exhausted_fatigue }) });
     }
@@ -676,6 +676,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
             var lit = gs.people.iterator();
             while (lit.next()) |le| {
                 const lp = le.value_ptr;
+                if (!lp.ownedByPlayer()) continue;
                 const gone_day = lp.departed_day orelse continue;
                 if (lp.posted_hq != hq.id or gone_day + 90 < day) continue;
                 if (lp.status != .retired and lp.status != .resigned) continue;
@@ -741,7 +742,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var pit2 = gs.people.iterator();
         while (pit2.next()) |e| {
             const p = e.value_ptr;
-            if (p.status != .active) continue;
+            if (!p.ownedByPlayer() or p.status != .active) continue;
             const age = p.ageYears(day + 90) orelse continue;
             if (age < tp.age_retire) continue;
             n += 1;
@@ -759,7 +760,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var pit = gs.people.iterator();
         while (pit.next()) |pentry| {
             const p = pentry.value_ptr;
-            if (p.status == .wounded and posture.isCompanyHome(gs, gs.companyOf(p.assigned_force)) and gs.homeHqOf(p) == hq_id) wounded_here += 1;
+            if (p.ownedByPlayer() and p.status == .wounded and posture.isCompanyHome(gs, gs.companyOf(p.assigned_force)) and gs.homeHqOf(p) == hq_id) wounded_here += 1;
         }
         const beds = medical.homeBedCapacity(gs, hq_id);
         if (wounded_here > beds) {
@@ -772,7 +773,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     var tit = gs.people.iterator();
     while (tit.next()) |tentry| {
         const t = tentry.value_ptr;
-        if (!t.isAvailable(day)) continue;
+        if (!t.ownedByPlayer() or !t.isAvailable(day)) continue;
         if (!t.role.isTech()) continue;
         if (maintenance.techWeeklyLoadHours(gs, t.id) > maintenance.techWeeklyHoursAvailable(gs, t)) overloaded += 1;
     }

@@ -781,11 +781,12 @@ pub fn execute(gs: *GameState, cmd: Command) Error!Result {
 }
 
 /// Commands are the player's (ARCHITECTURE.md §5 "Ownership"; rules 7, 32):
-/// a payload `UnitId` or `ForceId` naming another outfit's unit or force is
-/// refused as `UnknownUnit` / `UnknownForce`, the refusal an id naming
-/// nothing gets. Every id of either type in the active payload is checked,
-/// directly or inside a payload struct, tagged union (`Site`, `Treasury`)
-/// or optional. Reads only: no state, ID or RNG changes (rules 11–13).
+/// a payload `UnitId`, `ForceId` or `PersonId` naming another outfit's unit,
+/// force or person is refused as `UnknownUnit` / `UnknownForce` /
+/// `UnknownPerson`, the refusal an id naming nothing gets. Every id of these
+/// types in the active payload is checked, directly or inside a payload
+/// struct, tagged union (`Site`, `Treasury`) or optional. Reads only: no
+/// state, ID or RNG changes (rules 11–13).
 fn refuseForeignEntities(gs: *GameState, cmd: Command) Error!void {
     switch (cmd) {
         inline else => |payload| try refuseForeignIn(gs, payload),
@@ -802,6 +803,10 @@ fn refuseForeignIn(gs: *GameState, value: anytype) Error!void {
         if (gs.force(value)) |f| if (!f.ownedByPlayer()) return Error.UnknownForce;
         return;
     }
+    if (T == types.PersonId) {
+        if (gs.person(value)) |p| if (!p.ownedByPlayer()) return Error.UnknownPerson;
+        return;
+    }
     switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |field| try refuseForeignIn(gs, @field(value, field.name)),
         .@"union" => |u| if (u.tag_type != null) switch (value) {
@@ -812,23 +817,23 @@ fn refuseForeignIn(gs: *GameState, value: anytype) Error!void {
     }
 }
 
-/// Whether a command payload of type `T` can carry a `UnitId` or `ForceId`
-/// (the shapes `refuseForeignIn` checks), for the refusal test's coverage.
-fn carriesEntityIdForTest(comptime T: type) bool {
-    if (T == types.UnitId or T == types.ForceId) return true;
+/// Whether a command payload of type `T` can carry an id of one of `ids`
+/// (of the shapes `refuseForeignIn` checks), for the refusal test's coverage.
+fn carriesEntityIdForTest(comptime T: type, comptime ids: []const type) bool {
+    inline for (ids) |Id| if (T == Id) return true;
     return switch (@typeInfo(T)) {
         .@"struct" => |s| inline for (s.fields) |f| {
-            if (carriesEntityIdForTest(f.type)) break true;
+            if (carriesEntityIdForTest(f.type, ids)) break true;
         } else false,
         .@"union" => |u| inline for (u.fields) |f| {
-            if (carriesEntityIdForTest(f.type)) break true;
+            if (carriesEntityIdForTest(f.type, ids)) break true;
         } else false,
-        .optional => |o| carriesEntityIdForTest(o.child),
+        .optional => |o| carriesEntityIdForTest(o.child, ids),
         else => false,
     };
 }
 
-test "every command naming another outfit's unit or force is refused as unknown and changes nothing" {
+test "every command naming another outfit's unit, force or person is refused as unknown and changes nothing" {
     // ARCHITECTURE.md §5 "Ownership"; rules 7, 13, 32.
     const campaign_scripts = @import("campaign_scripts.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7803 }), GameState.init(std.testing.allocator, .{ .seed = 7803 }) };
@@ -898,17 +903,41 @@ test "every command naming another outfit's unit or force is refused as unknown 
         .{ .task_lance = .{ .contract = contract, .operation = operation, .lance = lance, .task = .reserve } },
         .{ .clear_lance_task = .{ .contract = contract, .operation = operation, .lance = lance } },
     };
-    // The table holds exactly one case for every command whose payload can
-    // carry a unit or force id.
-    var covered = std.enums.EnumSet(std.meta.Tag(Command)).initEmpty();
-    for (foreign) |cmd| {
-        try std.testing.expect(!covered.contains(std.meta.activeTag(cmd)));
-        covered.insert(std.meta.activeTag(cmd));
-    }
-    inline for (@typeInfo(Command).@"union".fields) |field| {
-        const tag = @field(std.meta.Tag(Command), field.name);
-        errdefer std.debug.print("command {s}\n", .{field.name});
-        try std.testing.expectEqual(carriesEntityIdForTest(field.type), covered.contains(tag));
+    // Every other id in a person case names the player's own entity, so only
+    // the person can draw the refusal.
+    const player_unit = a.force(a.force(co).?.children.items[0]).?.units.items[0];
+    const person = fx.person(.pilot);
+    const foreign_people = [_]Command{
+        .{ .assign_artillery_crew = .{ .formation = formation, .seat = .gunner, .person = person } },
+        .{ .assign_artillery_tech = .{ .formation = formation, .person = person } },
+        .{ .fire = person },
+        .{ .train_ability = .{ .person = person, .key = "edge" } },
+        .{ .promote = .{ .person = person, .rank = .captain } },
+        .{ .train = .{ .person = person, .skill = .gunnery_mek } },
+        .{ .post_person = .{ .person = person, .hq = a.seat() } },
+        .{ .assign = .{ .unit = player_unit, .slot = .pilot, .person = person } },
+        .{ .triage = .{ .person = person, .priority = 1 } },
+        .{ .leave = .{ .person = person, .days = 1 } },
+        .{ .transfer_person = .{ .person = person, .to_force = co } },
+        .{ .admit = fx.person(.wounded) },
+    };
+    // Each table holds exactly one case for every command whose payload can
+    // carry an id of its kinds.
+    const tables = .{
+        .{ &foreign, &[_]type{ types.UnitId, types.ForceId } },
+        .{ &foreign_people, &[_]type{types.PersonId} },
+    };
+    inline for (tables) |t| {
+        var covered = std.enums.EnumSet(std.meta.Tag(Command)).initEmpty();
+        for (t[0]) |cmd| {
+            try std.testing.expect(!covered.contains(std.meta.activeTag(cmd)));
+            covered.insert(std.meta.activeTag(cmd));
+        }
+        inline for (@typeInfo(Command).@"union".fields) |field| {
+            const tag = @field(std.meta.Tag(Command), field.name);
+            errdefer std.debug.print("command {s}\n", .{field.name});
+            try std.testing.expectEqual(carriesEntityIdForTest(field.type, t[1]), covered.contains(tag));
+        }
     }
     const before = digest.stateHash(a);
     for (foreign) |cmd| {
@@ -920,11 +949,18 @@ test "every command naming another outfit's unit or force is refused as unknown 
         try std.testing.expectError(if (names_unit) Error.UnknownUnit else Error.UnknownForce, execute(a, cmd));
         try std.testing.expectEqual(before, digest.stateHash(a));
     }
-    // One player-id case per payload shape (a bare unit or force, a struct
-    // holding one, a site and a treasury) answers as it does in the twin
-    // without the foreign entities.
-    const player_unit = a.force(a.force(co).?.children.items[0]).?.units.items[0];
+    for (foreign_people) |cmd| {
+        errdefer std.debug.print("command {s}\n", .{@tagName(cmd)});
+        try std.testing.expectError(Error.UnknownPerson, execute(a, cmd));
+        try std.testing.expectEqual(before, digest.stateHash(a));
+    }
+    // One player-id case per payload shape (a bare unit, force or person, a
+    // struct holding one, a site and a treasury) answers as it does in the
+    // twin without the foreign entities.
+    const player_person = a.unit(player_unit).?.pilot;
     const player_cases = [_]Command{
+        .{ .admit = player_person },
+        .{ .triage = .{ .person = player_person, .priority = 1 } },
         .{ .mothball = player_unit },
         .{ .cycle_roe = co },
         .{ .unassign = .{ .unit = player_unit, .slot = .pilot } },

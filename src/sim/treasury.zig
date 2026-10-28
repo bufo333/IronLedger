@@ -282,7 +282,7 @@ fn monthlySalaries(gs: *GameState) types.CBills {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.isOnBooks()) total += p.monthlySalary();
+        if (p.ownedByPlayer() and p.isOnBooks()) total += p.monthlySalary();
     }
     return total;
 }
@@ -302,7 +302,7 @@ pub fn companyMonthlyPayroll(gs: *GameState, company_id: types.ForceId) types.CB
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.isOnBooks() or !toe.personInCompany(gs, p, company_id)) continue;
+        if (!p.ownedByPlayer() or !p.isOnBooks() or !toe.personInCompany(gs, p, company_id)) continue;
         total += p.monthlySalary();
     }
     return total;
