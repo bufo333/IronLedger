@@ -273,13 +273,20 @@ cheap, copyable, and impossible to mix up.
   `forces` and `people` collections and their ID counters, so every accessor
   and every player function that takes an id works on any of them. Player
   scope is one predicate per kind, `Unit.ownedByPlayer`,
-  `Force.ownedByPlayer` and `Person.ownedByPlayer`: every rule, query,
+  `Force.ownedByPlayer` and `Person.ownedByPlayer`: every player rule, query,
   checklist, rating, payroll, morale, retention, turnover, training, rest,
   medical, award, rank, share, staffing, maintenance, repair, carry-bill,
   supply, transfer, artillery crewing, starter and contract walk skips an
-  entity it rejects. Only persistence save and load, the digest, campaign
-  backup and restore, prepared storage copies, `GameState.deinit` and
-  integrity validation see every owner. `commands.execute` refuses a payload
+  entity it rejects. The shared owners NPC policy invokes instead work on
+  the outfit it selects: the manning counts (`personnel.manningNeeds` /
+  `manningHave`) and seating (`crew.autoAssignOrdinary`, `crew.assignSlot`,
+  `personnel.vacateSeats`) act on the company or person they are given, in
+  that company's or person's own outfit, and the daily healing walk
+  (`medical.runDailyHealing`) heals every outfit's wounded, each in its own
+  company's beds and outfit's cover. Beyond those,
+  persistence save and load, the digest, campaign backup and restore,
+  prepared storage copies, `GameState.deinit` and integrity validation see
+  every owner. `commands.execute` refuses a payload
   `UnitId`, `ForceId` or `PersonId` naming another outfit's entity as
   `UnknownUnit` / `UnknownForce` / `UnknownPerson`, the refusal an unknown id
   gets, so no command reaches it. Likewise every query taking a unit, force,

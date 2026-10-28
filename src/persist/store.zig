@@ -659,8 +659,9 @@ const person_v80_steps = [_][:0]const u8{
     "UPDATE setting SET value = 80 WHERE key = 'schema_version'",
 };
 
-/// The schema v80 → v81 steps after the crew reconstruction, in order
-/// (`migrateV80ToV81`): the store and every campaign at v81. No table
+/// The schema v80 → v81 steps, in order (`migrateV80ToV81`): the store and
+/// every campaign at v81, set before the crew reconstruction in the same
+/// transaction so it loads each campaign in the v81 format. No table
 /// changes.
 const crew_v81_steps = [_][:0]const u8{
     "UPDATE campaign SET schema_version = 81",
