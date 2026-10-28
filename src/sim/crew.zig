@@ -160,14 +160,18 @@ pub fn unassignSlot(gs: *GameState, unit_id: types.UnitId, slot: Slot) error{Unk
     }
 }
 
-/// Fill every open pilot/tech slot in a company from its own people
-/// (and the unassigned pool). Returns how many slots remain open.
-fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
+/// Fill every open pilot/tech slot in a company from its own people (and,
+/// for the player's company, the unassigned pool), each seat taking only
+/// people of the company's outfit (`GameState.forceOutfit`;
+/// ARCHITECTURE.md §5 "Ownership"). Returns how many slots remain open.
+/// NPC policy seats a merc company's people through it on a prepared view.
+pub fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
+    const outfit = gs.forceOutfit(company);
     var open: u32 = 0;
     var uit = gs.units.iterator();
     while (uit.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or u.isParked()) continue;
+        if (!std.meta.eql(u.outfit, outfit) or gs.companyOf(u.force) != company or u.isParked()) continue;
 
         // A seat needs filling when empty or its pilot is away; a spent
         // pilot is benched only when someone fresher is free.
@@ -180,7 +184,7 @@ fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
             var found = false;
             while (pit.next()) |pe| {
                 const p = pe.value_ptr;
-                if (!p.ownedByPlayer() or p.role != role or !p.isAvailable(gs.clock.day_index) or p.posted_hq != .none) continue;
+                if (!std.meta.eql(p.outfit, outfit) or p.role != role or !p.isAvailable(gs.clock.day_index) or p.posted_hq != .none) continue;
                 if (gs.companyOf(p.assigned_force) != company and p.assigned_force != .none) continue;
                 if (artillery_crew.isSeated(gs, p.id)) continue;
                 if (pilot_spent and p.isUnfit()) continue; // no better off
@@ -195,7 +199,8 @@ fn autoAssignOrdinary(gs: *GameState, company: types.ForceId) !u32 {
         if (unit_mod.techRoleFor(u.kind)) |role| {
             if (u.tech == .none or !(gs.person(u.tech) orelse continue).isAvailable(gs.clock.day_index)) {
                 const hours = maintenance.hullHours(gs, u);
-                if (maintenance.findFreeTech(gs, role, company, hours) orelse maintenance.findFreeTech(gs, role, .none, hours)) |tid| {
+                // The unassigned pool is the player's.
+                if (maintenance.findFreeTech(gs, role, company, hours) orelse if (outfit == .player) maintenance.findFreeTech(gs, role, .none, hours) else null) |tid| {
                     assignSlot(gs, u.id, .tech, tid) catch {
                         open += 1;
                         continue;
@@ -372,6 +377,26 @@ test "auto-assign benches a spent pilot when a fresher one is free, keeps them w
     _ = try autoAssign(&gs, co);
     try std.testing.expectEqual(fresh, gs.unit(mek).?.pilot);
     try std.testing.expect(gs.pilotSeat(worn) == .none);
+}
+
+test "auto-assign fills every empty pilot seat from free pilots and never moves a seated one" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 122 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
+    const co = try gs.createForce("Alpha", .company, .none);
+    const lance = try gs.createForce("1st", .lance, co);
+    var meks: [3]types.UnitId = undefined;
+    var pilots: [3]types.PersonId = undefined;
+    for (&meks, &pilots) |*mek, *pilot| {
+        mek.* = try gs.addUnit("LCT-1V");
+        gs.unit(mek.*).?.force = lance;
+        pilot.* = try gs.hirePerson("Free", "Pilot", .mekwarrior);
+        gs.person(pilot.*).?.assigned_force = co;
+    }
+    // Three empty seats, three free pilots: each seat keeps the pilot it
+    // takes, so every seat ends crewed by a different pilot.
+    _ = try autoAssign(&gs, co);
+    for (meks, pilots) |mek, pilot| try std.testing.expectEqual(pilot, gs.unit(mek).?.pilot);
 }
 
 test "assignBlock's reason matches crewChoices' dim and the assign command's refusal for the same two blocks" {

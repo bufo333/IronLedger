@@ -505,6 +505,8 @@ pub const Error = error{
     StockOverflow,
     /// No `HullInstanceId` remains for an NPC conventional procurement.
     HullInstanceIdExhausted,
+    /// No `PersonId` remains for a merc company's hire.
+    PersonIdExhausted,
     /// `set_office_staff` with delta < 0 and no one in that role to release.
     NoOneInRole,
     /// `buy_support_hull`: the staple line for that hull kind is not on the

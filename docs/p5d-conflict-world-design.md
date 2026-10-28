@@ -154,11 +154,11 @@ the player's owner.
 | Market purchase / loss replacement | Present (fill-to-target only) | Monthly `runMercLifecycle` (`merc_lifecycle.zig` 237–307), called last in `tick.runMarkets` (`src/sim/tick.zig` 565), buys toward a mek target of `merc_company_hulls_each` (8, `tuning.zon` 506), substitutes vehicles inside that line target, then a bounded aerospace reserve (`selectNpcProcurement` 389–436). Price is debited (`stageBuy`, 585). **Changed by P5d.4b:** the mek and line target is the company's band `merc_band.lineTarget` (16), and vehicles substitute only in bands below `band_4` (§L8). | R9 |
 | Upgrade | **Absent** | The selector returns `null` once targets are met (393); no path sells or swaps a weaker hull for a better one. | R13 |
 | Sales / liquidation | Whole-company only | `planLiquidation` lists every roster hull at a fixed pristine condition (`armor_pct = 100`, `.quality = .f`, no damage) regardless of state (309–344) on dissolution. No partial or cash-pressure sale exists. **Changed by P5d R2:** it lists the hull of every unit of the company, strikes the units off and keeps the empty skeleton. **Changed by P5d R4:** a kept wreck is not listed: its unit is struck off and its hull finalized as the player's unclaimed wreck is (`finalizeDestroyedWreck`). | R10 |
-| Cash / solvency | Partial | Seed and replacement capital is `merc_replacement_cbill_floor` (5,000,000, `tuning.zon` 511; `src/sim/roster_seed.zig` 252; `merc_lifecycle.zig` 374). The field comment says "no income" (`merc_company.zig` 33). No operating cost, payroll or contract income on the grep surface. Insolvency is fieldable BV below `merc_company_insolvency_bv` (2000, `tuning.zon` 508; `src/sim/rivals.zig` 101–104); insolvent or negative-cash companies are dissolved and replaced in the same monthly pass (`merc_lifecycle.zig` 270–289). **Changed by P5d.4b:** seed capital is the company's band `capital_cbills` (20M–75M, `data/tables/merc_bands.zon`); a replacement is founded at `band_1_2` with its capital, and `merc_replacement_cbill_floor` is gone. **Changed by P5d.4c:** insolvency gates OpFor selection only; a company dissolves only on cash below zero **and** `npc_understrength_runway_months` (12) whole months below its band's line since its persisted `understrength_since` (schema v69) **and** no active commitment (C1), with that cause in its log line (§L7). With no NPC cost yet, no company dissolves in ordinary play (C2). | R6 (treasury), R12 (solvency, P6) |
+| Cash / solvency | Partial | Seed and replacement capital is `merc_replacement_cbill_floor` (5,000,000, `tuning.zon` 511; `src/sim/roster_seed.zig` 252; `merc_lifecycle.zig` 374). The field comment says "no income" (`merc_company.zig` 33). No operating cost, payroll or contract income on the grep surface. Insolvency is fieldable BV below `merc_company_insolvency_bv` (2000, `tuning.zon` 508; `src/sim/rivals.zig` 101–104); insolvent or negative-cash companies are dissolved and replaced in the same monthly pass (`merc_lifecycle.zig` 270–289). **Changed by P5d.4b:** seed capital is the company's band `capital_cbills` (20M–75M, `data/tables/merc_bands.zon`); a replacement is founded at `band_1_2` with its capital, and `merc_replacement_cbill_floor` is gone. **Changed by P5d.4c:** insolvency gates OpFor selection only; a company dissolves only on cash below zero **and** `npc_understrength_runway_months` (12) whole months below its band's line since its persisted `understrength_since` (schema v69) **and** no active commitment (C1), with that cause in its log line (§L7). With no NPC cost yet, no company dissolves in ordinary play (C2). **Changed by P5d R5b:** the fieldable-BV insolvency floor and `merc_company_insolvency_bv` are gone; OpFor eligibility reads crewed strength (see "Readiness to fight"). | R6 (treasury), R12 (solvency, P6) |
 | Unpaid acquisition (defect candidate) | Observed | `runNpcBlackMarketDraw` gives active merc companies up to `npc_black_market_draws_per_month` (2, `tuning.zon` 137) unit listings per month (`black_market.zig` 315–382) and `black_market.zig` contains no `cbills` reference, so this owner does not debit the buyer and does not check a roster target. Whether another owner charges it is unverified; P5d.4a proves it with a regression first. **Fixed by P5d.4a:** its regression confirmed the draw left cash unchanged; merc draws now pay the listing price and take only hulls the company needs and can afford. | R9 (the merc draw path goes) |
 | Roster composition at seed | Present (flat) | 12 companies (`merc_company_count`, `tuning.zon` 505), each 8 hulls rolled from the faction pool on `.rosters` (`seedMercCompanies`, `roster_seed.zig` 175–283; `roster_gen.rollFactionPoolOne` returns a mek chassis per its test, `src/gen/roster_gen.zig` 116). Archetypes (11 rows, `data/tables/rival_archetypes.zon`) carry key, name, doctrine, faction side, unit noun and arcs — no size, quality or skull band. **Changed by P5d.4b:** every company has a `band_key`; the 12 companies are seeded in the band table's fixed mix (3/4/3/2), each with 16 hulls (`seedMercCompanies`). **Changed by P5d R2:** each seeded company gets its root company force with four line lances (the last the Recon Lance) and its 16 hulls as `.ready` mek units, four to a lance, the seed composition unchanged. | R2 (units), §L8 (bands kept) |
 | Roster progression | **Absent** | No band, experience, quality or growth field on `MercCompany`; strength changes only by the fill-to-target buy, battle loss/recovery and dissolution. | R13 |
-| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. | R2, R5b |
+| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. **Changed by P5d R5b:** the meks counted are units operational by the player's crewed test (`readiness.unitOperational`: in the line, pilot fit today); eligibility is active and not under strength (`rivals.mercCompanyBelowLine`), and the solvency half is gone; procurement need still counts hulls. | R2, R5b |
 | Air | Partial | A reserve of `merc_company_air_reserve_lances` (1) × `force.lance_size` (4, `src/domain/force.zig` 191) aerospace hulls is bought automatically once the line is full (`merc_lifecycle.zig` 392–393). Not earned; whether NPC aerospace takes part in battles is unverified. | R13 |
 | Artillery | **Absent and refused** | Loading refuses any artillery-catalogue hull in a merc-company roster (`src/sim/artillery.zig` 345–347, 381). **Changed by P5d R2:** the refusal covers a merc company's units through the unit walk. | P5d.4l (D29) |
 | Design intent vs code | Mismatch noted | `docs/p2-conventional-combat-design.md` §NPC Policy (95–109) says NPC "combat, loss, repair, salvage, and persistence call the same P2 rule owners as the player" and assigns the 16-mek target to the later NPC economy increment. The code above has no NPC repair owner. ROADMAP P5d.4 records the owner-approved target: 12 companies, 16 active mechs, 50M C-bills. | R1–R13 |
@@ -1467,6 +1467,34 @@ whose design depends on a different choice is re-planned.
   with a separate architecture plan, because NPC artillery would need
   ownership outside the player-scoped formation records the loader enforces.
   *Alternative:* an abstract artillery battery contributing BV only.
+- **R5b-D1 to R5b-D6 — NPC crews. John's choices (2026-10-28, the R5b
+  plan):** every recommendation.
+  - *R5b-D1 — NPC wounded heal before R6.* By the player's healing owner,
+    scoped to the outfit, as field care: beds from the company's own medics,
+    cover from its own doctors and medics, no supplies drawn from any player
+    site (the empty-dispensary slowdown applies), admitted on the day of the
+    wound by NPC policy. *Alternatives:* no NPC healing until R6; an
+    NPC-only interim rule.
+  - *R5b-D2 — crews for later hulls and losses.* The last stage of the
+    monthly lifecycle pass hires every active company to the player's
+    manning table and reseats it; the wounded hold their row, so only the
+    dead and departed are replaced. *Alternatives:* crews only at seed and
+    founding; crew each bought hull but never replace the dead.
+  - *R5b-D3 — what the player sees.* A quiet log: no NPC person writes a
+    `[medbay]`, `[medical]` or `[award]` line and no NPC death counts in the
+    player's statistics; the AAR is unchanged; the company sheet lists each
+    unit's crew and state; fieldable BV and counts read crewed strength;
+    `(under strength)` replaces `(insolvent)`. *Alternatives:* an AAR
+    enemy-losses block; NPC log lines tagged with the company; nothing new
+    visible.
+  - *R5b-D4 — roles.* Crews, techs, doctors and medics; astechs and admins
+    wait for R7, R6 and R12. *Alternatives:* crews and techs only; the full
+    manning table.
+  - *R5b-D5 — recruit quality.* The player's walk-in roll with no bonus.
+    *Alternative:* a band-scaled experience bonus.
+  - *R5b-D6 — existing campaigns.* A v80 → v81 migration crews every
+    undissolved company from the campaign's retained seed. *Alternative:* no
+    schema step; old saves self-crew at the next 1st.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

@@ -244,6 +244,10 @@ prerequisite for all of it.
   **Delivered** (derived predicate, no schema change; `tuning.generation.merc_company_insolvency_bv`;
   owners `mercCompanyFieldableBv`/`mercCompanyInsolvent` in `src/sim/rivals.zig`;
   `RivalRow.insolvent` read-only on Operations; branch `sim/p3e-7-rival-insolvency`).
+  **Replaced by P5d R5b:** the BV floor, `merc_company_insolvency_bv` and
+  `mercCompanyInsolvent` are gone; OpFor eligibility reads crewed strength
+  (`rivals.mercCompanyBelowLine`), shown as `RivalRow.under_strength`
+  (docs/p5d-conflict-world-design.md R5b).
 
 Sub-increment boundaries, exact schema version numbers, and whether P3e.5/P3e.6 touch the
 frontend boundary (and therefore require the smoke scripts) are fixed at each
@@ -488,6 +492,7 @@ required):
   (`mercCompanyInsolvent` in `src/sim/rivals.zig`), threshold constant
   `tuning.generation.merc_company_insolvency_bv = 2000` (// TUNE), no persisted flag,
   no schema migration; surfaced read-only via `RivalRow.insolvent` on the Operations view.
+  P5d R5b replaced the BV floor with crewed OpFor strength (see P3e.7 above).
 - **P3f (new-company formation and insolvency lifecycle)** later delivered market purchases
   toward full strength, liquidation, and replacement over this entity model. No entity added
   by P3f changes the §8 ownership model.

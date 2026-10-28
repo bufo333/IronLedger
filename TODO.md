@@ -178,9 +178,17 @@ A package has one primary invariant or subsystem outcome.
   departure or reseating clears seats only on the person's own outfit's
   units; no production path creates an NPC person; schema v80 with a chained
   v71–v79 → v80 migration.
-- [ ] P5d R5b NPC crews: pilots and techs as people of the outfit, hired at
-  seed and founding; casualties apply; readiness is the player's crewed
-  readiness. Needs R5a and P2.
+- [x] P5d R5b NPC crews: every merc company hires its crews, techs, doctors
+  and medics as people of its outfit at seed, founding and each monthly pass
+  (the dead and departed replaced, the wounded holding their row), walk-ins
+  with no bonus drawn on `.rivals`, seated by the player's auto-assign rule;
+  enemy hits wound and kill them through the player's per-hit code with no
+  player statistic, payout or log line; their wounded heal by the field rule
+  on their own medics; a dissolved company's people are released; OpFor
+  readiness, fieldable BV and the battle draw read crewed readiness and the
+  BV insolvency floor goes; the company sheet lists crews and `(under
+  strength)` replaces `(insolvent)`; schema v81 with a chained v71–v80 → v81
+  migration crewing every undissolved company from the retained seed.
 - [ ] P5d R6 NPC base HQ: each company's base is an HQ of its outfit with the
   P3 facilities; cash moves to its treasury; reach is its board and arrival
   the player's delivery; `npc_base` and the arrival map go. Needs R2 and P3.

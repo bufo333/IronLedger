@@ -13,6 +13,7 @@ const person_mod = @import("../domain/person.zig");
 const commander_mod = @import("../domain/commander.zig");
 const battle_report = @import("../domain/battle_report.zig");
 const GameState = @import("state.zig").GameState;
+const rng_mod = @import("rng.zig");
 const founding = @import("founding.zig");
 const hq_ops = @import("hq_ops.zig");
 const posture = @import("posture.zig");
@@ -62,7 +63,9 @@ pub fn rollLocation(gs: *GameState, cause: WoundCause) person_mod.InjuryLocation
 /// 3 crippling) at a rolled location. A crippling head or internal wound is
 /// permanent on 2d6 ≤ `tuning.medical.permanent_target` (`.medical` stream).
 /// Returns the wound for the caller's record, or `null` if the person was not
-/// found or was already KIA. Healing starts when the medbay admits them.
+/// found or was already KIA. Healing starts when the medbay admits them. A
+/// merc company's person is admitted at once and earns no award and no log
+/// line, which are the player's.
 pub fn inflict(gs: *GameState, person_id: types.PersonId, cause: WoundCause, severity: u8, why: []const u8) !?battle_report.CrewOutcome.Wound {
     const p = gs.person(person_id) orelse return null;
     if (p.status == .kia) return null;
@@ -76,6 +79,12 @@ pub fn inflict(gs: *GameState, person_id: types.PersonId, cause: WoundCause, sev
     });
     p.status = .wounded;
     p.wound_heal_day = null; // triage again with the new wound
+    // NPC policy admits a merc company's wounded on the day of the wound;
+    // `auto_admit` is the player's setting (ARCHITECTURE.md §5 "Ownership").
+    if (!p.ownedByPlayer()) {
+        p.medbay_admitted = true;
+        return .{ .severity = @min(severity, 3), .location = location, .permanent = permanent };
+    }
     if (!gs.auto_admit) p.medbay_admitted = false;
     _ = try @import("personnel.zig").checkAwards(gs, person_id); // the Wound Badge
     try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medbay] {s} wounded ({s}): {s} {s}{s}", .{
@@ -93,41 +102,41 @@ pub fn severityLabel(severity: u8) []const u8 {
     };
 }
 
-/// Is this person away from their home HQ (deployed, returning, or idling
-/// afield)? Used only for bed routing in `runDailyHealing` (ARCH §9.7).
-fn companyAtField(gs: *GameState, p: *const person_mod.Person) bool {
-    return !posture.isCompanyHome(gs, gs.companyOf(p.assigned_force));
-}
-
 /// Where a fresh wound is treated: a home HQ's hospital, a MASH lance in
 /// the field, or the field with no MASH.
 pub const Care = enum { home, field_mash, field };
 
-/// A company in the field has MASH care when one of its MASH trucks is
+/// A company in the field has MASH care when one of its own MASH trucks is
 /// operational.
 pub fn companyFieldsMash(gs: *GameState, company: types.ForceId) bool {
+    const outfit = gs.forceOutfit(company);
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.ownedByPlayer() and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) return true;
+        if (std.meta.eql(u.outfit, outfit) and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) return true;
     }
     return false;
 }
 
 /// The care a person's wound gets today. Home care only when the company
 /// is physically at its home HQ; returning and idle-afield companies receive
-/// field care (ARCH §9.7).
+/// field care (ARCH §9.7). A merc company has no home HQ, so its people
+/// always get field care (docs/p5d-conflict-world-design.md R5b-D1).
 pub fn careFor(gs: *GameState, p: *const person_mod.Person) Care {
     const company = gs.companyOf(p.assigned_force);
-    if (posture.isCompanyHome(gs, company)) return .home;
+    if (p.ownedByPlayer() and posture.isCompanyHome(gs, company)) return .home;
     return if (companyFieldsMash(gs, company)) .field_mash else .field;
 }
 
-/// Triage & recovery time for a fresh wound. Pass the patient's home HQ
-/// so that home care reads the local hospital and local staff cover (C10 C2).
-pub fn healDays(gs: *GameState, care: Care, home_hq: types.HqId) u32 {
+/// Triage & recovery time for a fresh wound of a person of `outfit`, rolled
+/// on `stream` (the caller's: `.medical` for the player's people, `.rivals`
+/// for NPC policy, docs/p5d-conflict-world-design.md "Implementation
+/// choices"). Pass the patient's home HQ so that home care reads the local
+/// hospital and local staff cover (C10 C2); field care reads the outfit's
+/// own wounded against its own cover.
+pub fn healDays(gs: *GameState, care: Care, home_hq: types.HqId, outfit: types.Outfit, stream: rng_mod.Stream) u32 {
     const m = tuning.medical;
-    var days: u32 = m.heal_base_days + gs.rng.roll2d6(.medical);
+    var days: u32 = m.heal_base_days + gs.rng.roll2d6(stream);
 
     if (care == .home) {
         // Doctor/medic coverage at the home HQ: understaffed when home
@@ -143,13 +152,13 @@ pub fn healDays(gs: *GameState, care: Care, home_hq: types.HqId) u32 {
         const hospital: u8 = if (hq) |h| h.effectiveFacilityLevel(.hospital) else 0;
         if (hospital > 0) days = @intCast(types.applyBp(days, m.hospital_bp));
     } else {
-        // Field: outfit-wide cover check (field patients unchanged).
+        // Field: outfit-wide cover check over the patient's own outfit.
         var wounded: u32 = 0;
         var it = gs.people.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.status == .wounded) wounded += 1;
+            if (std.meta.eql(entry.value_ptr.outfit, outfit) and entry.value_ptr.status == .wounded) wounded += 1;
         }
-        if (wounded > medbayCover(gs)) days = @intCast(types.applyBp(days, m.understaffed_bp));
+        if (wounded > medbayCover(gs, outfit)) days = @intCast(types.applyBp(days, m.understaffed_bp));
         if (care == .field_mash) days = @intCast(types.applyBp(days, m.mash_bp)); // MASH lance forward surgery
     }
 
@@ -164,21 +173,22 @@ pub fn homeBedCapacity(gs: *GameState, hq_id: types.HqId) u32 {
 }
 
 /// Medbay beds for a company afield: 4 per operational MASH truck plus
-/// its medics. Called only for field-posture companies; for home beds use
-/// `homeBedCapacity` per the patient's home HQ.
+/// its medics, both its own outfit's. Called only for field-care
+/// patients; for home beds use `homeBedCapacity` per the patient's home HQ.
 pub fn bedCapacity(gs: *GameState, company: types.ForceId) u32 {
+    const outfit = gs.forceOutfit(company);
     var beds: u32 = 0;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (u.ownedByPlayer() and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) beds += tuning.medical.beds_per_mash;
+        if (std.meta.eql(u.outfit, outfit) and u.kind == .mash and gs.companyOf(u.force) == company and readiness_m.unitOperational(gs, u)) beds += tuning.medical.beds_per_mash;
     }
     // Medics: staffing the MASH trucks, a bed each up to
     // doubling the trucks; without trucks, an aid station of one bed
     // per two medics.
     var medics: u32 = 0;
     var pit = gs.people.iterator();
-    while (pit.next()) |e| if (e.value_ptr.ownedByPlayer() and isActiveMedic(e.value_ptr) and gs.companyOf(e.value_ptr.assigned_force) == company) {
+    while (pit.next()) |e| if (std.meta.eql(e.value_ptr.outfit, outfit) and isActiveMedic(e.value_ptr) and gs.companyOf(e.value_ptr.assigned_force) == company) {
         medics += 1;
     };
     return beds + (if (beds > 0) @min(medics, beds) else medics / 2);
@@ -194,14 +204,15 @@ pub fn isActiveMedic(p: *const person_mod.Person) bool {
     return p.status == .active and p.role == .medic;
 }
 
-/// Outfit-wide medical staff count: one pass using the predicates.
+/// Outfit-wide medical staff count: one pass over `outfit`'s people using
+/// the predicates.
 pub const MedicalStaff = struct { doctors: u32, medics: u32 };
-pub fn medicalStaff(gs: *GameState) MedicalStaff {
+pub fn medicalStaff(gs: *GameState, outfit: types.Outfit) MedicalStaff {
     var st: MedicalStaff = .{ .doctors = 0, .medics = 0 };
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.ownedByPlayer()) continue;
+        if (!std.meta.eql(p.outfit, outfit)) continue;
         if (isActiveDoctor(p)) st.doctors += 1;
         if (isActiveMedic(p)) st.medics += 1;
     }
@@ -222,11 +233,11 @@ pub fn medicalStaffAt(gs: *GameState, hq_id: types.HqId) MedicalStaff {
     return st;
 }
 
-/// How many patients the outfit's active medical staff can cover:
+/// How many patients `outfit`'s active medical staff can cover:
 /// doctors × patients_per_doctor + medics × patients_per_medic (C11c owner).
-pub fn medbayCover(gs: *GameState) u32 {
+pub fn medbayCover(gs: *GameState, outfit: types.Outfit) u32 {
     const m = tuning.medical;
-    const st = medicalStaff(gs);
+    const st = medicalStaff(gs, outfit);
     return st.doctors * m.patients_per_doctor + st.medics * m.patients_per_medic;
 }
 
@@ -240,6 +251,11 @@ pub fn medbayCoverAt(gs: *GameState, hq_id: types.HqId) u32 {
 
 /// medical phase, daily: triage new wounds, discharge the healed, and —
 /// when beds are short — let priority decide whose recovery runs today.
+/// A merc company's wounded heal by the same rules as the player's field
+/// patients (docs/p5d-conflict-world-design.md R5b-D1): field care with its
+/// own beds and cover, admitted by NPC policy without the player's
+/// `auto_admit`, no supplies drawn from any site (the empty-dispensary
+/// slowdown applies), triage rolled on `.rivals`, and no log line.
 pub fn runDailyHealing(gs: *GameState) !void {
     // Leave expires.
     var lit = gs.people.iterator();
@@ -259,12 +275,12 @@ pub fn runDailyHealing(gs: *GameState) !void {
     var pit = gs.people.iterator();
     while (pit.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or p.status != .wounded or p.wound_heal_day == null) continue;
+        if (p.status != .wounded or p.wound_heal_day == null) continue;
         try patients.append(gs.scratch(), .{
             .id = p.id,
             .priority = p.medbay_priority,
             .heal_day = p.wound_heal_day.?,
-            .at_field = companyAtField(gs, p),
+            .at_field = careFor(gs, p) != .home,
             .company = gs.companyOf(p.assigned_force),
             .home_hq = gs.homeHqOf(p),
         });
@@ -301,20 +317,23 @@ pub fn runDailyHealing(gs: *GameState) !void {
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or p.status != .wounded) continue;
+        if (p.status != .wounded) continue;
+        const players = p.ownedByPlayer();
         if (p.wound_heal_day == null) {
             // Nobody heals in a corridor: the player admits the wounded
             // (`admit`), and only then does triage run — unless the medbay
             // runs its own morning round (`gs.auto_admit`).
             if (!p.medbay_admitted) {
-                if (!gs.auto_admit) continue;
+                if (players and !gs.auto_admit) continue;
                 p.medbay_admitted = true;
-                try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medbay] {s} admitted (auto)", .{try p.fullName(gs.allocator())});
+                if (players) try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medbay] {s} admitted (auto)", .{try p.fullName(gs.allocator())});
             }
             // Triage consumes a ton of medical supplies from wherever they
-            // lie; an empty dispensary heals half again as slowly.
-            var days = healDays(gs, careFor(gs, p), gs.homeHqOf(p));
-            if (!gs.takeStock(sites.siteForForce(gs, p.assigned_force), "medical_supplies", 1)) days = @intCast(types.applyBp(days, tuning.medical.no_supplies_bp));
+            // lie; an empty dispensary heals half again as slowly. A merc
+            // company has no stock site of its own.
+            var days = healDays(gs, careFor(gs, p), gs.homeHqOf(p), p.outfit, if (players) .medical else .rivals);
+            const supplied = players and gs.takeStock(sites.siteForForce(gs, p.assigned_force), "medical_supplies", 1);
+            if (!supplied) days = @intCast(types.applyBp(days, tuning.medical.no_supplies_bp));
             if (p.has("iron_man")) days = @max(tuning.medical.iron_man_min_days, @as(u32, @intCast(types.applyBp(days, tuning.medical.iron_man_heal_bp))));
             // A wound with no record behind it (saves before schema v7,
             // event effects): one light internal injury stands in for it.
@@ -340,7 +359,7 @@ pub fn runDailyHealing(gs: *GameState) !void {
                     i += 1;
                 } else _ = p.injuries.orderedRemove(i);
             }
-            try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medical] {s} returns to duty{s}", .{ try p.fullName(gs.allocator()), if (lasting > 0) " — with a permanent injury on the record" else "" });
+            if (players) try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medical] {s} returns to duty{s}", .{ try p.fullName(gs.allocator()), if (lasting > 0) " — with a permanent injury on the record" else "" });
         }
     }
 }
@@ -1423,16 +1442,16 @@ test "healDays owns the wound-recovery formula; home hospital shortens the stay"
     // Knock out hospital by zeroing staff: understaffingSteps = 4 → level 1 -| 4 = 0.
     gs2.hqs.getPtr(seat2).?.staff_assigned = 0;
 
-    const days_hosp = healDays(&gs1, .home, seat1);
-    const days_no_hosp = healDays(&gs2, .home, seat2);
+    const days_hosp = healDays(&gs1, .home, seat1, .player, .medical);
+    const days_no_hosp = healDays(&gs2, .home, seat2, .player, .medical);
     // hospital_bp = 7_000 < 10_000, so home+hospital is shorter than home without one.
     try std.testing.expect(days_hosp < days_no_hosp);
     // Both outcomes meet the floor (heal_min_days).
     try std.testing.expect(days_hosp >= tuning.medical.heal_min_days);
     try std.testing.expect(days_no_hosp >= tuning.medical.heal_min_days);
-    // Consumer: runDailyHealing calls healDays(gs, careFor(gs, p), gs.homeHqOf(p)).
+    // Consumer: runDailyHealing calls healDays(gs, careFor(gs, p), gs.homeHqOf(p), p.outfit, .medical).
     // Verify the floor path: a fast-rolling sequence never dips below heal_min_days.
-    const floor_check = healDays(&gs1, .home, seat1);
+    const floor_check = healDays(&gs1, .home, seat1, .player, .medical);
     try std.testing.expect(floor_check >= tuning.medical.heal_min_days);
     // Owner/consumer agreement: runDailyHealing sets wound_heal_day = today + healDays.
     // Two identical states (same seed, same setup) consume the same .medical stream roll.
@@ -1454,9 +1473,67 @@ test "healDays owns the wound-recovery formula; home hospital shortens the stay"
     const seat_b = gs_b.seat();
     const pid_b = try gs_b.hirePerson("H", "Alfa", .mekwarrior); // same hire advances same non-medical streams
     gs_b.person(pid_b).?.status = .wounded; // wounded_here = 1 matches gs_a at the healDays call
-    const days_b = healDays(&gs_b, .home, seat_b); // same .medical roll and same inputs as gs_a's internal call
+    const days_b = healDays(&gs_b, .home, seat_b, .player, .medical); // same .medical roll and same inputs as gs_a's internal call
     // wound_heal_day = today + days (severity-1 injury: heal_done_day = today + days × 2 / 2 = today + days).
     try std.testing.expectEqual(today_a + days_b, gs_a.person(pid_a).?.wound_heal_day.?);
+}
+
+test "merc companies' wounded heal by the field rule on their own medics' beds, and the player's patient, supplies and cover are the same as without them" {
+    // Asymmetric (rule 71): company X keeps its medics, company Y has none,
+    // each with two wounded crew admitted by NPC policy. Twin B holds the
+    // same campaign with no NPC wounded.
+    const rivals = @import("rivals.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 10301 }), GameState.init(std.testing.allocator, .{ .seed = 10301 }) };
+    defer for (&twins) |*g| g.deinit();
+    var player_patient: types.PersonId = .none;
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        player_patient = try g.hirePerson("Home", "Patient", .mekwarrior);
+        g.person(player_patient).?.status = .wounded;
+        g.person(player_patient).?.medbay_admitted = true;
+        try g.addStock(.{ .hq = g.seat() }, "medical_supplies", 3);
+    }
+    const a = &twins[0];
+    const x = a.merc_companies.keys()[0];
+    const y = a.merc_companies.keys()[1];
+    for (a.people.values()) |p| if (rivals.ownedByMercCompany(p.outfit, y) and p.role == .medic) @import("personnel.zig").commitDeparture(a, p.id, .released);
+    try std.testing.expect(bedCapacity(a, rivals.mercCompanyForce(a, x).?) >= 2);
+    try std.testing.expectEqual(@as(u32, 0), bedCapacity(a, rivals.mercCompanyForce(a, y).?));
+    var patients: [2][2]types.PersonId = undefined;
+    for ([_]types.MercCompanyId{ x, y }, &patients) |company, *pair| {
+        var n: usize = 0;
+        for (a.people.values()) |*p| if (rivals.ownedByMercCompany(p.outfit, company) and p.role == .mekwarrior and n < 2) {
+            // Wounded as `inflict` leaves an NPC person: admitted at once.
+            p.status = .wounded;
+            p.medbay_admitted = true;
+            try p.injuries.append(a.allocator(), .{ .location = .torso, .severity = 1, .incurred_day = a.clock.day_index });
+            pair[n] = p.id;
+            n += 1;
+        };
+    }
+    const cover = medbayCover(a, .player);
+    for (&twins) |*g| try runDailyHealing(g);
+    // The player's patient: the same heal day, the same supplies drawn, the
+    // same cover, with or without the NPC wounded.
+    try std.testing.expectEqual(twins[1].person(player_patient).?.wound_heal_day, a.person(player_patient).?.wound_heal_day);
+    try std.testing.expect(a.person(player_patient).?.wound_heal_day != null);
+    try std.testing.expectEqual(twins[1].stockCount(.{ .hq = twins[1].seat() }, "medical_supplies"), a.stockCount(.{ .hq = a.seat() }, "medical_supplies"));
+    try std.testing.expectEqual(cover, medbayCover(a, .player));
+    try std.testing.expectEqualSlices(u8, &twins[1].rng.encode(.medical), &a.rng.encode(.medical));
+    // Every NPC patient is triaged at once, in the field.
+    var heal_days: [2][2]u32 = undefined;
+    for (patients, &heal_days) |pair, *days| for (pair, days) |id, *day| {
+        try std.testing.expectEqual(Care.field, careFor(a, a.person(id).?));
+        day.* = a.person(id).?.wound_heal_day.?;
+    };
+    // Three more days: X's patients hold beds and their day stands; Y's
+    // have none and slip a day each day.
+    for (0..3) |_| {
+        a.clock.advance();
+        try runDailyHealing(a);
+    }
+    for (patients[0], heal_days[0]) |id, day| try std.testing.expectEqual(day, a.person(id).?.wound_heal_day.?);
+    for (patients[1], heal_days[1]) |id, day| try std.testing.expectEqual(day + 3, a.person(id).?.wound_heal_day.?);
 }
 
 test "returning company's wounded draw field beds, not home beds (C10-A2, ARCH §9.7)" {

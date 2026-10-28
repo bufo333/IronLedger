@@ -61,14 +61,14 @@ printf '%s\n' \
   'artillery' \
   'artillery 1' \
   'attacharty 1 co:61' \
-  'seat 1 commander 198' \
+  'seat 1 commander 642' \
   'detacharty 1' \
   'seat 1 gunner clear' \
   'artytech 1 1' \
-  'artytech 1 199' \
+  'artytech 1 643' \
   'artytech 1 clear' \
   'reloadarty 1 badname' \
-  'artytech 1 199' \
+  'artytech 1 643' \
   'reloadarty 1 long_tom' \
   'artytech 1 clear' \
   'repairarty badid' \

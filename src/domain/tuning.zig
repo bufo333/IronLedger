@@ -813,10 +813,6 @@ pub const Tuning = struct {
         /// multiplied by force.lance_size by the procurement selector
         /// (docs/p2-conventional-combat-design.md §NPC Policy). // TUNE
         merc_company_air_reserve_lances: u8,
-        /// Minimum fieldable BV a world merc company must retain to be selected as a
-        /// contract OpFor; below it the company is insolvent/inactive
-        /// (docs/p3c-economy-design.md §4 "Rival insolvency", §8.G). // TUNE
-        merc_company_insolvency_bv: i64,
         /// Whole calendar months a world merc company may stay below its
         /// band's line before it can dissolve (docs/p5d-conflict-world-design.md
         /// §L7 "Dissolution": the owner-approved 12-month runway). // TUNE

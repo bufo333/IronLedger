@@ -814,12 +814,15 @@ and the TUI:
 - `people(filter)` and `personRecord(id)`
 - `leaderboard` (all NPC merc companies sorted by C-bills, with a `base`
   column after the company naming its base world, owned hulls and fieldable
-  BV; each row carries a `LeaderboardRow.id` the Desk Reports hub uses to
-  open the detail sheet)
+  BV of crewed units only; a company under strength has an amber name; each
+  row carries a `LeaderboardRow.id` the Desk Reports hub uses to open the
+  detail sheet)
 - `mercCompanyDetail(id)` (read-only lines: identity, base, location and
-  ready day — "ready" or its date — lifecycle, treasury, fieldable BV, hull
-  roster with each hull still travelling to the base tagged `(en route,
-  arrives …)`, linked rival standing)
+  ready day — "ready" or its date — lifecycle, treasury, fieldable BV of
+  crewed units tagged `(under strength)` below the band's line, hull roster
+  with each hull still travelling to the base tagged `(en route, arrives …)`
+  and each unit's crew and its state — `fit`, `wounded`, `unavailable` or
+  `no crew` — linked rival standing)
 - `artilleryFormationRows` (typed `ArtilleryFormationRow` list: `.id`, `.text`
   with quality, hull id, placement, crew and readiness, `.hull`, the
   `.placement` tag and the attached `.company`; used by the Forces artillery

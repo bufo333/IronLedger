@@ -164,14 +164,16 @@ pub fn hoursForSkill(base_hours: u32, skill: u8) u32 {
     return @intCast(@max(1, types.applyBp(@as(i64, base_hours), bp)));
 }
 
-/// Weekly hours a tech already carries across assigned hulls.
+/// Weekly hours a tech already carries across assigned hulls of the tech's
+/// own outfit (the player's for an unknown id).
 pub fn techWeeklyLoadHours(gs: *GameState, tech_id: types.PersonId) u32 {
     var hours: u32 = 0;
     const tech = gs.person(tech_id);
+    const outfit: types.Outfit = if (tech) |t| t.outfit else .player;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or u.tech != tech_id or u.isParked()) continue;
+        if (!std.meta.eql(u.outfit, outfit) or u.tech != tech_id or u.isParked()) continue;
         hours += if (tech) |t| techWeeklyHoursFor(gs, t, u) else hullHours(gs, u);
     }
     for (gs.artillery_formations.values()) |*f| {
@@ -182,8 +184,9 @@ pub fn techWeeklyLoadHours(gs: *GameState, tech_id: types.PersonId) u32 {
 }
 
 /// Effective hours a tech can spend this week: the budget, scaled by the
-/// astech team available in their company (`astechs_per_tech_full_rate`
-/// per tech = full rate, none = `tech_no_team_bp`).
+/// astech team of their own outfit available in their company
+/// (`astechs_per_tech_full_rate` per tech = full rate, none =
+/// `tech_no_team_bp`).
 pub fn techWeeklyHoursAvailable(gs: *GameState, tech: *const person_mod.Person) u32 {
     const company = gs.companyOf(tech.assigned_force);
     const pool_site = if (tech.posted_hq != .none) types.Site{ .hq = tech.posted_hq } else gs.defaultSite();
@@ -192,7 +195,7 @@ pub fn techWeeklyHoursAvailable(gs: *GameState, tech: *const person_mod.Person) 
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or !personnel.availableForDuty(p, gs.clock.day_index) or gs.companyOf(p.assigned_force) != company) continue;
+        if (!std.meta.eql(p.outfit, tech.outfit) or !personnel.availableForDuty(p, gs.clock.day_index) or gs.companyOf(p.assigned_force) != company) continue;
         if (company == .none and !artillery_crew.personPresent(gs, p, pool_site)) continue;
         if (p.role == .astech) astechs += 1;
         if (p.role.isTech()) techs += 1;
@@ -210,15 +213,17 @@ pub fn techWeeklyHoursAvailable(gs: *GameState, tech: *const person_mod.Person) 
     return @intCast(types.applyBp(@as(types.CBills, tech.weekly_hours), team_bp));
 }
 
-/// A free tech of the right role in the same company (or any, if
-/// `company` is .none) with hours to spare.
+/// A free tech of the right role and of the company's outfit
+/// (`GameState.forceOutfit`) in the same company (or any of the player's,
+/// if `company` is .none) with hours to spare.
 pub fn findFreeTech(gs: *GameState, role: person_mod.Role, company: types.ForceId, hours_needed: u32) ?types.PersonId {
+    const outfit = gs.forceOutfit(company);
     var best: ?types.PersonId = null;
     var best_spare: u32 = 0;
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or p.role != role or !personnel.availableForDuty(p, gs.clock.day_index) or p.posted_hq != .none or artillery_crew.isSeated(gs, p.id)) continue;
+        if (!std.meta.eql(p.outfit, outfit) or p.role != role or !personnel.availableForDuty(p, gs.clock.day_index) or p.posted_hq != .none or artillery_crew.isSeated(gs, p.id)) continue;
         if (!artillery_crew.personPresent(gs, p, sites.siteForForce(gs, company))) continue;
         if (company != .none and gs.companyOf(p.assigned_force) != company) continue;
         const avail = techWeeklyHoursAvailable(gs, p);

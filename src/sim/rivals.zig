@@ -20,6 +20,7 @@ const force = @import("../domain/force.zig");
 const unit = @import("../domain/unit.zig");
 const tuning = @import("../domain/tuning.zig").t;
 const npc_base = @import("npc_base.zig");
+const readiness = @import("readiness.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -113,8 +114,10 @@ pub fn mercCompanyHullsForTest(gs: *const GameState, alloc: std.mem.Allocator, i
 /// Give merc company `id` its skeleton when it has none
 /// (`toe.npcCompanySkeleton` at its band, the replacement band when it
 /// names none), then one pristine `.ready` unit per hull of `hulls`, in
-/// order, placed as the producers place them. Every hull is a stored hull
-/// instance. For tests that build companies by hand.
+/// order, placed as the producers place them, each seated with a fit crew
+/// member of the company (`unit.crewRoleFor`, regular skills, no draw).
+/// Every hull is a stored hull instance. For tests that build companies by
+/// hand.
 pub fn giveMercCompanyHullsForTest(gs: *GameState, id: types.MercCompanyId, hulls: []const types.HullInstanceId) !void {
     const toe = @import("toe.zig");
     const company = mercCompanyForce(gs, id) orelse blk: {
@@ -131,7 +134,12 @@ pub fn giveMercCompanyHullsForTest(gs: *GameState, id: types.MercCompanyId, hull
         units.units[0].outfit = .{ .merc_company = id };
         units.units[0].hull_instance_id = hull;
         gs.commitUnitBatch(units);
-        try toe.placeUnitInCompany(gs, units.units[0].id, company);
+        const uid = units.units[0].id;
+        try toe.placeUnitInCompany(gs, uid, company);
+        const crew = try gs.hirePerson("Test", "Crew", unit.crewRoleFor(gs.unit(uid).?.kind));
+        gs.person(crew).?.outfit = .{ .merc_company = id };
+        gs.person(crew).?.assigned_force = gs.unit(uid).?.force;
+        gs.unit(uid).?.pilot = crew;
     }
 }
 
@@ -145,56 +153,56 @@ pub fn takeMercCompanyHullForTest(gs: *GameState, id: types.MercCompanyId, hull:
     return error.TestUnexpectedResult;
 }
 
-/// A merc company's hull counts toward its strength: the unit stands in the
-/// line (`Unit.standsInLine`) and, when `fieldable_only`, its hull is not
-/// still travelling to the base (`npc_base.hullFieldable`). Hull only, no
-/// crew, until crews replace it with the player's crewed
-/// `readiness.unitOperational`.
-fn countsTowardStrength(gs: *const GameState, u: *const unit.Unit, fieldable_only: bool) bool {
-    if (!u.standsInLine()) return false;
-    return !fieldable_only or npc_base.hullFieldable(gs, u.hull_instance_id, gs.clock.day_index);
+/// A merc company's unit counts toward its fighting strength today: it is
+/// operational by the player's crewed test (`readiness.unitOperational`: it
+/// stands in the line and its pilot is available) and its hull is not still
+/// travelling to the base (`npc_base.hullFieldable`;
+/// docs/p5d-conflict-world-design.md §L1, R5b). Fieldable BV, the fieldable
+/// counts and the battle draw read it.
+pub fn countsTowardStrength(gs: *GameState, u: *const unit.Unit) bool {
+    if (!readiness.unitOperational(gs, u)) return false;
+    return npc_base.hullFieldable(gs, u.hull_instance_id, gs.clock.day_index);
 }
 
 /// Single named owner: sum of chassis BV over a merc company's units that
-/// stand in the line and that it can field today (`npc_base.hullFieldable`:
-/// none still travelling to its base) (docs/p3c-economy-design.md §4, §8.G;
-/// docs/p5d-conflict-world-design.md §L1; rule 20/24). Hull only, no crew,
-/// until crews replace it with the player's crewed
-/// `readiness.unitOperational`. 0 for an id that owns no unit. Pure, no
-/// allocation, no I/O.
+/// count toward its strength today (`countsTowardStrength`: crewed and
+/// fit, none still travelling to its base) (docs/p3c-economy-design.md §4,
+/// §8.G; docs/p5d-conflict-world-design.md §L1, R5b; rule 20/24). 0 for an
+/// id that owns no unit. Pure, no allocation, no I/O.
 pub fn mercCompanyFieldableBv(gs: *GameState, id: types.MercCompanyId) i64 {
     var total: i64 = 0;
     for (gs.units.values()) |*u| {
-        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u, true)) continue;
+        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u)) continue;
         const ch = chassis_mod.find(u.chassis_key) orelse continue;
         total += @as(i64, ch.bv);
     }
     return total;
 }
 
-/// Single named owner: a merc company is insolvent when it has its company
-/// force (`mercCompanyForce`) and its fieldable BV is below the insolvency
-/// threshold (docs/p3c-economy-design.md §4 "Rival insolvency", §8.G; rule
-/// 20/24). Every campaign company has its force, so a company with no hulls
-/// is insolvent; an id with no force is not.
-pub fn mercCompanyInsolvent(gs: *GameState, id: types.MercCompanyId) bool {
-    return mercCompanyForce(gs, id) != null and
-        mercCompanyFieldableBv(gs, id) < tuning.generation.merc_company_insolvency_bv;
+/// Single owner of "is merc company `id` under strength today" (rule 20):
+/// the crewed meks it can field today (`mercCompanyFieldableCounts`) fall
+/// short of its band's line (`mercCompanyUnderstrength`), or its `band_key`
+/// names no band (rule 1). The strength half of OpFor eligibility; the
+/// leaderboard, the detail sheet and the Operations rival row show it
+/// (docs/p5d-conflict-world-design.md R5b-D3). An id with no company counts
+/// as under strength. Pure.
+pub fn mercCompanyBelowLine(gs: *GameState, id: types.MercCompanyId) bool {
+    const mc = gs.merc_companies.getPtr(id) orelse return true;
+    const band = merc_band.find(mc.band_key) orelse return true;
+    return mercCompanyUnderstrength(band, mercCompanyFieldableCounts(gs, id));
 }
 
 /// Single owner of "may this merc company be a contract OpFor" (rule 20).
-/// Eligible iff active (dissolved_day == 0), solvent (!mercCompanyInsolvent),
-/// and the active meks it can field today (`mercCompanyFieldableCounts`)
-/// reach its band's `merc_band.lineTarget` (docs/p5d-conflict-world-design.md
-/// §L1, §L8, D23). Vehicles and aerospace hulls contribute BV but never
-/// satisfy mek readiness. A company with no units, or whose
-/// `band_key` names no band, is under strength → ineligible (rule 1).
+/// Eligible iff active (dissolved_day == 0) and not under strength
+/// (`mercCompanyBelowLine`: its crewed, fieldable meks reach its band's
+/// `merc_band.lineTarget`; docs/p5d-conflict-world-design.md §L1, §L8,
+/// D23, R5b). Vehicles and aerospace hulls contribute BV but never satisfy
+/// mek readiness. A company with no units, or whose `band_key` names no
+/// band, is under strength → ineligible (rule 1).
 pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool {
     const mc = gs.merc_companies.getPtr(id) orelse return false;
     if (mc.dissolved_day != 0) return false;
-    if (mercCompanyInsolvent(gs, id)) return false;
-    const band = merc_band.find(mc.band_key) orelse return false;
-    return !mercCompanyUnderstrength(band, mercCompanyFieldableCounts(gs, id));
+    return !mercCompanyBelowLine(gs, id);
 }
 
 /// Single owner of "is a merc company of `band` with `counts` below its line"
@@ -239,31 +247,31 @@ pub const MercHullCounts = struct {
     }
 };
 
-/// Count a merc company's units that stand in the line, by chassis kind,
-/// those whose hull is still travelling to its base included: the
-/// procurement need, the understrength record and the dissolution runway
-/// read owned strength, so a hull in transit fills its slot and is not
-/// bought twice. Hull only, no crew, until crews replace it with the
-/// player's crewed `readiness.unitOperational`. Other kinds and unknown
-/// chassis are not counted; an id that owns no unit counts zero. Pure.
+/// Count a merc company's units that stand in the line (`Unit.standsInLine`),
+/// by chassis kind, crewed or not and those whose hull is still travelling
+/// to its base included: the procurement need, the understrength record
+/// and the dissolution runway read owned hulls, so a hull in transit or
+/// waiting for a crew fills its slot and is not bought twice. Other kinds
+/// and unknown chassis are not counted; an id that owns no unit counts
+/// zero. Pure.
 pub fn mercCompanyHullCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
-    return countHulls(gs, id, false);
-}
-
-/// Count a merc company's units it can field today, by chassis kind:
-/// `mercCompanyHullCounts` less the units whose hull is still travelling to
-/// its base (`npc_base.hullFieldable`; docs/p5d-conflict-world-design.md §L1
-/// "not fieldable before"). Hull only, no crew, until crews replace it with
-/// the player's crewed `readiness.unitOperational`. OpFor readiness reads
-/// it. Pure.
-pub fn mercCompanyFieldableCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
-    return countHulls(gs, id, true);
-}
-
-fn countHulls(gs: *const GameState, id: types.MercCompanyId, fieldable_only: bool) MercHullCounts {
     var counts: MercHullCounts = .{};
     for (gs.units.values()) |*u| {
-        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u, fieldable_only)) continue;
+        if (!ownedByMercCompany(u.outfit, id) or !u.standsInLine()) continue;
+        const chassis = chassis_mod.find(u.chassis_key) orelse continue;
+        counts.add(chassis.kind);
+    }
+    return counts;
+}
+
+/// Count a merc company's units that count toward its strength today
+/// (`countsTowardStrength`: crewed, fit and not still travelling to its
+/// base; docs/p5d-conflict-world-design.md §L1 "not fieldable before", R5b),
+/// by chassis kind. OpFor readiness reads it. Pure.
+pub fn mercCompanyFieldableCounts(gs: *GameState, id: types.MercCompanyId) MercHullCounts {
+    var counts: MercHullCounts = .{};
+    for (gs.units.values()) |*u| {
+        if (!ownedByMercCompany(u.outfit, id) or !countsTowardStrength(gs, u)) continue;
         const chassis = chassis_mod.find(u.chassis_key) orelse continue;
         counts.add(chassis.kind);
     }
@@ -436,7 +444,7 @@ pub fn instantiateRivals(gs: *GameState, c: *contract_mod.Contract, id_start: u3
             // encounters = 1 is set by generateRival
         }
         // Draw a merc company from the world pool (docs/p3c-economy-design.md §8.B).
-        // Only eligible companies (active, solvent, at full strength) are candidates
+        // Only eligible companies (active, at full crewed strength) are candidates
         // (P3f.4): count-then-pick to preserve RNG-draw count and selection order
         // (rules 1, 7, 11-13).
         // Guard: leave .none when no eligible company exists (no partial truth, rule 1).
@@ -910,7 +918,7 @@ test "instantiateRivals: empty merc-company pool leaves merc_company_id none" {
     }
 }
 
-test "mercCompanyFieldableBv: sums the chassis BV of units in the line; excludes a destroyed unit; 0 for a company with no units" {
+test "mercCompanyFieldableBv: sums the chassis BV of crewed units in the line; excludes a destroyed unit and an uncrewed or wounded crew's; 0 for a company with no units" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 99 });
     defer gs.deinit();
@@ -928,14 +936,14 @@ test "mercCompanyFieldableBv: sums the chassis BV of units in the line; excludes
     try gs.hull_instances.put(alloc, h2, .{ .id = h2, .base_key = "JR7-D" });
     try gs.hull_instances.put(alloc, h3, .{ .id = h3, .base_key = "PXH-1" });
 
-    // mc1's three units, one per hull.
+    // mc1's three crewed units, one per hull.
     var roster: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try roster.append(alloc, h1);
     try roster.append(alloc, h2);
     try roster.append(alloc, h3);
     try giveMercCompanyHullsForTest(&gs, mc1, roster.items);
 
-    // All active: expect 432 + 875 + 1041 = 2348.
+    // All active and crewed: expect 432 + 875 + 1041 = 2348.
     try std.testing.expectEqual(@as(i64, 2348), mercCompanyFieldableBv(&gs, mc1));
 
     // h1's unit is destroyed — out of the line, its BV drops out: 875 + 1041 = 1916.
@@ -944,56 +952,73 @@ test "mercCompanyFieldableBv: sums the chassis BV of units in the line; excludes
     };
     try std.testing.expectEqual(@as(i64, 1916), mercCompanyFieldableBv(&gs, mc1));
 
+    // h2's crew is wounded, h3's seat empty: neither fields, though both
+    // hulls still stand in the line and count toward procurement.
+    for (gs.units.values()) |*u| {
+        if (u.hull_instance_id == h2) gs.person(u.pilot).?.status = .wounded;
+        if (u.hull_instance_id == h3) u.pilot = .none;
+    }
+    try std.testing.expectEqual(@as(i64, 0), mercCompanyFieldableBv(&gs, mc1));
+    try std.testing.expectEqual(@as(usize, 2), mercCompanyHullCounts(&gs, mc1).meks);
+    try std.testing.expectEqual(@as(usize, 0), mercCompanyFieldableCounts(&gs, mc1).meks);
+
     // No units → 0.
     try std.testing.expectEqual(@as(i64, 0), mercCompanyFieldableBv(&gs, mc2));
 }
 
-test "mercCompanyInsolvent: threshold boundary; an id with no company force is solvent" {
-    const a = std.testing.allocator;
-    var gs = GameState.init(a, .{ .seed = 100 });
+test "a company at its line loses OpFor eligibility when a line mek's crew is wounded, killed or absent, and regains it when they heal or are replaced; its hulls still meet procurement need" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 100 });
     defer gs.deinit();
-    const alloc = gs.allocator();
+    const id: types.MercCompanyId = @enumFromInt(1);
+    const band = merc_band.find("band_3").?;
+    const line = merc_band.lineTarget(band);
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .archetype_key = "enemy_raiders", .unit_name = "Line Co", .faction_key = "DC", .band_key = band.key });
+    for (0..line) |i| {
+        const hull: types.HullInstanceId = @enumFromInt(10 + @as(u32, @intCast(i)));
+        try gs.hull_instances.put(gs.allocator(), hull, .{ .id = hull, .base_key = "LCT-1V" });
+        try giveMercCompanyHullsForTest(&gs, id, &.{hull});
+    }
+    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, id));
+    const first = for (gs.units.values()) |*u| {
+        if (ownedByMercCompany(u.outfit, id)) break u.id;
+    } else unreachable;
+    const pilot = gs.unit(first).?.pilot;
 
-    const mc_absent: types.MercCompanyId = @enumFromInt(1); // no company force — solvent
-    const mc_insolvent: types.MercCompanyId = @enumFromInt(2); // units with BV < threshold
-    const mc_solvent: types.MercCompanyId = @enumFromInt(3); // units with BV >= threshold
-    for ([_]types.MercCompanyId{ mc_insolvent, mc_solvent }) |id| try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Solvency Co", .faction_key = "DC", .band_key = "band_4" });
+    // Wounded: below the line until the wound heals.
+    gs.person(pilot).?.status = .wounded;
+    try std.testing.expect(mercCompanyBelowLine(&gs, id));
+    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    gs.person(pilot).?.status = .active;
+    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
 
-    // mc_insolvent: one hull with LCT-1V (BV=432) — well below 2000.
-    const h1: types.HullInstanceId = @enumFromInt(10);
-    try gs.hull_instances.put(alloc, h1, .{ .id = h1, .base_key = "LCT-1V" });
-    var r_insolvent: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-    try r_insolvent.append(alloc, h1);
-    try giveMercCompanyHullsForTest(&gs, mc_insolvent, r_insolvent.items);
+    // On leave (absent) for a day: below the line.
+    gs.person(pilot).?.leave_until_day = gs.clock.day_index + 1;
+    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    gs.person(pilot).?.leave_until_day = null;
 
-    // mc_solvent: three hulls with LCT-1V+JR7-D+PXH-1 = 432+875+1041 = 2348 ≥ 2000.
-    const h2: types.HullInstanceId = @enumFromInt(11);
-    const h3: types.HullInstanceId = @enumFromInt(12);
-    const h4: types.HullInstanceId = @enumFromInt(13);
-    try gs.hull_instances.put(alloc, h2, .{ .id = h2, .base_key = "LCT-1V" });
-    try gs.hull_instances.put(alloc, h3, .{ .id = h3, .base_key = "JR7-D" });
-    try gs.hull_instances.put(alloc, h4, .{ .id = h4, .base_key = "PXH-1" });
-    var r_solvent: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-    try r_solvent.append(alloc, h2);
-    try r_solvent.append(alloc, h3);
-    try r_solvent.append(alloc, h4);
-    try giveMercCompanyHullsForTest(&gs, mc_solvent, r_solvent.items);
-
-    // No company force → not insolvent (solvent by convention).
-    try std.testing.expect(!mercCompanyInsolvent(&gs, mc_absent));
-    // Below threshold → insolvent.
-    try std.testing.expect(mercCompanyInsolvent(&gs, mc_insolvent));
-    // At or above threshold (2348 >= 2000) → not insolvent.
-    try std.testing.expect(!mercCompanyInsolvent(&gs, mc_solvent));
+    // Killed: the seat clears and stays below the line until a crew member
+    // takes it.
+    _ = try @import("personnel.zig").depart(&gs, pilot, .kia, 0, "");
+    try std.testing.expectEqual(types.PersonId.none, gs.unit(first).?.pilot);
+    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    // The uncrewed hull still fills its line slot for procurement: nothing
+    // is bought twice for want of a pilot.
+    try std.testing.expect(!mercCompanyNeedsHull(band, mercCompanyHullCounts(&gs, id), .mek));
+    const replacement = try gs.hirePerson("New", "Crew", .mekwarrior);
+    gs.person(replacement).?.outfit = .{ .merc_company = id };
+    gs.person(replacement).?.assigned_force = gs.unit(first).?.force;
+    gs.unit(first).?.pilot = replacement;
+    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
 }
 
-test "instantiateRivals: an insolvent merc company is not selected; a solvent one is" {
+test "instantiateRivals: a merc company under strength is not selected; one at full crewed strength is" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 77 });
     defer gs.deinit();
     const alloc = gs.allocator();
 
-    // Company A: one unit with BV=432 (one LCT-1V) — insolvent (< 2000) and under strength.
+    // Company A: one crewed unit (one LCT-1V) — under strength.
     const mc_a: types.MercCompanyId = @enumFromInt(1);
     const mc_b: types.MercCompanyId = @enumFromInt(2);
 
@@ -1015,8 +1040,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
     try ra.append(alloc, ha);
     try giveMercCompanyHullsForTest(&gs, mc_a, ra.items);
 
-    // Company B: holds its band's line target — solvent and at full strength (eligible).
-    // Use LCT-1V for each hull; total BV = 432 per hull (well above 2000).
+    // Company B: holds its band's line target, crewed — at full strength (eligible).
     try gs.merc_companies.put(alloc, mc_b, merc_company_mod.MercCompany{
         .id = mc_b,
         .archetype_key = "enemy_raiders",
@@ -1048,7 +1072,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
     };
     try instantiateRivals(&gs, &c, 1);
 
-    // Every attached rival must link to the eligible company (B), never the insolvent one (A).
+    // Every attached rival must link to the eligible company (B), never the one under strength (A).
     try std.testing.expect(gs.rivals.count() > 0);
     var it = gs.rivals.iterator();
     while (it.next()) |entry| {
@@ -1058,7 +1082,7 @@ test "instantiateRivals: an insolvent merc company is not selected; a solvent on
     }
 }
 
-test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; insolvent=false; under-strength=false" {
+test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=false; uncrewed=false; under-strength=false" {
     // Rule 20/67: focused table test for the single OpFor eligibility owner.
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 42 });
@@ -1069,7 +1093,7 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
     const n = merc_band.lineTarget(band);
     try std.testing.expectEqual(@as(usize, 16), n);
 
-    // mc_active_full: dissolved_day==0, solvent, n active meks → eligible.
+    // mc_active_full: dissolved_day==0, n crewed active meks → eligible.
     const mc_full: types.MercCompanyId = @enumFromInt(1);
     try gs.merc_companies.put(alloc, mc_full, merc_company_mod.MercCompany{
         .id = mc_full,
@@ -1111,27 +1135,32 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
     }
     try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_dissolved));
 
-    // mc_insolvent: has units but BV < threshold → insolvent → ineligible.
-    const mc_insolvent: types.MercCompanyId = @enumFromInt(3);
-    try gs.merc_companies.put(alloc, mc_insolvent, merc_company_mod.MercCompany{
-        .id = mc_insolvent,
+    // mc_uncrewed: n meks in the line, none crewed → under strength → ineligible.
+    const mc_uncrewed: types.MercCompanyId = @enumFromInt(3);
+    try gs.merc_companies.put(alloc, mc_uncrewed, merc_company_mod.MercCompany{
+        .id = mc_uncrewed,
         .archetype_key = "enemy_raiders",
-        .unit_name = "Insolvent Co",
+        .unit_name = "Uncrewed Co",
         .faction_key = "DC",
         .dissolved_day = 0,
         .band_key = band.key,
     });
     {
-        // One hull with LCT-1V (BV=432) — well below insolvency threshold 2000.
-        const hid: types.HullInstanceId = @enumFromInt(300);
-        try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
         var r: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-        try r.append(alloc, hid);
-        try giveMercCompanyHullsForTest(&gs, mc_insolvent, r.items);
+        for (0..n) |i| {
+            const hid: types.HullInstanceId = @enumFromInt(300 + @as(u32, @intCast(i)));
+            try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
+            try r.append(alloc, hid);
+        }
+        try giveMercCompanyHullsForTest(&gs, mc_uncrewed, r.items);
+        for (gs.units.values()) |*u| if (ownedByMercCompany(u.outfit, mc_uncrewed)) {
+            u.pilot = .none;
+        };
     }
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_insolvent));
+    try std.testing.expectEqual(n, mercCompanyHullCounts(&gs, mc_uncrewed).meks);
+    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_uncrewed));
 
-    // mc_under: active, solvent, but n-1 active meks → under-strength → ineligible.
+    // mc_under: active, but n-1 crewed active meks → under-strength → ineligible.
     const mc_under: types.MercCompanyId = @enumFromInt(4);
     try gs.merc_companies.put(alloc, mc_under, merc_company_mod.MercCompany{
         .id = mc_under,
@@ -1142,7 +1171,7 @@ test "mercCompanyEligibleAsOpFor: active+band-target=true; dissolved=false; inso
         .band_key = band.key,
     });
     {
-        // n-1 meks: solvent but under-strength.
+        // n-1 meks: under-strength.
         var r: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
         for (0..n - 1) |i| {
             const hid: types.HullInstanceId = @enumFromInt(400 + @as(u32, @intCast(i)));

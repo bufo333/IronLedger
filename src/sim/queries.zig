@@ -3081,8 +3081,11 @@ pub const manning_cols: []const table.Col = &.{ .{ .name = "role" }, .{ .name = 
 
 /// The manning table phrased (`personnel.manningLines` decides it): have,
 /// need, open and why, with the tech-hours line on the tech rows.
-pub fn manning(alloc: Alloc, gs: *GameState, company: types.ForceId) ![]ManningRow {
+pub fn manning(alloc: Alloc, gs: *GameState, company_id: types.ForceId) ![]ManningRow {
     const personnel = @import("personnel.zig");
+    // The manning owners read any outfit's company; the player's view reads
+    // another outfit's as none.
+    const company = playerCompanyId(gs, company_id);
     const hours = personnel.techHours(gs, company);
     var out: std.ArrayListUnmanaged(ManningRow) = .empty;
     for (personnel.manningLines(gs, company)) |n| {
@@ -7049,8 +7052,10 @@ pub const LeaderboardRow = struct {
 
 /// Every merc company as one sortable row, sorted by cbills descending:
 /// its base world's name (`npc_base.companyBase`), its owned hull count and
-/// its fieldable BV. Insolvent active companies carry an amber tag.
-/// `CorruptSave` for a base that names no world. Pure, arena-allocated.
+/// its fieldable BV, crewed units only (`rivals.mercCompanyFieldableBv`).
+/// A company under strength (`rivals.mercCompanyBelowLine`) carries an
+/// amber name. `CorruptSave` for a base that names no world. Pure,
+/// arena-allocated.
 pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
     var out: std.ArrayListUnmanaged(LeaderboardRow) = .empty;
     var it = gs.merc_companies.iterator();
@@ -7060,8 +7065,8 @@ pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
         var hull_count: usize = 0;
         for (gs.units.values()) |u| hull_count += @intFromBool(rivals_m.ownedByMercCompany(u.outfit, mc.id));
         const bv = rivals_m.mercCompanyFieldableBv(gs, mc.id);
-        const insolvent = rivals_m.mercCompanyInsolvent(gs, mc.id);
-        const name_cell = if (insolvent)
+        const under_strength = rivals_m.mercCompanyBelowLine(gs, mc.id);
+        const name_cell = if (under_strength)
             try std.fmt.allocPrint(alloc, "{{a}}{s}{{/}}", .{try table.plain(alloc, mc.unit_name)})
         else
             try table.plain(alloc, mc.unit_name);
@@ -7096,10 +7101,21 @@ pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
     return out.toOwnedSlice(alloc);
 }
 
+/// The state of a hull's crew on a merc company's sheet: fit for duty today
+/// (`Person.isAvailable`), wounded, otherwise unavailable, or no crew in the
+/// seat (docs/p5d-conflict-world-design.md R5b-D3).
+pub fn crewStateText(seated: ?*const person_mod.Person, today: u32) []const u8 {
+    const p = seated orelse return "{c}no crew{/}";
+    if (p.isAvailable(today)) return "{g}fit{/}";
+    return if (p.status == .wounded) "{a}wounded{/}" else "{a}unavailable{/}";
+}
+
 /// Detail sheet for one merc company: identity, base, current world and
-/// ready day, lifecycle, treasury, strength, hull roster with each hull
-/// still travelling to the base tagged with its arrival
-/// (`npc_base.enRouteUntil`), and linked rival standing when present.
+/// ready day, lifecycle, treasury, strength (crewed fieldable BV, tagged
+/// `(under strength)` by `rivals.mercCompanyBelowLine`), hull roster with
+/// each hull still travelling to the base tagged with its arrival
+/// (`npc_base.enRouteUntil`) and each unit's crew and its state
+/// (`crewStateText`), and linked rival standing when present.
 /// Returns markup lines suitable for a scrolling sheet modal. `CorruptSave`
 /// for a base or current world that names no world.
 pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) ![]const []const u8 {
@@ -7125,9 +7141,8 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     // Treasury and strength.
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  treasury    {s}", .{try money(alloc, mc.cbills)}));
     const bv = rivals_m.mercCompanyFieldableBv(gs, id);
-    const insolvent = rivals_m.mercCompanyInsolvent(gs, id);
-    const ins_tag: []const u8 = if (insolvent) "  {c}(insolvent){/}" else "";
-    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  fieldable   {s} BV{s}", .{ try money(alloc, bv), ins_tag }));
+    const strength_tag: []const u8 = if (rivals_m.mercCompanyBelowLine(gs, id)) "  {c}(under strength){/}" else "";
+    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  fieldable   {s} BV{s}", .{ try money(alloc, bv), strength_tag }));
     // Hull roster breakdown: the company's units, in campaign unit order.
     if (rivals_m.mercCompanyForce(gs, id) != null) {
         var hull_count: usize = 0;
@@ -7142,7 +7157,8 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
                 try std.fmt.allocPrint(alloc, " {{a}}(en route, arrives {s}){{/}}", .{try clock_mod.etaText(alloc, arrive_day, today)})
             else
                 "";
-            try lines.append(alloc, try std.fmt.allocPrint(alloc, "    {s}{s}", .{ u.chassis_key, status_tag }));
+            const crew_cell = if (gs.person(u.pilot)) |p| try std.fmt.allocPrint(alloc, "{s}  {s}", .{ try personText(alloc, p), crewStateText(p, today) }) else crewStateText(null, today);
+            try lines.append(alloc, try std.fmt.allocPrint(alloc, "    {s}{s}  {s}", .{ u.chassis_key, status_tag, crew_cell }));
         }
     }
     // Linked rival standing.
@@ -7279,6 +7295,54 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
     gs.merc_companies.getPtr(id).?.home_planet_key = "nowhere";
     try std.testing.expectError(error.CorruptSave, leaderboard(a, &gs));
     try std.testing.expectError(error.CorruptSave, mercCompanyDetail(a, &gs, id));
+}
+
+test "the merc company sheet lists each unit's crew and state, and the leaderboard and sheet read crewed strength, under strength tagged" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 44 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const alloc = gs.allocator();
+    const id: types.MercCompanyId = @enumFromInt(1);
+    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Delta Guard", .faction_key = "DC", .band_key = "band_3", .home_planet_key = "luthien" });
+    const keys = [_][]const u8{ "SHD-2H", "LCT-1V", "JR7-D" };
+    for (keys, 0..) |key, i| {
+        const hid: types.HullInstanceId = @enumFromInt(1 + i);
+        try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = key, .owner = .{ .merc_company = id } });
+        try rivals_m.giveMercCompanyHullsForTest(&gs, id, &.{hid});
+    }
+    // The first unit's crew is fit, the second's wounded, the third seat empty.
+    var units: [3]*@import("../domain/unit.zig").Unit = undefined;
+    var n: usize = 0;
+    for (gs.units.values()) |*u| if (rivals_m.ownedByMercCompany(u.outfit, id)) {
+        units[n] = u;
+        n += 1;
+    };
+    const fit = gs.person(units[0].pilot).?;
+    gs.person(units[1].pilot).?.status = .wounded;
+    const wounded_name = try personText(a, gs.person(units[1].pilot).?);
+    units[2].pilot = .none;
+
+    const lines = try mercCompanyDetail(a, &gs, id);
+    const has = struct {
+        fn line(all: []const []const u8, want: []const u8) bool {
+            for (all) |l| if (std.mem.indexOf(u8, l, want) != null) return true;
+            return false;
+        }
+    }.line;
+    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "SHD-2H  {s}  {{g}}fit{{/}}", .{try personText(a, fit)})));
+    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "LCT-1V  {s}  {{a}}wounded{{/}}", .{wounded_name})));
+    try std.testing.expect(has(lines, "JR7-D  {c}no crew{/}"));
+    // Only the fit crew's hull fields: one mek, well below band_3's line.
+    const fielded: i64 = chassis_mod.find("SHD-2H").?.bv;
+    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "fieldable   {s} BV  {{c}}(under strength){{/}}", .{try money(a, fielded)})));
+    const rows = try leaderboard(a, &gs);
+    try std.testing.expectEqual(id, rows[0].id);
+    try std.testing.expectEqualStrings("3", rows[0].cells[7]);
+    try std.testing.expectEqualStrings(try moneyShort(a, fielded), rows[0].cells[8]);
+    try std.testing.expect(std.mem.startsWith(u8, rows[0].cells[1], "{a}"));
+    try std.testing.expectEqual(rivals_m.mercCompanyBelowLine(&gs, id), std.mem.startsWith(u8, rows[0].cells[1], "{a}"));
 }
 
 // ------------------------------------------------------------ REPL views
@@ -9194,9 +9258,10 @@ pub const RivalRow = struct {
     last_cause: table.Raw,
     /// True when this rival recurs from a prior contract.
     recurring: bool,
-    /// True when the linked world merc company is insolvent (fieldable BV < threshold);
-    /// read-only (P3e.7). False when no merc company is linked.
-    insolvent: bool,
+    /// True when the linked world merc company is under strength
+    /// (`rivals.mercCompanyBelowLine`, the strength half of OpFor
+    /// eligibility); read-only. False when no merc company is linked.
+    under_strength: bool,
 };
 
 /// One attached officer arc row in the Operations view (P4i).
@@ -9437,7 +9502,7 @@ pub fn contractOperations(alloc: Alloc, gs: *GameState, contract_id: types.Contr
             .encounters = rv.encounters,
             .last_cause = .{ .raw = rv.last_cause },
             .recurring = rv.recurring,
-            .insolvent = if (rv.merc_company_id == .none) false else rivals_m.mercCompanyInsolvent(gs, rv.merc_company_id),
+            .under_strength = if (rv.merc_company_id == .none) false else rivals_m.mercCompanyBelowLine(gs, rv.merc_company_id),
         });
     }
 
@@ -10076,18 +10141,19 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     try std.testing.expectEqual(@as(u16, 2), rr.encounters);
     try std.testing.expect(rr.recurring);
     try std.testing.expectEqualStrings("Smith Raiders", rr.unit_name.raw);
-    // merc_company_id is .none on the seeded rival → insolvent must be false (P3e.7 consumer agreement).
-    try std.testing.expect(!rr.insolvent);
+    // merc_company_id is .none on the seeded rival → under_strength is false.
+    try std.testing.expect(!rr.under_strength);
 
-    // P3e.7 consumer agreement: a rival linked to an insolvent company reports insolvent == true.
+    // A rival linked to a company below its line reports under_strength,
+    // the strength half of OpFor eligibility.
     const cid3: types.ContractId = @enumFromInt(3);
     const rid3: types.RivalId = @enumFromInt(3);
     const mc_ins: types.MercCompanyId = @enumFromInt(1);
 
-    // Seed a company whose one unit has BV=432 (LCT-1V) < threshold 2000 → insolvent.
+    // Seed a company with one crewed mek, short of band_3's line.
     const hins: types.HullInstanceId = @enumFromInt(50);
     try gs.hull_instances.put(gs.allocator(), hins, .{ .id = hins, .base_key = "LCT-1V" });
-    if (!gs.merc_companies.contains(mc_ins)) try gs.merc_companies.put(gs.allocator(), mc_ins, .{ .id = mc_ins, .unit_name = "Insolvent Co", .faction_key = "DC", .band_key = "band_3" });
+    if (!gs.merc_companies.contains(mc_ins)) try gs.merc_companies.put(gs.allocator(), mc_ins, .{ .id = mc_ins, .unit_name = "Short Co", .faction_key = "DC", .band_key = "band_3" });
     var r_ins: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     try r_ins.append(gs.allocator(), hins);
     try rivals_m.giveMercCompanyHullsForTest(&gs, mc_ins, r_ins.items);
@@ -10119,7 +10185,26 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     });
     const ops3 = try contractOperations(arena.allocator(), &gs, cid3);
     try std.testing.expectEqual(@as(usize, 1), ops3.rivals.len);
-    try std.testing.expect(ops3.rivals[0].insolvent); // linked company is below threshold
+    try std.testing.expect(ops3.rivals[0].under_strength);
+    try std.testing.expect(!rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
+    // Its line filled with crewed meks: at strength, and eligible.
+    const line = @import("../domain/merc_band.zig").lineTarget(@import("../domain/merc_band.zig").find("band_3").?);
+    for (1..line) |i| {
+        const hid: types.HullInstanceId = @enumFromInt(50 + i);
+        try gs.hull_instances.put(gs.allocator(), hid, .{ .id = hid, .base_key = "LCT-1V" });
+        try rivals_m.giveMercCompanyHullsForTest(&gs, mc_ins, &.{hid});
+    }
+    const ops4 = try contractOperations(arena.allocator(), &gs, cid3);
+    try std.testing.expect(!ops4.rivals[0].under_strength);
+    try std.testing.expect(rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
+    // A wounded crew member puts it back under strength.
+    for (gs.units.values()) |u| if (rivals_m.ownedByMercCompany(u.outfit, mc_ins)) {
+        gs.person(u.pilot).?.status = .wounded;
+        break;
+    };
+    const ops5 = try contractOperations(arena.allocator(), &gs, cid3);
+    try std.testing.expect(ops5.rivals[0].under_strength);
+    try std.testing.expect(!rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
 }
 
 test "contractOperations: OfficerRow populated for arc contract with an attached officer arc (P4i)" {
@@ -12500,8 +12585,11 @@ test "every player view reads the same with another outfit's units, forces and p
         _ = try g.addUnit("CGT-3");
         _ = try g.addUnit("SHD-2H");
     }
-    // Every person so far is the player's, and none is ever removed.
-    const player_hired = twins[0].next_person_id - 1;
+    // The player's people so far; none is ever removed. The production merc
+    // companies' crews share the person counter.
+    var player_hired: usize = 0;
+    for (twins[0].people.values()) |p| player_hired += @intFromBool(p.ownedByPlayer());
+    try std.testing.expect(player_hired < twins[0].next_person_id - 1);
     const fx = try campaign_scripts.ForeignOutfitForTest.insert(&twins[0]);
     try std.testing.expectEqual(fx, campaign_scripts.ForeignOutfitForTest.reserve(&twins[1]));
     const g0 = &twins[0];

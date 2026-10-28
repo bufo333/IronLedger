@@ -840,6 +840,7 @@ pub fn errorText(err: anyerror) []const u8 {
         error.StorageFull => "the destination cannot hold that tonnage",
         error.StockOverflow => "stock quantity would exceed the maximum counter — the stores are full",
         error.HullInstanceIdExhausted => "no hull instance IDs remain — nothing was changed",
+        error.PersonIdExhausted => "no person IDs remain — nothing was changed",
         error.CompanyDeployed => "that company is deployed — hire at an HQ hall and `xfer person <id> co:N` to send people out to it",
         error.NotReachable => "outside your influence rings and beachhead bands",
         error.CapacityFull => "that HQ has no free company slot — a field HQ hosts none (HQ screen: T raises it to regional); a regional HQ hosts one",

@@ -949,6 +949,14 @@ pub const GameState = struct {
         return .none;
     }
 
+    /// The outfit a force belongs to (ARCHITECTURE.md §5 "Ownership"); the
+    /// player's for `.none` or an unknown id, the pool the player's
+    /// unassigned people and hulls stand in.
+    pub fn forceOutfit(self: *GameState, force_id: types.ForceId) types.Outfit {
+        const f = self.forces.getPtr(force_id) orelse return .player;
+        return f.outfit;
+    }
+
     /// The contract a company is currently out on (transit or active).
     pub fn deploymentContract(self: *GameState, company_id: types.ForceId) ?*contract_mod.Contract {
         if (company_id == .none) return null;
@@ -1136,11 +1144,14 @@ pub const GameState = struct {
         return &self.refit_plans.items[self.refit_plans.items.len - 1];
     }
 
-    /// The player hull a pilot currently sits in.
+    /// The hull a pilot currently sits in, among the units of the pilot's
+    /// own outfit (a unit's seats hold only its outfit's people,
+    /// ARCHITECTURE.md §5 "Ownership"); the player's for an unknown id.
     pub fn pilotSeat(self: *GameState, person_id: types.PersonId) types.UnitId {
+        const outfit: types.Outfit = if (self.people.getPtr(person_id)) |p| p.outfit else .player;
         var it = self.units.iterator();
         while (it.next()) |entry| {
-            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.pilot == person_id) return entry.value_ptr.id;
+            if (std.meta.eql(entry.value_ptr.outfit, outfit) and entry.value_ptr.pilot == person_id) return entry.value_ptr.id;
         }
         return .none;
     }

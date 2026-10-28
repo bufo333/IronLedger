@@ -189,7 +189,11 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 ///
 /// Every seeded company gets its skeleton (`toe.npcCompanySkeleton`) and one
 /// pristine `.ready` unit of its outfit per pool hull, placed in pool order
-/// by `toe.placementDestination`; they draw no RNG. Each company's founding
+/// by `toe.placementDestination`; they draw no RNG. Then every company
+/// hires its crews, techs and medical staff and seats its units
+/// (`merc_lifecycle.prepareCrews`; docs/p5d-conflict-world-design.md R5b):
+/// on .rivals after the bases pass, in company-id order, each company's
+/// manning rows in table order. Each company's founding
 /// line is logged in company-id order (`merc_lifecycle.foundingLine`).
 pub fn seedMercCompanies(gs: *GameState) !void {
     const alloc = gs.allocator();
@@ -340,6 +344,18 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     try gs.hull_instances.ensureUnusedCapacity(alloc, total_hulls);
     try gs.hull_ownership_history.ensureUnusedCapacity(alloc, total_hulls);
     const holdings = try prepareNpcHoldings(gs, scratch, built_companies[0..count], roster_lists[0..count], built_hulls);
+    // Crews (.rivals), after every other draw (`merc_lifecycle.prepareCrews`):
+    // company-id order, then each company's manning rows in table order.
+    var company_ids: [max_merc_companies]types.MercCompanyId = undefined;
+    for (built_companies[0..count], company_ids[0..count]) |company, *id| id.* = company.id;
+    const crews = try merc_lifecycle.prepareCrews(gs, scratch, alloc, .{
+        .units = &gs.units,
+        .forces = &gs.forces,
+        .new_forces = holdings.forces.forces,
+        .new_units = holdings.units.units,
+        .unit_companies = holdings.company_forces,
+    }, &rng_copy, company_ids[0..count], &.{});
+    try gs.people.ensureUnusedCapacity(alloc, crews.hires.len);
     var founding_lines: [max_merc_companies][]const u8 = undefined;
     for (built_companies[0..count], founding_lines[0..count]) |company, *line| {
         line.* = try merc_lifecycle.foundingLine(scratch, company);
@@ -369,6 +385,7 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     }
 
     commitNpcHoldings(gs, holdings);
+    merc_lifecycle.commitCrews(gs, crews);
     gs.commitLogBatch(log);
 
     // Update counters last (infallible).
@@ -790,10 +807,20 @@ test "seedMercCompanies: determinism and stream isolation" {
     const battle_before_2 = gs2.rng.random(.battle).int(u64);
     try std.testing.expectEqual(battle_before_1, battle_before_2);
 
+    const streams_before = gs1.rng;
     try seedMercCompanies(&gs1);
     try seedMercCompanies(&gs2);
 
     try std.testing.expectEqual(digest.stateHash(&gs1), digest.stateHash(&gs2));
+
+    // Seeding, its crews included, draws on .rivals and .rosters alone.
+    var crews: usize = 0;
+    for (gs1.people.values()) |p| crews += @intFromBool(!p.ownedByPlayer());
+    try std.testing.expect(crews > 0);
+    for (std.enums.values(@import("rng.zig").Stream)) |stream| {
+        if (stream == .rivals or stream == .rosters) continue;
+        try std.testing.expectEqualSlices(u8, &streams_before.encode(stream), &gs1.rng.encode(stream));
+    }
 
     // Stream isolation: seeding on .rivals and .rosters must not perturb
     // .generation or .battle draws.

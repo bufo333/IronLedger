@@ -45,17 +45,22 @@ pub fn hireFromSpec(gs: *GameState, spec: person_gen.GeneratedPerson) !types.Per
 /// Allocate a generated personnel record without consuming an ID or RNG.
 /// The caller reserves the people map before an allocation-free insertion.
 pub fn prepareHireFromSpec(gs: *GameState, spec: person_gen.GeneratedPerson) !person_mod.Person {
+    return prepareHireIn(gs.allocator(), gs.clock.day_index, spec);
+}
+
+/// `prepareHireFromSpec` with its storage in `alloc`, hired on `day`: NPC
+/// policy stages a merc company's hires in its transaction's storage.
+pub fn prepareHireIn(alloc: std.mem.Allocator, day: u32, spec: person_gen.GeneratedPerson) !person_mod.Person {
     const role = spec.role;
-    const alloc = gs.allocator();
     var p: person_mod.Person = .{
         .id = @enumFromInt(0), // overwritten by commitPerson
         .first_name = try alloc.dupe(u8, spec.first),
         .last_name = try alloc.dupe(u8, spec.last),
         .role = role,
-        .recruited_day = gs.clock.day_index,
+        .recruited_day = day,
     };
     if (spec.callsign) |c| p.callsign = try alloc.dupe(u8, c);
-    p.setBirthdayFromAge(gs.clock.day_index, spec.age);
+    p.setBirthdayFromAge(day, spec.age);
 
     // Set the generated experience band.
     const s = role.skillSlots();
@@ -272,17 +277,29 @@ fn vacateSeats(gs: *GameState, person_id: types.PersonId) void {
 /// Someone leaves the outfit: status set, every seat vacated, and
 /// the departure payout posted to the outfit as payroll ("severance") —
 /// `share_bp` of the full amount (a firing pays half, a notice or a
-/// retirement all of it). Returns what was paid.
+/// retirement all of it). Returns what was paid. A merc company's person
+/// is paid nothing and nothing is posted: NPC payroll is not modelled
+/// (docs/p5d-conflict-world-design.md P2, R12).
 pub fn depart(gs: *GameState, person_id: types.PersonId, status: person_mod.Status, share_bp: types.Bp, note: []const u8) !types.CBills {
     const p = gs.person(person_id) orelse return 0;
-    const owed = severanceOwed(gs, person_id, share_bp);
-    const posting = try gs.prepareTreasuryPosting(.outfit, .{ .day = gs.clock.day_index, .amount = -owed, .category = .payroll, .company = gs.companyOf(p.assigned_force), .note = note });
+    const posting: ?GameState.PreparedTreasuryPosting = if (p.ownedByPlayer()) try gs.prepareTreasuryPosting(.outfit, .{ .day = gs.clock.day_index, .amount = -severanceOwed(gs, person_id, share_bp), .category = .payroll, .company = gs.companyOf(p.assigned_force), .note = note }) else null;
+    commitDeparture(gs, person_id, status);
+    const prepared = posting orelse return 0;
+    const owed = -prepared.txn.amount;
+    if (owed > 0) gs.commitTreasuryPosting(prepared);
+    return owed;
+}
+
+/// The part of a departure that cannot fail (`depart` without its payout):
+/// status and departure day set, every seat vacated (`vacateSeats`), HQ
+/// staffing refreshed. NPC policy releases a dissolved merc company's
+/// people through it at commit.
+pub fn commitDeparture(gs: *GameState, person_id: types.PersonId, status: person_mod.Status) void {
+    const p = gs.person(person_id) orelse return;
     p.status = status;
     p.departed_day = gs.clock.day_index;
     vacateSeats(gs, person_id);
     hq_ops.refreshHqStaffing(gs);
-    if (owed > 0) gs.commitTreasuryPosting(posting);
-    return owed;
 }
 
 /// How far from ready a company is for an offer: the points the
@@ -314,10 +331,12 @@ pub fn isPooledRole(role: person_mod.Role) bool {
     return role == .astech or role == .medic;
 }
 
-/// What a company needs in every role, from its hulls on hand and in
-/// transit to it: `company_gen.staffNeeds` is the table, this counts the
-/// hulls it is read for.
+/// What a company needs in every role, from its outfit's hulls on hand and
+/// in transit to it: `company_gen.staffNeeds` is the table, this counts the
+/// hulls it is read for. A merc company's need is read the same way over
+/// its own units (ARCHITECTURE.md §5 "Ownership").
 pub fn manningNeeds(gs: *GameState, company: types.ForceId) [14]Need {
+    const outfit = gs.forceOutfit(company);
     var meks: u32 = 0;
     var vehicles: u32 = 0;
     var platoons: u32 = 0;
@@ -326,7 +345,7 @@ pub fn manningNeeds(gs: *GameState, company: types.ForceId) [14]Need {
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (!u.ownedByPlayer() or u.status == .destroyed) continue;
+        if (!std.meta.eql(u.outfit, outfit) or u.status == .destroyed) continue;
         var ours = gs.companyOf(u.force) == company;
         if (!ours) for (gs.unit_transfers.items) |t| if (t.unit == u.id and t.to_company == company) {
             ours = true;
@@ -436,13 +455,16 @@ pub fn techHours(gs: *GameState, company: types.ForceId) TechHours {
     return .{ .needed = needed, .have = have };
 }
 
-/// People of `role` on a company's books (active or wounded).
+/// People of `role` of the company's outfit on its books (active or
+/// wounded): the wounded hold their row, so only the dead and departed are
+/// replaced.
 pub fn manningHave(gs: *GameState, company: types.ForceId, role: person_mod.Role) u32 {
+    const outfit = gs.forceOutfit(company);
     var have: u32 = 0;
     var pit = gs.people.iterator();
     while (pit.next()) |e| {
         const p = e.value_ptr;
-        if (!p.ownedByPlayer() or p.role != role or !p.isOnBooks()) continue;
+        if (!std.meta.eql(p.outfit, outfit) or p.role != role or !p.isOnBooks()) continue;
         if (gs.companyOf(p.assigned_force) == company) have += 1;
     }
     return have;
@@ -581,10 +603,11 @@ pub fn commitContractTour(gs: *GameState, company: types.ForceId, prepared: Prep
 }
 
 /// Hand out every award whose threshold a person has crossed. Returns how many
-/// were pinned on.
+/// were pinned on. Awards are the player's: a merc company's person earns
+/// none (ARCHITECTURE.md §5 "Ownership").
 pub fn checkAwards(gs: *GameState, person_id: types.PersonId) !u32 {
     const p = gs.person(person_id) orelse return 0;
-    if (!p.isOnBooks()) return 0;
+    if (!p.ownedByPlayer() or !p.isOnBooks()) return 0;
     var n: u32 = 0;
     for (award_mod.table) |a| {
         if (p.hasAward(a.key)) continue;

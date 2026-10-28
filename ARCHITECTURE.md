@@ -291,7 +291,27 @@ cheap, copyable, and impossible to mix up.
   person's seats only on units of that person's outfit. HQs are the
   player's (R6 gives them an owner), so another outfit's unit holds no
   berth, its force no commander or supplying HQ, and its person no HQ
-  posting. No production path puts a person on another outfit's books.
+  posting.
+  **A merc company's crews are its people** (docs/p5d-conflict-world-design.md
+  R5b). Seeding, every founding and every monthly lifecycle pass hire each
+  active company's open manning rows of crews (`unit.crewRoleFor`), techs,
+  doctors and medics (`merc_lifecycle.npcHiresRole`; no astechs or admins)
+  through the player's owners (`personnel.manningNeeds` / `manningHave`,
+  which count the wounded, so only the dead and departed are replaced) and
+  seat them by the player's auto-assign rule (`crew.autoAssignOrdinary`), all
+  on the company's own outfit (`merc_lifecycle.prepareCrews`, inside the
+  lifecycle's one commit). Each hire is the player's walk-in roll with no
+  bonus, drawn on `.rivals`; there is no signing bonus, payroll, turnover,
+  training, rest, rank, share or award for them (R12 and later). Enemy hits
+  wound and kill them through the player's per-hit casualty code: a KIA
+  vacates its seat on its own unit only, counts in no player statistic and is
+  paid no severance (`personnel.depart`), and their wounds, returns to duty
+  and awards write no campaign-log line. NPC policy admits a merc company's
+  wounded at once, and they heal by the player's field-care rule
+  (`medical.runDailyHealing`): their own company's beds and its outfit's
+  cover, no player site's stock (the empty-dispensary slowdown applies),
+  triage rolled on `.rivals`. A dissolved company's people are released
+  (`personnel.commitDeparture`) with no posting.
   **A merc company's hulls are its units.** Every merc company, dissolved
   ones included, holds one root company force of its outfit from its founding
   (`toe.npcCompanySkeleton`): named for the company, with its band's line
@@ -320,10 +340,13 @@ cheap, copyable, and impossible to mix up.
   them off, the skeleton staying. Units are created in
   purchase order and removed with an ordered removal, so a company's units in
   `GameState.units` order are its hulls in the order every NPC draw sees
-  them. The strength predicates (`rivals.mercCompanyHullCounts`,
-  `mercCompanyFieldableCounts`, `mercCompanyFieldableBv`) count a unit that
-  stands in the line (`Unit.standsInLine`): hull only, no crew, until crews
-  give NPC units the player's crewed `readiness.unitOperational`.
+  them. Owned strength (`rivals.mercCompanyHullCounts`: procurement need,
+  the understrength record and the dissolution runway) counts a unit that
+  stands in the line (`Unit.standsInLine`), crewed or not, so a hull is never
+  bought twice for want of a pilot. Fighting strength
+  (`mercCompanyFieldableCounts`, `mercCompanyFieldableBv`, OpFor eligibility
+  and the battle draw) counts only a unit operational by the player's crewed
+  test (`readiness.unitOperational`: in the line, its pilot fit today).
 - **Contract** — type (one of the 12 AtB types below), employer, enemy,
   planet, dates, financial terms, assigned company, required force size,
   score/success state, generated scenario & event schedule. Every offer and
@@ -1327,22 +1350,23 @@ COLUMN NOT NULL DEFAULT` migrations (docs/p3f-faction-loop-design.md §2.3, §3)
 Those historical upgrades do not establish supported save formats; support is
 governed by [contract rule 51](docs/engineering-contract.md#51-save-format-support-is-explicit).
 
-**Merc-company insolvency (P3e.7).** A world merc company whose fieldable
-battle value — the sum of chassis BV across its units that stand in the line
-and that it can field today, none still travelling to its base (below) — falls below `tuning.generation.merc_company_insolvency_bv` is inactive and
-can no longer be selected as the OpFor for a new arc contract. The predicate
-is derived, not persisted (no schema change); it is re-evaluated on each read
-and prevents selection for a new arc contract. It is not permanent: the monthly
-merc lifecycle buys eligible market hulls toward full strength, and the paid
-black-market draw can add further hulls the company still needs. Insolvency
-gates OpFor selection only; it never dissolves a company. Every merc company,
-active or dissolved, holds its company force from its creation on, and a
-skeleton with no units is a real, durable state, so a company with no hulls —
-including a replacement that bought nothing — is insolvent and ineligible
-until it buys back. The two single rule owners are
-`mercCompanyFieldableBv` and `mercCompanyInsolvent` in `src/sim/rivals.zig`.
-The insolvency filter is enforced in `instantiateRivals`
-and surfaced read-only on the Operations rivals block via `RivalRow.insolvent`
+**Merc-company OpFor eligibility (P5d R5b).** A world merc company may be
+selected as the OpFor for a new arc contract only while it is active and not
+under strength: the crewed meks it can field today — units operational by
+the player's crewed test, none still travelling to its base (below) — reach
+its band's line (`rivals.mercCompanyBelowLine`, the strength half of
+`mercCompanyEligibleAsOpFor`; docs/p5d-conflict-world-design.md §L1, §L8,
+R5b). The predicate is derived, not persisted, and re-evaluated on each
+read. It is not permanent: a wounded crew member heals, the monthly crew pass
+replaces the dead and crews new hulls, and the lifecycle buy and the paid
+black-market draw add hulls the company still needs. It gates OpFor selection
+only; it never dissolves a company. Every merc company, active or dissolved,
+holds its company force from its creation on, and a skeleton with no units is
+a real, durable state, so a company with no hulls — including a replacement
+that bought nothing — is under strength and ineligible until it buys back. The
+filter is enforced in `instantiateRivals` and shown read-only as `(under
+strength)` on the leaderboard (an amber name), the company sheet, and the
+Operations rivals block via `RivalRow.under_strength`
 (docs/p3c-economy-design.md §4, §8.G). Each founding (campaign creation or
 replacement spawn) and each dissolution, with its cause, writes one `[merc]`
 line to the campaign log under the market category, committed with the
@@ -1427,14 +1451,16 @@ base world arrives after the player's hull-delivery days for that route
 strength are split: `rivals.mercCompanyHullCounts` stays the owned count the
 procurement need, the understrength record and the dissolution runway read,
 so a hull in transit fills its slot and is not bought twice;
-`rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv` (so
-`mercCompanyInsolvent`), `mercCompanyEligibleAsOpFor` and the battle draw
-(`battle.drawOpposition`) admit only hulls `npc_base.hullFieldable` admits.
+`rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv`,
+`mercCompanyEligibleAsOpFor` and the battle draw (`battle.drawOpposition`)
+admit only hulls `npc_base.hullFieldable` admits, crewed (§5 "Ownership").
 The monthly lifecycle pass drops each arrival whose day has come inside its
 staged commit; liquidation drops the arrivals of the hulls it lists. The
 lifecycle stage and the black-market draw each install a whole new arrival
-map, the lifecycle stage with its staged units and forces maps (as its
-`hull_instances`), the draw beside the faction roster map it replaces.
+map, the lifecycle stage with its staged units, forces and people maps (as
+its `hull_instances`; a merc company person's names, skills and lists are
+copied into each pass's storage), the draw beside the faction roster map it
+replaces.
 
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
@@ -1746,10 +1772,10 @@ campaign holds is not checked: the start year is not saved.
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
-v78 → v79 and v79 → v80; a v72 store the last eight; a v73 store the last
-seven; a v74 store the last six; a v75 store the last five; a v76 store the
-last four; a v77 store the last three; a v78 store the last two; a v79
-store only v79 → v80. The whole chain
+v78 → v79, v79 → v80 and v80 → v81; a v72 store the last nine; a v73 store
+the last eight; a v74 store the last seven; a v75 store the last six; a v76
+store the last five; a v77 store the last four; a v78 store the last three;
+a v79 store the last two; a v80 store only v80 → v81. The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
 foreign_key_check` (else `CorruptStore`), the current schema check and a
 load of every campaign (`requireCampaignsLoad`: a campaign the loader
@@ -1872,11 +1898,25 @@ are v79's plus `merc_company_person` and its `cid` index.
   the table empty, because every v79 person is the player's, and its `cid`
   index, and sets every campaign and the store to 80. It reads no seed and
   draws no RNG; every other value, id, counter and stream is unchanged.
+- **v80 → v81** (`migrateV80ToV81`). The source check: every v80 table and
+  column (`ddl_v80`), every v80 index (`index_ddl_v80`), no
+  `merc_company_person` row, only v80 campaigns, and each campaign's
+  `next_person_id` past every person id it holds. It sets every campaign and
+  the store to 81 (no table changes), then for each campaign in id order
+  loads it and reconstructs its crews (`crewV81`): every undissolved merc
+  company, in id order, hires and seats its crews, techs and medical staff
+  as a seeded company does (`merc_lifecycle.prepareCrews`), each hire dated
+  the campaign's day and drawn on the `.rivals` stream of a fresh generator
+  from the campaign's retained seed (`rng.Rng.init(seed)`, a documented
+  compatibility seed). The hires' `person` rows follow the campaign's own,
+  each with its `merc_company_person` row; their seats are written to
+  `unit`; `next_person_id` moves past them. No other value, id, counter or
+  stream changes; the campaign's own `.rivals` stream is untouched.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v80 — for a campaign with merc companies migrated from before v79, the
-same state with their holdings as v78 → v79 rebuilds them — and plays on as
-it would have.
+at v81 — for a campaign with merc companies migrated from before v79, the
+same state with their holdings as v78 → v79 rebuilds them, and from before
+v81 their crews as v80 → v81 hires them — and plays on as it would have.
 
 **Unit, force and person owners** (schemas 78 and 80; §5 "Ownership"):
 `merc_company_unit`, `merc_company_force` and, from schema 80,

@@ -15,6 +15,7 @@ const battle_report = @import("../domain/battle_report.zig");
 const types = @import("../domain/types.zig");
 const person_mod = @import("../domain/person.zig");
 const tuning = @import("../domain/tuning.zig").t;
+const rng_mod = @import("rng.zig");
 const founding = @import("founding.zig");
 const starter_company = @import("starter_company.zig");
 const contract_market = @import("contract_market.zig");
@@ -299,6 +300,19 @@ pub const ForeignOutfitForTest = struct {
         var h = std.hash.Wyhash.init(0);
         for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
         for (self.people) |id| digest.update(&h, gs.person(id).?.*);
+        digest.update(&h, gs.force(self.lance).?.*);
+        digest.update(&h, gs.force(self.force).?.local_funds);
+        digest.update(&h, gs.force(self.force).?.stock);
+        return h.final();
+    }
+
+    /// `hash` without the people, which NPC policy treats (its wounded
+    /// heal, docs/p5d-conflict-world-design.md R5b-D1): the units, their
+    /// lance, and the company force's funds and stores.
+    pub fn holdingsHash(self: ForeignOutfitForTest, gs: *GameState) u64 {
+        const digest = @import("digest.zig");
+        var h = std.hash.Wyhash.init(0);
+        for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
         digest.update(&h, gs.force(self.lance).?.*);
         digest.update(&h, gs.force(self.force).?.local_funds);
         digest.update(&h, gs.force(self.force).?.stock);
@@ -607,13 +621,39 @@ test "campaign styles diverge in ending and hull loss" {
     try std.testing.expect(fp.hull_loss <= aggressive.hull_loss);
 }
 
+/// `gs` as the player's systems see it, for twins that differ only in
+/// another outfit's state (ARCHITECTURE.md §5 "Ownership"): its people,
+/// units and forces the player's alone, and what NPC policy alone moves set
+/// aside: the `.rivals` stream it draws on (docs/p5d-conflict-world-design.md
+/// "Implementation choices"), the person counter its hires advance, and the
+/// rival records whose company link reads NPC strength. Every other field,
+/// every other stream included, is the campaign's own. Lists live in
+/// `alloc`; the projection is only read.
+pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameState {
+    var view = gs.*;
+    view.people = .empty;
+    for (gs.people.keys(), gs.people.values()) |id, p| if (p.ownedByPlayer()) try view.people.put(alloc, id, p);
+    view.units = .empty;
+    for (gs.units.keys(), gs.units.values()) |id, u| if (u.ownedByPlayer()) try view.units.put(alloc, id, u);
+    view.forces = .empty;
+    for (gs.forces.keys(), gs.forces.values()) |id, f| if (f.ownedByPlayer()) try view.forces.put(alloc, id, f);
+    view.rng.prngs[@intFromEnum(rng_mod.Stream.rivals)] = rng_mod.Rng.fresh(0, .rivals);
+    view.next_person_id = 0;
+    view.rivals = .empty;
+    return view;
+}
+
 /// Twin campaigns on one seed, founded with a company of the player's
 /// (deployed on a raid whose engagements fall due when `deployed`): twin A
-/// holds another outfit's entities (`ForeignOutfitForTest`), twin B only
-/// advances its counters the same way. Both play `days` days, holds cleared
-/// by their default answers. A's foreign entities must come out as they went
-/// in, and with them removed A must equal B: a player rule that billed,
-/// repaired, maintained, rolled for or counted them would split the twins.
+/// holds another outfit's entities (`ForeignOutfitForTest`) beside the
+/// production merc companies, twin B only advances its counters the same
+/// way. Both play `days` days, holds cleared by their default answers. No
+/// player rule acts on A's foreign entities: its pilot and tech keep their
+/// seats on the mothballed unit, the units, lance, company funds and stores
+/// come out as they went in (nothing billed, repaired, maintained or drawn
+/// from), the miserable veteran is still on the books (no turnover) and the
+/// trainee's program unchanged. NPC policy may heal its wounded. As the
+/// player's systems see them (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
@@ -628,7 +668,8 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     const b = &twins[1];
     const fx = try ForeignOutfitForTest.insert(a);
     try std.testing.expectEqual(fx, ForeignOutfitForTest.reserve(b));
-    const inserted = fx.hash(a);
+    const inserted = fx.holdingsHash(a);
+    const training = a.person(fx.person(.trainee)).?.training;
     const start = a.clock.day_index;
     var reports: usize = 0;
     var paydays: usize = 0;
@@ -645,13 +686,20 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     // company fought.
     try std.testing.expect(paydays >= 2);
     if (deployed) try std.testing.expect(reports >= 2);
-    try std.testing.expectEqual(inserted, fx.hash(a));
+    try std.testing.expectEqual(inserted, fx.holdingsHash(a));
+    try std.testing.expectEqual(fx.person(.pilot), a.unit(fx.units[0]).?.pilot);
+    try std.testing.expectEqual(fx.person(.tech), a.unit(fx.units[0]).?.tech);
+    try std.testing.expect(a.person(fx.person(.restless)).?.isOnBooks());
+    try std.testing.expectEqual(training, a.person(fx.person(.trainee)).?.training);
     for (fx.units) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(id).?.outfit);
     for (fx.people) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.person(id).?.outfit);
     fx.remove(a);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const seen_a = try playerProjectionForTest(arena.allocator(), a);
+    const seen_b = try playerProjectionForTest(arena.allocator(), b);
     var difference: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("", digest.firstStateDifference(a, b, &difference) orelse "");
-    try std.testing.expectEqual(digest.stateHash(b), digest.stateHash(a));
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&seen_a, &seen_b, &difference) orelse "");
 }
 
 test "another outfit's units, forces and people are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
@@ -660,4 +708,76 @@ test "another outfit's units, forces and people are untouched and unseen by the 
 
 test "another outfit's units, forces and people are untouched and unseen while the player's company is deployed and fights" {
     try expectForeignOutfitIgnoredForTest(7802, true, 45);
+}
+
+/// Twin campaigns on one seed with the production merc companies' crews
+/// (docs/p5d-conflict-world-design.md R5b): twin A as seeded, twin B with
+/// every merc company's person struck off and its seats emptied, so its
+/// first month start hires them afresh. Both found a company of the
+/// player's (deployed on a raid whose engagements fall due when
+/// `deployed`) and play `days` days across weekly passes, paydays and a
+/// month start. As the player's systems see them
+/// (`playerProjectionForTest`) they agree: payroll, turnover, training,
+/// rest, shares, ranks, awards, morale, staffing, rating and the campaign
+/// log. The twins' merc crews are different people, so a `[medbay]`,
+/// `[medical]` or `[award]` line naming one would split the logs.
+fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
+    const digest = @import("digest.zig");
+    const tick = @import("tick.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = seed }), GameState.init(std.testing.allocator, .{ .seed = seed }) };
+    defer for (&twins) |*g| g.deinit();
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        const co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
+        if (deployed) _ = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
+    }
+    var npc: usize = 0;
+    for (twins[0].people.values()) |p| npc += @intFromBool(!p.ownedByPlayer());
+    try std.testing.expect(npc > 0);
+    stripNpcCrewsForTest(&twins[1]);
+    const start = twins[0].clock.day_index;
+    var paydays: usize = 0;
+    var reports: usize = 0;
+    for (&twins) |*g| {
+        while (g.clock.day_index < start + days) {
+            try tick.clearHolds(g);
+            _ = try commands.execute(g, .advance_day);
+            if (g.clock.date.day == 1) paydays += 1;
+        }
+        try tick.clearHolds(g);
+        reports += g.battle_reports.kept.items.len;
+    }
+    try std.testing.expect(paydays >= 2);
+    if (deployed) try std.testing.expect(reports >= 2);
+    // B's month start crewed its companies again.
+    var rehired: usize = 0;
+    for (twins[1].people.values()) |p| rehired += @intFromBool(!p.ownedByPlayer());
+    try std.testing.expect(rehired > 0);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const seen_a = try playerProjectionForTest(arena.allocator(), &twins[0]);
+    const seen_b = try playerProjectionForTest(arena.allocator(), &twins[1]);
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&seen_a, &seen_b, &difference) orelse "");
+}
+
+/// Strike every merc company's person off and empty its units' seats,
+/// counters as they stand.
+fn stripNpcCrewsForTest(gs: *GameState) void {
+    var i: usize = 0;
+    while (i < gs.people.count()) {
+        if (gs.people.values()[i].ownedByPlayer()) i += 1 else gs.people.orderedRemoveAt(i);
+    }
+    for (gs.units.values()) |*u| if (!u.ownedByPlayer()) {
+        u.pilot = .none;
+        u.tech = .none;
+    };
+}
+
+test "a campaign with production NPC crews and its twin without them agree on every player-scoped value across weekly passes, a payday and a month start" {
+    try expectNpcCrewsIgnoredForTest(7803, false, 45);
+}
+
+test "a campaign with production NPC crews and its twin without them agree on every player-scoped value while the player's company is deployed and fights" {
+    try expectNpcCrewsIgnoredForTest(7804, true, 45);
 }

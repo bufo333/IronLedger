@@ -11,9 +11,12 @@ const personnel = @import("personnel.zig");
 
 pub const Hit = struct { outcome: report.CrewOutcome = .{}, name: []const u8 = "", wounded: u8 = 0, kia: u8 = 0 };
 
-/// Apply the ordinary battle crew hit rule to the actual person identity.
-/// Source: ARCH section 7 and existing battle tuning. Battle follow-up dice retain
-/// their order; injury-location dice use medical. Caller owns compound preparation.
+/// Apply the ordinary battle crew hit rule to the actual person identity,
+/// the player's or a merc company's alike. Source: ARCH section 7 and
+/// existing battle tuning. Battle follow-up dice retain their order;
+/// injury-location dice use medical. A merc company's dead never count in
+/// the player's statistics (ARCHITECTURE.md §5 "Ownership"). Caller owns
+/// compound preparation.
 pub fn apply(gs: *GameState, id: types.PersonId, severity: u8, has_mash: bool) !Hit {
     var result: Hit = .{};
     const p = gs.person(id) orelse return result;
@@ -26,7 +29,7 @@ pub fn apply(gs: *GameState, id: types.PersonId, severity: u8, has_mash: bool) !
         result.name = try p.rankedName(gs.allocator());
         _ = try personnel.depart(gs, id, .kia, 0, "");
         result.kia = 1;
-        gs.stats.people_kia += 1;
+        if (p.ownedByPlayer()) gs.stats.people_kia += 1;
         result.outcome.fate = .kia;
     } else if (severity >= tb.cookoff_severity) {
         result.outcome.wound = try medical.inflict(gs, id, .combat, wound_severity, "battle");

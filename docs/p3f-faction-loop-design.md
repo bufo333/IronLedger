@@ -411,7 +411,9 @@ tests.
 
 **Owners:** `src/sim/rivals.zig` `mercCompanyInsolvent` (BV-based, delivered
 P3e.7) gates OpFor selection only. Every company holds a roster entry, so a
-company with no hulls is insolvent. **Replaced by P5d.4c:** insolvency and
+company with no hulls is insolvent. **Replaced by P5d R5b:** the BV test is
+gone; OpFor selection reads crewed strength (`rivals.mercCompanyBelowLine`).
+**Replaced by P5d.4c:** insolvency and
 `cbills < 0` alone no longer dissolve a company. `merc_lifecycle.dissolutionCause`
 dissolves only when cash is below zero, the company has been below its band's
 line for `npc_understrength_runway_months` (12) whole months since its

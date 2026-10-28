@@ -651,14 +651,15 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
     return .forfeit;
 }
 
-/// A merc company's pool: the hulls of its units that stand in the line
-/// (`Unit.standsInLine`), in campaign unit order, into `alloc`. Hull only,
-/// no crew, until crews replace it with the player's crewed
-/// `readiness.unitOperational`.
+/// A merc company's pool: the hulls of its units operational by the
+/// player's crewed test (`readiness.unitOperational`: in the line, its pilot
+/// available today; docs/p5d-conflict-world-design.md R5b), in campaign unit
+/// order, into `alloc`. `drawOpposition` drops the hulls still travelling
+/// to the base.
 fn mercPoolHulls(gs: *GameState, alloc: std.mem.Allocator, company: types.MercCompanyId) ![]types.HullInstanceId {
     var hulls: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     for (gs.units.values()) |*u| {
-        if (rivals.ownedByMercCompany(u.outfit, company) and u.standsInLine()) try hulls.append(alloc, u.hull_instance_id);
+        if (rivals.ownedByMercCompany(u.outfit, company) and readiness_m.unitOperational(gs, u)) try hulls.append(alloc, u.hull_instance_id);
     }
     return hulls.items;
 }
@@ -6111,7 +6112,7 @@ test "a merc company's drawn units take the enemy hits through the player's per-
     // the phase dice. The fight must leave exactly that damage, so no
     // outcome roll is drawn before the enemy hits.
     const testing = std.testing;
-    var gs = GameState.init(testing.allocator, .{ .seed = 4021 });
+    var gs = GameState.init(testing.allocator, .{ .seed = 4022 });
     defer gs.deinit();
     gs.clock.day_index = 1;
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
@@ -6254,7 +6255,7 @@ test "whoever holds the field keeps the merc company's wrecks" {
     const company: types.MercCompanyId = @enumFromInt(1);
     var wrecked: [3]usize = .{ 0, 0, 0 };
     for ([_]bool{ false, true, false }, [_]u32{ 24, 24, 0 }, 0..) |held, enemy_hits, twin| {
-        var gs = GameState.init(testing.allocator, .{ .seed = 4045 });
+        var gs = GameState.init(testing.allocator, .{ .seed = 4050 });
         defer gs.deinit();
         gs.clock.day_index = 1;
         _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
@@ -6358,10 +6359,79 @@ test "whoever holds the field keeps the merc company's wrecks" {
     try testing.expectEqual(@as(usize, 0), wrecked[2]);
 }
 
-test "a merc company's kept wreck is out of play: never drawn, not counted, and a company of wrecks forfeits" {
+test "enemy hits wound and kill a merc company's crews through the player's per-hit code, and none of it reaches the player's statistics, treasury, ledger or log" {
+    // docs/p5d-conflict-world-design.md R5b evidence row: a casualty on an
+    // NPC pilot by the player's per-hit code. Forced engagements with heavy
+    // enemy hits and none on the player, on fixed seeds until one both
+    // wounds and kills a drawn unit's pilot.
+    const testing = std.testing;
+    const company: types.MercCompanyId = @enumFromInt(1);
+    var proven = false;
+    var seed: u64 = 4051;
+    while (!proven and seed < 4071) : (seed += 1) {
+        var gs = GameState.init(testing.allocator, .{ .seed = seed });
+        defer gs.deinit();
+        gs.clock.day_index = 1;
+        _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+        const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+        const c = try seedMercPoolContractForTest(&gs, co, 8, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 0, .battle_loss_pct = 30 });
+        c.enemy_lances = 2;
+        const seats_before = try testing.allocator.alloc(types.PersonId, gs.units.count());
+        defer testing.allocator.free(seats_before);
+        for (gs.units.values(), seats_before) |u, *seat| seat.* = u.pilot;
+        const kia_before = gs.stats.people_kia;
+        const funds_before = gs.funds;
+        const ledger_before = gs.ledger.transactions.items.len;
+        const log_before = gs.event_log.items.len;
+
+        try resolveForcedEngagementForTest(&gs, c, .{ .held_field = false, .enemy_hits = 24, .player_hits = 0 });
+
+        var killed: usize = 0;
+        var wounded: usize = 0;
+        for (gs.people.values()) |*p| {
+            if (!rivals.ownedByMercCompany(p.outfit, company)) continue;
+            switch (p.status) {
+                .kia => {
+                    killed += 1;
+                    // The seat clears on its own unit only: the person sits
+                    // nowhere, and every other seat is as it was.
+                    for (gs.units.values(), seats_before) |u, before| {
+                        try testing.expect(u.pilot != p.id);
+                        if (before != p.id) try testing.expectEqual(before, u.pilot);
+                    }
+                },
+                .wounded => {
+                    wounded += 1;
+                    // NPC policy admits at once; the player's `auto_admit` is not read.
+                    try testing.expect(p.medbay_admitted);
+                    try testing.expect(p.injuries.items.len > 0);
+                },
+                else => {},
+            }
+        }
+        // Nothing of it is the player's: no KIA counted, no payout posted,
+        // no `[medbay]`, `[medical]` or `[award]` line naming a crew member
+        // (the player's pilots may earn kill awards).
+        try testing.expectEqual(kia_before, gs.stats.people_kia);
+        try testing.expectEqual(funds_before, gs.funds);
+        try testing.expectEqual(ledger_before, gs.ledger.transactions.items.len);
+        for (gs.event_log.items[log_before..]) |line| {
+            for ([_][]const u8{ "[medbay]", "[medical]", "[award]" }) |tag| if (std.mem.indexOf(u8, line.text, tag) != null) {
+                for (gs.people.values()) |p| if (rivals.ownedByMercCompany(p.outfit, company)) {
+                    try testing.expect(std.mem.indexOf(u8, line.text, try p.fullName(gs.allocator())) == null);
+                };
+            };
+        }
+        proven = killed > 0 and wounded > 0;
+    }
+    try testing.expect(proven);
+}
+
+test "a merc company's kept wreck is out of play: never drawn, not counted, and a company with no crewed unit standing forfeits" {
     // docs/p5d-conflict-world-design.md R4: `Unit.standsInLine` keeps a
     // wreck out of the pool and out of every strength count, so the
-    // lifecycle buy treats its seat as empty.
+    // lifecycle buy treats its seat as empty. R5b: only a standing unit
+    // whose crew is fit fields; the rest still count as owned hulls.
     const testing = std.testing;
     var gs = GameState.init(testing.allocator, .{ .seed = 4032 });
     defer gs.deinit();
@@ -6380,24 +6450,26 @@ test "a merc company's kept wreck is out of play: never drawn, not counted, and 
         var wrecks: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
         for (gs.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, company) and u.status == .destroyed) try wrecks.append(a, u.hull_instance_id);
         const standing = 4 - wrecks.items.len;
+        var crewed: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+        for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, company) and readiness_m.unitOperational(&gs, u)) try crewed.append(a, u.hull_instance_id);
         try testing.expectEqual(@as(usize, 4), (try rivals.mercCompanyHullsForTest(&gs, a, company)).len);
         try testing.expectEqual(standing, rivals.mercCompanyHullCounts(&gs, company).meks);
-        try testing.expectEqual(standing, rivals.mercCompanyFieldableCounts(&gs, company).meks);
-        try testing.expectEqual(lct_bv * @as(i64, @intCast(standing)), rivals.mercCompanyFieldableBv(&gs, company));
+        try testing.expectEqual(crewed.items.len, rivals.mercCompanyFieldableCounts(&gs, company).meks);
+        try testing.expectEqual(lct_bv * @as(i64, @intCast(crewed.items.len)), rivals.mercCompanyFieldableBv(&gs, company));
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
         const next = try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, a);
-        if (standing == 0) {
+        if (crewed.items.len == 0) {
             try testing.expect(next == null);
             break;
         }
-        for (next.?.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, wrecks.items, hid) == null);
+        for (next.?.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, crewed.items, hid) != null);
         // A lost field each time, so every wreck stays the company's.
         try resolveForcedEngagementForTest(&gs, c, .{ .held_field = false, .enemy_hits = 6 });
         try answerBattleDecisions(&gs);
     } else return error.TestUnexpectedResult;
-    // The engagement after the last wreck is the enemy's forfeit: a report
-    // with no scenario, and the wrecks untouched.
+    // The engagement after the last crewed unit falls is the enemy's
+    // forfeit: a report with no scenario, and the wrecks untouched.
     const reports = gs.battle_reports.kept.items.len;
     const score = c.score;
     try resolveEngagement(&gs, c);
