@@ -1688,9 +1688,9 @@ fn fightStaged(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolu
 const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice, rng_after_dice: @import("rng.zig").Rng };
 
 /// A verdict a test forces on a finished course before its consequences:
-/// who holds the field and how many hits the enemy line takes. Null in
-/// every command path.
-const ForcedVerdict = struct { held_field: bool, enemy_hits: u32 };
+/// who holds the field, how many hits the enemy line takes and, when set,
+/// how many the player's line takes. Null in every command path.
+const ForcedVerdict = struct { held_field: bool, enemy_hits: u32, player_hits: ?u32 = null };
 
 fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolution_backing: std.mem.Allocator, observed: ?*?Observed, forced: ?ForcedVerdict) !Reached {
     try gs.battle_reports.prepareRecord(gs.allocator());
@@ -1733,6 +1733,7 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     if (forced) |verdict| {
         final.held_field = verdict.held_field;
         final.enemy_hits = verdict.enemy_hits;
+        if (verdict.player_hits) |hits| final.hits = hits;
     }
     try concludeEngagement(gs, c, &player, opposition, env, setup, artillery_result, final, resolution_alloc);
     return .finished;
@@ -2253,7 +2254,7 @@ fn claimSpoils(
         // every destroyed drawn hull is an unchosen wreck now.
         if (pool_path and held_field) {
             for (drawn, opfor_outcomes) |hid, oc| {
-                if (oc == .destroyed) gs.finalizeDestroyedWreck(hid);
+                if (oc == .destroyed) gs.finalizeDestroyedWreck(hid, gs.clock.day_index);
             }
         }
         return out; // nothing to divide, nothing to roll
@@ -2961,7 +2962,7 @@ pub fn takeSalvage(
             was_taken = true;
             break;
         };
-        if (!was_taken) gs.finalizeDestroyedWreck(cand.hull_instance_id);
+        if (!was_taken) gs.finalizeDestroyedWreck(cand.hull_instance_id, gs.clock.day_index);
     }
 
     // Parts: components, then weapons, then armor, at BV prices.
@@ -6246,18 +6247,20 @@ test "whoever holds the field keeps the merc company's wrecks" {
     // consequence draws, so both twins wreck the same units. When the
     // company holds the field it keeps each wreck as its unit, as
     // `applyHits` left it, and nothing is re-homed or listed; when the
-    // player holds it the wrecks are struck off and are the salvage.
+    // player holds it the wrecks are struck off and are the salvage. A third
+    // twin loses the field with no enemy hit, so it keeps no wreck. The
+    // player's line takes no hit in any twin.
     const testing = std.testing;
     const company: types.MercCompanyId = @enumFromInt(1);
-    var wrecked: [2]usize = .{ 0, 0 };
-    for ([_]bool{ false, true }, 0..) |held, twin| {
+    var wrecked: [3]usize = .{ 0, 0, 0 };
+    for ([_]bool{ false, true, false }, [_]u32{ 24, 24, 0 }, 0..) |held, enemy_hits, twin| {
         var gs = GameState.init(testing.allocator, .{ .seed = 4045 });
         defer gs.deinit();
         gs.clock.day_index = 1;
         _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
         const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
         const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 100, .battle_loss_pct = 30 });
-        const verdict: ForcedVerdict = .{ .held_field = held, .enemy_hits = 24 };
+        const verdict: ForcedVerdict = .{ .held_field = held, .enemy_hits = enemy_hits, .player_hits = 0 };
         var arena = std.heap.ArenaAllocator.init(testing.allocator);
         defer arena.deinit();
         const a = arena.allocator();
@@ -6332,12 +6335,27 @@ test "whoever holds the field keeps the merc company's wrecks" {
             var rows_after: usize = 0;
             for (gs.hull_ownership_history.items) |h| rows_after += @intFromBool(std.mem.indexOfScalar(types.HullInstanceId, opposition.drawn, h.hull_instance_id) != null);
             try testing.expectEqual(rows_before, rows_after);
+
+            // Custody draws nothing. With no player hit, a lost field's
+            // `.battle` draws after the phase dice are the enemy hits, then
+            // the kill credits for the destroyed BV. The replay makes
+            // exactly those, so the stream and its next draw match it
+            // whether the company keeps no wreck or several.
+            const side = try playerSideIn(&replay.view, a, replay.view.contracts.getPtr(c.id).?, .{});
+            try testing.expectEqual(report.kills_credited, try @import("personnel.zig").creditKills(&replay.view, side.engaged.items, report.enemy_destroyed_bv, .battle, null));
+            const want = replay.view.rng.encode(.battle);
+            const got = gs.rng.encode(.battle);
+            try testing.expectEqualSlices(u8, &want, &got);
+            var next_want = replay.view.rng;
+            var next_got = gs.rng;
+            try testing.expectEqual(next_want.random(.battle).int(u64), next_got.random(.battle).int(u64));
         }
         try expectMercUnitMirror(&gs);
     }
     // Past the enemy recovery capacity, so a re-home or dispersal had work.
     try testing.expect(wrecked[0] > tuning.market.enemy_recovery_capacity);
     try testing.expectEqual(wrecked[0], wrecked[1]);
+    try testing.expectEqual(@as(usize, 0), wrecked[2]);
 }
 
 test "a merc company's kept wreck is out of play: never drawn, not counted, and a company of wrecks forfeits" {

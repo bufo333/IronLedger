@@ -294,7 +294,7 @@ pub fn destroy(gs: *GameState, id: types.ArtilleryFormationId) !void {
     const f = gs.artillery_formations.getPtr(id) orelse return error.NoSuchArtilleryFormation;
     if (!isCarried(f)) return error.ArtilleryUnavailable;
     _ = gs.hull_instances.get(f.hull) orelse return error.CorruptSave;
-    gs.finalizeDestroyedWreck(f.hull);
+    gs.finalizeDestroyedWreck(f.hull, gs.clock.day_index);
     f.placement = .destroyed;
     f.armor_pct = 0;
     f.slots[@intFromEnum(operation_rules.Slot.chassis)].condition = .destroyed;

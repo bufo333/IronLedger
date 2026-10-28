@@ -1386,14 +1386,14 @@ pub const GameState = struct {
     /// ownership row). Called by `takeSalvage` after the chosen hulls are
     /// transferred, for every remaining pool-path candidate, and by
     /// `claimSpoils` for every destroyed drawn hull of a held field with no
-    /// claim.
-    pub fn finalizeDestroyedWreck(self: *GameState, hid: types.HullInstanceId) void {
+    /// claim. The interval closes on `day`, the caller's operation day.
+    pub fn finalizeDestroyedWreck(self: *GameState, hid: types.HullInstanceId, day: u32) void {
         const inst = self.hull_instances.getPtr(hid) orelse return;
         inst.status = .permanently_destroyed;
         inst.owner = .destroyed;
         // Close the open ownership interval in place (terminal; no new row).
         for (self.hull_ownership_history.items) |*h| {
-            if (h.hull_instance_id == hid and h.isOpen()) h.close(self.clock.day_index);
+            if (h.hull_instance_id == hid and h.isOpen()) h.close(day);
         }
     }
 

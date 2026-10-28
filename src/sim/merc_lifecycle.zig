@@ -247,6 +247,8 @@ const LifecycleStage = struct {
     next_listing_id: u32,
     next_merc_company_id: u32,
     next_hull_instance_id: u32,
+    /// The operation's day: every interval the stage closes or opens.
+    day: u32,
     /// Units the liquidations strike off, in campaign unit order.
     removed_units: std.ArrayListUnmanaged(types.UnitId) = .empty,
     /// Hulls of the liquidated wrecks, finalized at commit
@@ -650,6 +652,7 @@ fn stageLifecycleCommit(
         .next_listing_id = next_listing_id,
         .next_merc_company_id = next_merc_company_id,
         .next_hull_instance_id = next_hull_instance_id,
+        .day = day,
     };
     try stage.merc_companies.ensureTotalCapacity(alloc, gs.merc_companies.count());
     for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, source| {
@@ -852,7 +855,7 @@ fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
     gs.units = stage.units;
     gs.forces = stage.forces;
     for (stage.removed_units.items) |id| gs.removeUnit(id);
-    for (stage.finalized_wrecks.items) |hull_id| gs.finalizeDestroyedWreck(hull_id);
+    for (stage.finalized_wrecks.items) |hull_id| gs.finalizeDestroyedWreck(hull_id, stage.day);
     for (stage.new_forces) |f| gs.forces.putAssumeCapacity(f.id, f);
     gs.next_force_id += @intCast(stage.new_forces.len);
     for (stage.prepared_units) |u| gs.units.putAssumeCapacity(u.id, u);
@@ -1077,6 +1080,13 @@ test "liquidateMercCompany: OOM atomicity — stateHash unchanged on failure" {
     try std.testing.expect(fail_index > 0);
     try std.testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
     try std.testing.expectEqual(hull_instance_mod.HullStatus.permanently_destroyed, gs.hull_instances.get(wreck_hid).?.status);
+    // The campaign clock stays on day 0; the wreck's interval closes on the
+    // liquidation's day, as the listed hull's and the dissolution do.
+    try std.testing.expectEqual(@as(u32, 0), gs.clock.day_index);
+    try std.testing.expectEqual(@as(u32, 30), gs.merc_companies.get(mcid).?.dissolved_day);
+    for (gs.hull_ownership_history.items) |h| if (h.hull_instance_id == wreck_hid) {
+        try std.testing.expectEqual(@as(?u32, 30), h.to_day);
+    };
 }
 
 test "liquidating a company lists only its units that are not wrecks, and finalizes each kept wreck's hull" {
@@ -1088,8 +1098,9 @@ test "liquidating a company lists only its units that are not wrecks, and finali
     defer gs.deinit();
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const alloc = gs.allocator();
+    // The liquidation's day, not the campaign clock, dates every change.
     const day: u32 = 30;
-    gs.clock.day_index = day;
+    gs.clock.day_index = 12;
 
     const mcid: types.MercCompanyId = @enumFromInt(1);
     try gs.merc_companies.put(alloc, mcid, .{ .id = mcid, .archetype_key = "enemy_raiders", .unit_name = "Doomed Co", .faction_key = "DC", .band_key = test_band });
@@ -2882,7 +2893,7 @@ fn churnNpcsForTest(gs: *GameState) !void {
     var taken: [8]types.HullInstanceId = undefined;
     for ([_]u32{ 2, 3 }) |raw| {
         try takeHullsForTest(gs, @enumFromInt(raw), 6, &taken);
-        for (taken[0..6]) |hid| gs.finalizeDestroyedWreck(hid);
+        for (taken[0..6]) |hid| gs.finalizeDestroyedWreck(hid, day);
     }
     gs.merc_companies.getPtr(@enumFromInt(3)).?.cbills = -1;
     gs.merc_companies.getPtr(@enumFromInt(5)).?.cbills = -1;
