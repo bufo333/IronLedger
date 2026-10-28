@@ -3362,15 +3362,20 @@ pub fn summary(alloc: Alloc, gs: *GameState) ![]const []const u8 {
         var resigned: u32 = 0;
         var retired: u32 = 0;
         var pow: u32 = 0;
+        // No person is ever removed, so the player's people are every hire.
+        var hired: u32 = 0;
         var it = gs.people.iterator();
-        while (it.next()) |e| if (e.value_ptr.ownedByPlayer()) switch (e.value_ptr.status) {
-            .active => active += 1,
-            .wounded => wounded += 1,
-            .kia => kia += 1,
-            .resigned => resigned += 1,
-            .retired => retired += 1,
-            .pow => pow += 1,
-            .mia, .released => {},
+        while (it.next()) |e| if (e.value_ptr.ownedByPlayer()) {
+            hired += 1;
+            switch (e.value_ptr.status) {
+                .active => active += 1,
+                .wounded => wounded += 1,
+                .kia => kia += 1,
+                .resigned => resigned += 1,
+                .retired => retired += 1,
+                .pow => pow += 1,
+                .mia, .released => {},
+            }
         };
         var hulls: u32 = 0;
         var mothballed: u32 = 0;
@@ -3385,7 +3390,7 @@ pub fn summary(alloc: Alloc, gs: *GameState) ![]const []const u8 {
             bought += 1;
         };
         try out.append(alloc, "{a}PEOPLE & HULLS{/}");
-        try out.append(alloc, try std.fmt.allocPrint(alloc, "  {d} on the books ({d} wounded) · {d} ever hired · {{c}}{d} KIA{{/}} · {d} resigned · {d} retired{s}", .{ active + wounded, wounded, gs.next_person_id -| 1, kia, resigned, retired, if (pow > 0) try std.fmt.allocPrint(alloc, " · {d} prisoners held", .{pow}) else "" }));
+        try out.append(alloc, try std.fmt.allocPrint(alloc, "  {d} on the books ({d} wounded) · {d} ever hired · {{c}}{d} KIA{{/}} · {d} resigned · {d} retired{s}", .{ active + wounded, wounded, hired, kia, resigned, retired, if (pow > 0) try std.fmt.allocPrint(alloc, " · {d} prisoners held", .{pow}) else "" }));
         try out.append(alloc, try std.fmt.allocPrint(alloc, "  {d} hulls ({d} mothballed) · {d} bought · {d} salvaged · {{c}}{d} lost{{/}}", .{ hulls, mothballed, bought, gs.stats.hulls_salvaged, gs.stats.hulls_lost }));
     }
     try out.append(alloc, "");
@@ -12495,6 +12500,8 @@ test "every player view reads the same with another outfit's units, forces and p
         _ = try g.addUnit("CGT-3");
         _ = try g.addUnit("SHD-2H");
     }
+    // Every person so far is the player's, and none is ever removed.
+    const player_hired = twins[0].next_person_id - 1;
     const fx = try campaign_scripts.ForeignOutfitForTest.insert(&twins[0]);
     try std.testing.expectEqual(fx, campaign_scripts.ForeignOutfitForTest.reserve(&twins[1]));
     const g0 = &twins[0];
@@ -12922,4 +12929,12 @@ test "every player view reads the same with another outfit's units, forces and p
         offers_player = offers_player or row.sel.company == co;
     }
     try std.testing.expect(offers_player);
+    // Both twins advanced the person counter for the other outfit's people,
+    // so the summary's hiring total is pinned to the player's own hires.
+    const hired_text = try std.fmt.allocPrint(arena.allocator(), " {d} ever hired ", .{player_hired});
+    var hired_lines: usize = 0;
+    for (try summary(arena.allocator(), g0)) |line| {
+        if (std.mem.indexOf(u8, line, hired_text) != null) hired_lines += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 1), hired_lines);
 }
