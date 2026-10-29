@@ -1778,8 +1778,7 @@ test "tier upgrade: refusals keep the money; a funded field HQ starts the projec
     for (planet_mod.catalog) |*p| if (p != home_world and planet_mod.distanceLy(p, home_world) <= gs.hqs.getPtr(home).?.influenceLy() and key.len == 0) {
         key = p.key;
     };
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
+    const fb = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } })).created_hq;
     gs.hqs.getPtr(fb).?.funds = 0;
     try std.testing.expectError(commands.Error.InsufficientTreasury, commands.execute(&gs, .{ .upgrade_tier = fb }));
     try std.testing.expectEqual(@as(usize, 0), gs.hqs.getPtr(fb).?.projects.items.len);
@@ -1917,8 +1916,7 @@ test "one HQ, one company — the second needs a second regional HQ" {
     // company as it stands, and only one.
     gs.funds = 20_000_000;
     try std.testing.expectError(commands.Error.NotReachable, commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "callison" } }));
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = "zebebelgenubi" } });
-    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
+    const fb = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = "zebebelgenubi" } })).created_hq;
     const bravo = (try commands.execute(&gs, .{ .new_company_at = .{ .name = "Bravo", .hq = fb } })).created_force;
     try std.testing.expectEqual(fb, gs.force(bravo).?.supplying_hq);
     try std.testing.expectError(commands.Error.CapacityFull, commands.execute(&gs, .{ .new_company_at = .{ .name = "Charlie", .hq = fb } }));
@@ -1968,8 +1966,7 @@ test "depot work happens at the hull's home HQ — its components, its bay — n
     for (planet_mod.catalog) |*p| if (p != home_world and planet_mod.distanceLy(p, home_world) <= gs.hqs.getPtr(home).?.influenceLy() and key.len == 0) {
         key = p.key;
     };
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
+    const fb = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } })).created_hq;
     {
         const h = gs.hqs.getPtr(fb).?;
         h.tier = .regional;
@@ -2154,8 +2151,7 @@ test "selling an HQ redirects its in-flight courier to the outfit treasury, not 
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } })).created_hq;
     _ = try commands.execute(&gs, .{ .transfer = .{ .from = .outfit, .to = .{ .hq = far }, .amount = 1_000_000 } });
     try std.testing.expectEqual(@as(usize, 1), gs.fund_couriers.items.len);
     const eta = gs.fund_couriers.items[0].eta_day;
@@ -2185,8 +2181,7 @@ test "selling an HQ resets a repairing hull instead of leaving it stuck" {
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } })).created_hq;
 
     const uid = try gs.addUnit("SHD-2H");
     const u = gs.unit(uid).?;
@@ -2208,8 +2203,7 @@ test "selling an HQ resets a refitting hull instead of leaving it stuck" {
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } })).created_hq;
 
     const uid = try gs.addUnit("SHD-2H");
     const u = gs.unit(uid).?;
@@ -2271,8 +2265,7 @@ test "upgradeTier leaves the HQ, its projects, the log and the ledger unchanged 
     for (planet_mod.catalog) |*p| if (p != home_world and planet_mod.distanceLy(p, home_world) <= gs.hqs.getPtr(home).?.influenceLy() and key.len == 0) {
         key = p.key;
     };
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
+    const fb = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } })).created_hq;
     gs.hqs.getPtr(fb).?.funds = tier_upgrade_cost + 1;
 
     const before = digest.stateHash(&gs);
@@ -2387,8 +2380,7 @@ test "hqSaleQuote value equals what sellHq credits to the outfit" {
     for (@import("../domain/planet.zig").catalog) |*p| {
         if (p != home_world and far_key.len == 0) far_key = p.key;
     }
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Second", .planet_key = far_key } });
-    const second = gs.hqs.keys()[gs.hqs.count() - 1];
+    const second = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Second", .planet_key = far_key } })).created_hq;
 
     // Quote before selling.
     const quote = @import("queries.zig").hqSaleQuote(&gs, second).?;

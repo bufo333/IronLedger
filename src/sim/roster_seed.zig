@@ -747,9 +747,9 @@ test "seedMercCompanies: each band seeds its companies, line and capital, and th
 
 test "seedMercCompanies founds each company's base HQ on the world its base draw gives, at its band's tier and facilities, holding its capital and staffed by its own admins, and leaves the player's HQ, people and ledger as they were" {
     // docs/p5d-conflict-world-design.md P3, R6b-D1, R6b-D2, R6b-D4; rules 2,
-    // 67. The pinned worlds are the ones seed 7020's base draw gave before
-    // base HQs and admins existed: the admins are hired after every other
-    // draw, so no base moves.
+    // 67. The pinned worlds are seed 7020's base draws. Every base draw
+    // precedes every admin draw, so the pinned worlds are independent of
+    // admin hiring.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 7020 });
     defer gs.deinit();
     _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .line_officer);

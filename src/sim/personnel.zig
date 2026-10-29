@@ -1159,8 +1159,7 @@ test "a raised company is an empty skeleton; hulls bought for it land in a lance
     try std.testing.expectEqual(first_lance, gs.unit(r.unit).?.force);
 
     // The same hull on a distant HQ's board ships with the map transit.
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } })).created_hq;
     gs.hqs.getPtr(far).?.funds = 5_000_000;
     try gs.market_listings.append(gs.allocator(), .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1_500_000, .hq = far, .listed_day = 0, .expires_day = 400 });
     const r2 = try commands.execute(&gs, .{ .buy_hull_for = .{ .listing = gs.market_listings.items.len - 1, .company = co, .lance = first_lance } });

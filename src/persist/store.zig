@@ -1579,9 +1579,11 @@ pub const Store = struct {
     /// a company's base, cash and ready day are its base HQ's. The source
     /// check: the store holds every v82 table and column (`ddl_v82`) and
     /// every v82 index (`index_ddl_v82`), no HQ is a merc company's yet (no
-    /// v82 producer founds one), every campaign is at v82, and each
-    /// campaign's `next_hq_id` exceeds every HQ id it holds, live or retired
-    /// (`requireV82HqCounterPastIds`); otherwise `CorruptStore`. Then
+    /// v82 producer founds one), every campaign is at v82, each campaign's
+    /// `next_hq_id` exceeds every HQ id it holds, live or retired
+    /// (`requireV82HqCounterPastIds`), and every company's `founded_day` and
+    /// `ready_day` are integer days in 0..`u32` with `ready_day >=
+    /// founded_day`; otherwise `CorruptStore`. Then
     /// `reconstructV83Bases` for each campaign in id order, and
     /// `merc_company_v83_steps`. The desk reconstruction
     /// (`reconstructV83DesksAll`) loads each campaign with the current
@@ -1604,6 +1606,13 @@ pub const Store = struct {
             const campaigns = try db.prepare("SELECT id FROM campaign ORDER BY id");
             defer campaigns.finalize();
             while (try campaigns.next()) try requireV82HqCounterPastIds(db, campaigns.int(0));
+        }
+        // The rebuild drops `ready_day`, so the v82 loader's checks on it run
+        // here: an integer campaign day, never before the founding day.
+        {
+            const ready = try db.prepare("SELECT count(*) FROM merc_company WHERE typeof(founded_day) <> 'integer' OR founded_day NOT BETWEEN 0 AND 4294967295 OR typeof(ready_day) <> 'integer' OR ready_day NOT BETWEEN 0 AND 4294967295 OR ready_day < founded_day");
+            defer ready.finalize();
+            if (!try ready.next() or ready.int(0) != 0) return error.CorruptStore;
         }
         try fault.before();
         {
@@ -6250,10 +6259,11 @@ fn validateReferences(gs: *GameState) error{CorruptSave}!void {
 /// that no faction roster, held hull or other unit holds, and no person on
 /// the books of a dissolved company; and exactly one HQ per company, its
 /// base (docs/p5d-conflict-world-design.md R6b), on a world of the
-/// company's own faction, at its band's `base_tier`, with only
-/// `merc_band.base_facility_kinds` and no stock. A base's facility levels
-/// are not checked against the band data, so retuning a band never refuses
-/// an older save (rule 51). Run after every reference resolves
+/// company's own faction, at its band's `base_tier`, holding each
+/// `merc_band.base_facility_kinds` kind exactly once and no other, each at a
+/// level in 1..`hq.max_facility_level`, and no stock. A base's facility
+/// levels are not checked against the band data, so retuning a band never
+/// refuses an older save (rule 51). Run after every reference resolves
 /// (`validateReferences`); a broken owner is `CorruptSave`.
 fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
     const Owner = struct {
@@ -6318,8 +6328,17 @@ fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
             const world = planet_mod.find(h.planet_key) orelse return error.CorruptSave;
             if (!std.mem.eql(u8, world.faction, company.faction_key)) return error.CorruptSave;
             if (h.tier != band.base_tier) return error.CorruptSave;
-            for (h.facilities.items) |f| {
-                if (std.mem.indexOfScalar(hq_mod.FacilityKind, &merc_band.base_facility_kinds, f.kind) == null) return error.CorruptSave;
+            // As many facilities as base kinds, each kind held once, rules out
+            // any other kind.
+            if (h.facilities.items.len != merc_band.base_facility_kinds.len) return error.CorruptSave;
+            for (merc_band.base_facility_kinds) |kind| {
+                var held: usize = 0;
+                for (h.facilities.items) |f| {
+                    if (f.kind != kind) continue;
+                    held += 1;
+                    if (f.level < 1 or f.level > hq_mod.max_facility_level) return error.CorruptSave;
+                }
+                if (held != 1) return error.CorruptSave;
             }
             if (h.stock.count() != 0) return error.CorruptSave;
         }
@@ -11138,7 +11157,8 @@ test "merc company base HQs, their admins and hull arrivals survive save and loa
 test "a broken merc company base HQ or hull arrival is refused as corrupt with the store unchanged, and a retuned base facility level still loads" {
     // Rules 47, 50, 51, 70; docs/p5d-conflict-world-design.md §L1, R6b
     // (evidence: load refuses a base on no world, a base off its faction, a
-    // company with no base or two, and a base out of its band's shape).
+    // company with no base or two, a base out of its band's shape, and a
+    // base facility missing, doubled or at no buildable level).
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76202 });
     defer gs.deinit();
     const hull = try npcBaseCampaignForTest(&gs);
@@ -11150,9 +11170,13 @@ test "a broken merc company base HQ or hull arrival is refused as corrupt with t
     const owner_hq = @intFromEnum(rivals_m.mercCompanyBaseHq(&gs, owner).?);
     const faction_hull = gs.faction_rosters.values()[0].items[0];
     const Case = struct { name: []const u8, sql: []const u8 };
-    var sql: [11][512:0]u8 = undefined;
+    var sql: [15][512:0]u8 = undefined;
     const cases = [_]Case{
         .{ .name = "a base HQ on no world", .sql = try std.fmt.bufPrintZ(&sql[4], "UPDATE hq SET planet = 'nowhere' WHERE id = {d}", .{owner_hq}) },
+        .{ .name = "a base HQ missing its spaceport", .sql = try std.fmt.bufPrintZ(&sql[11], "DELETE FROM hq_facility WHERE hq_id = {d} AND kind = 'spaceport'", .{owner_hq}) },
+        .{ .name = "a base HQ with a second spaceport", .sql = try std.fmt.bufPrintZ(&sql[12], "INSERT INTO hq_facility SELECT cid, hq_id, 99, kind, level FROM hq_facility WHERE hq_id = {d} AND kind = 'spaceport'", .{owner_hq}) },
+        .{ .name = "a base HQ facility at level 0", .sql = try std.fmt.bufPrintZ(&sql[13], "UPDATE hq_facility SET level = 0 WHERE hq_id = {d} AND kind = 'spaceport'", .{owner_hq}) },
+        .{ .name = "a base HQ facility past the top level", .sql = try std.fmt.bufPrintZ(&sql[14], "UPDATE hq_facility SET level = {d} WHERE hq_id = {d} AND kind = 'spaceport'", .{ hq_mod.max_facility_level + 1, owner_hq }) },
         .{ .name = "a Periphery company's base on Galatea, its faction's capital but an LC world", .sql = try std.fmt.bufPrintZ(&sql[0], "UPDATE hq SET planet = 'galatea' WHERE id = {d}", .{periphery_hq}) },
         .{ .name = "a base HQ not at its band's tier", .sql = try std.fmt.bufPrintZ(&sql[5], "UPDATE hq SET tier = 'field' WHERE id = {d}", .{owner_hq}) },
         .{ .name = "a base HQ with a facility its band never builds", .sql = try std.fmt.bufPrintZ(&sql[6], "INSERT INTO hq_facility SELECT cid, id, 99, 'comms', 1 FROM hq WHERE id = {d}", .{owner_hq}) },
@@ -16105,6 +16129,11 @@ test "a malformed or mixed-version v82 store, and stores outside v71..v83, are r
         .{ .name = "a v82 company based on another faction's world", .sql = "UPDATE merc_company SET home_planet_key = 'luthien' WHERE ord = (SELECT MIN(ord) FROM merc_company WHERE faction_key <> 'DC')", .expected = error.CorruptStore },
         .{ .name = "a v82 company of an unknown band", .sql = "UPDATE merc_company SET band_key = 'band_6' WHERE ord = 0", .expected = error.CorruptStore },
         .{ .name = "a v82 company's cash stored as text", .sql = "UPDATE merc_company SET cbills = 'rich' WHERE ord = 0", .expected = error.CorruptStore },
+        .{ .name = "a v82 company ready before its founding day", .sql = "UPDATE merc_company SET founded_day = 1, ready_day = 0 WHERE ord = 0", .expected = error.CorruptStore },
+        .{ .name = "a v82 company ready on a negative day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET ready_day = -1 WHERE ord = 0; PRAGMA ignore_check_constraints=OFF", .expected = error.CorruptStore },
+        .{ .name = "a v82 company ready on a text day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET ready_day = 'soon' WHERE ord = 0; PRAGMA ignore_check_constraints=OFF", .expected = error.CorruptStore },
+        .{ .name = "a v82 company ready on a fractional day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET ready_day = 0.5 WHERE ord = 0; PRAGMA ignore_check_constraints=OFF", .expected = error.CorruptStore },
+        .{ .name = "a v82 company founded on a negative day", .sql = "UPDATE merc_company SET founded_day = -1, ready_day = 0 WHERE ord = 0", .expected = error.CorruptStore },
         .{ .name = "a v82 HQ counter not past every HQ id", .sql = "UPDATE meta SET value = (SELECT MAX(id) FROM hq h WHERE h.cid = meta.cid) WHERE key = 'next_hq_id'", .expected = error.CorruptStore },
         .{ .name = "a v82 HQ counter the base HQs would overflow", .sql = "UPDATE meta SET value = 4294967294 WHERE key = 'next_hq_id'", .expected = error.CorruptStore },
         .{ .name = "a v82 store holding a v81 campaign", .sql = "UPDATE campaign SET schema_version = 81", .expected = error.CorruptStore },

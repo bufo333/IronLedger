@@ -5076,11 +5076,11 @@ test "hq detail says a field HQ hosts no company and how to raise it" {
     defer gs.deinit();
     const commands = @import("commands.zig");
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "Test", .origin = .LC, .profession = .quartermaster } });
-    _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = "zebebelgenubi" } });
+    const fb = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = "zebebelgenubi" } })).created_hq;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const lines = try hqDetail(a, &gs, gs.hqs.keys()[gs.hqs.count() - 1]);
+    const lines = try hqDetail(a, &gs, fb);
     var says_none = false;
     var says_how = false;
     for (lines) |l| {

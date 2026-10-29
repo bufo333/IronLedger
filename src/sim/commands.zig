@@ -1183,8 +1183,7 @@ test "ships need berths, lift the company for less charter, and come home with i
     for (planet_mod.catalog) |*p| if (p != home_world and planet_mod.distanceLy(p, home_world) <= gs.hqs.getPtr(hq).?.influenceLy() and far_key.len == 0) {
         far_key = p.key;
     };
-    _ = try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = far_key } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = far_key } })).created_hq;
     try std.testing.expectError(Error.NoJumpship, execute(&gs, .{ .link = .{ .a = hq, .b = far, .level = 3 } }));
     _ = try execute(&gs, .{ .link = .{ .a = hq, .b = far, .level = 2 } });
 
@@ -1288,8 +1287,7 @@ test "a command leaves derived state consistent: firing, disbanding and selling 
     try std.testing.expectEqual(@as(usize, 0), Count.forCompany(&gs, co));
 
     // Selling an HQ takes its reorder points and cancels the goods bound for it.
-    _ = try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[gs.hqs.count() - 1];
+    const far = (try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } })).created_hq;
     gs.hqs.getPtr(far).?.funds = 5_000_000;
     _ = try execute(&gs, .{ .set_stock_policy = .{ .hq = far, .part_key = "mlas", .min = 1, .target = 2 } });
     try gs.part_orders.append(gs.allocator(), .{ .part_key = "mlas", .quantity = 1, .dest = .{ .hq = far }, .ordered_day = gs.clock.day_index, .cost = 1, .status = .in_transit });
