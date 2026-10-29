@@ -92,13 +92,14 @@ pub fn report(gs: *GameState) !Report {
         r.experience = .{ .score = s, .crews = n, .avg_x10 = avg_x10 };
         total += s;
     }
-    // Command: desks staffed at every HQ, officers on the books.
+    // Command: desks staffed at every player HQ, officers on the books.
     {
         var need: u32 = 0;
         var have: u32 = 0;
         var hit = gs.hqs.iterator();
         while (hit.next()) |e| {
             const hq = e.value_ptr;
+            if (!hq.ownedByPlayer()) continue;
             for (hq.staffRequired().desks()) |d| {
                 need += d.need;
                 have += @min(d.need, hq_ops.hqStaff(gs, hq.id, d.role).count);

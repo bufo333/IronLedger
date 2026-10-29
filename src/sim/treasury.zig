@@ -335,8 +335,8 @@ pub fn isInsolvent(alloc: std.mem.Allocator, gs: *GameState) !bool {
     return gs.funds + try liquidationValue(alloc, gs) + try creditRemaining(alloc, gs) < 0;
 }
 
-/// Everything the outfit could raise by selling its hulls, stock and all HQs
-/// but the first.
+/// Everything the outfit could raise by selling its hulls, stock and all its
+/// HQs but the seat.
 pub fn liquidationValue(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
     var total: types.CBills = 0;
     var uit = gs.units.iterator();
@@ -348,16 +348,14 @@ pub fn liquidationValue(alloc: std.mem.Allocator, gs: *GameState) !types.CBills 
     while (sit.next()) |e| total += market.stockSaleValue(e.key_ptr.*, e.value_ptr.*);
     var hqs_it = gs.hqs.iterator();
     while (hqs_it.next()) |e| {
+        if (!e.value_ptr.ownedByPlayer()) continue;
         var st = e.value_ptr.stock.iterator();
         while (st.next()) |line| total += market.stockSaleValue(line.key_ptr.*, line.value_ptr.*);
     }
-    var first = true;
+    const seat = gs.seat();
     var hit = gs.hqs.iterator();
     while (hit.next()) |e| {
-        if (first) {
-            first = false;
-            continue;
-        }
+        if (!e.value_ptr.ownedByPlayer() or e.value_ptr.id == seat) continue;
         total += market.hqSaleValue(e.value_ptr);
     }
     return total;

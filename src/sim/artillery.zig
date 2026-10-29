@@ -67,13 +67,13 @@ fn currentOffer(gs: *GameState, hq: types.HqId) ?usize {
     return null;
 }
 
-/// Synchronize all eligible HQs atomically in stable HQ-ID order. Same-period
+/// Synchronize all eligible player HQs atomically in stable HQ-ID order. Same-period
 /// consumed stock remains consumed; rollover never accumulates unsold supply.
 pub fn syncMarkets(gs: *GameState) !void {
     var ids: std.ArrayListUnmanaged(types.HqId) = .empty;
     defer ids.deinit(gs.scratch());
     var hit = gs.hqs.iterator();
-    while (hit.next()) |e| if (marketEligible(gs, e.value_ptr)) {
+    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer() and marketEligible(gs, e.value_ptr)) {
         const old = if (currentOffer(gs, e.key_ptr.*)) |i| gs.artillery_offers.items[i] else null;
         if (old == null or old.?.year != gs.clock.date.year or old.?.month != gs.clock.date.month) try ids.append(gs.scratch(), e.key_ptr.*);
     };
@@ -902,7 +902,7 @@ test "fixed seed artillery acquisition attachment freight and disposal script ha
     // magazines, service checkpoint and acquisition/transport history together
     // (docs/p2-artillery-operations-design.md,
     // Acquisition, placement, sale and defaults).
-    try std.testing.expectEqual(@as(u64, 1442466623641688079), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 11247150923061757422), digest.stateHash(&gs));
 }
 
 fn validatePlacement(gs: *GameState, f: dom.Formation) error{CorruptSave}!void {

@@ -285,7 +285,7 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     var structural: std.ArrayListUnmanaged(BayJobKey) = .empty;
     for (gs.bay_jobs.items) |j| if (isStructural(j.kind)) try structural.append(alloc, jobKey(j));
     var projects: std.ArrayListUnmanaged(ProjectKey) = .empty;
-    for (gs.hqs.values()) |*h| for (h.projects.items) |p| try projects.append(alloc, .{ .hq = h.id, .project = p });
+    for (gs.hqs.values()) |*h| if (h.ownedByPlayer()) for (h.projects.items) |p| try projects.append(alloc, .{ .hq = h.id, .project = p });
     var people: std.ArrayListUnmanaged(PersonState) = .empty;
     for (gs.people.values()) |p| if (p.ownedByPlayer()) try people.append(alloc, .{ .id = p.id, .status = p.status });
     return .{
@@ -401,12 +401,12 @@ fn personnelEvent(was: person_mod.Status, now: person_mod.Status) bool {
         (was == .active and (now == .retired or now == .resigned));
 }
 
-/// Nothing is coming: no contract running, no construction project and no
-/// bay job anywhere: the stop screen says so in one sentence (ARCH §6 "The
-/// stop model").
+/// Nothing is coming: no contract running, no construction project at a
+/// player HQ and no bay job: the stop screen says so in one sentence (ARCH
+/// §6 "The stop model").
 pub fn nothingComing(gs: *const GameState) bool {
     if (insideContract(gs) or gs.bay_jobs.items.len > 0) return false;
-    for (gs.hqs.values()) |*h| if (h.projects.items.len > 0) return false;
+    for (gs.hqs.values()) |*h| if (h.ownedByPlayer() and h.projects.items.len > 0) return false;
     return true;
 }
 
@@ -656,6 +656,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     var hit = gs.hqs.iterator();
     while (hit.next()) |hentry| {
         const hq = hentry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const req = hq.staffRequired().total();
         // Only a shortfall that costs a level is worth a warning.
         const steps = hq.understaffingSteps();
@@ -755,6 +756,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
     // is reported even when another HQ has spare beds (C10-C).
     var hq_it = gs.hqs.iterator();
     while (hq_it.next()) |hq_entry| {
+        if (!hq_entry.value_ptr.ownedByPlayer()) continue;
         const hq_id = hq_entry.key_ptr.*;
         var wounded_here: u32 = 0;
         var pit = gs.people.iterator();

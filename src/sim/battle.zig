@@ -1603,7 +1603,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 7019519818473925542) else @as(u64, 10967428637737004455), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 170159849806845551) else @as(u64, 16278743113206492983), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -5375,7 +5375,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // complete campaign (draws, outcomes, records, rosters, reports) fixed.
     const digest = @import("digest.zig");
     const Case = struct { enemy: []const u8, pinned: u64 };
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 7286519956337721208 }, .{ .enemy = "PER", .pinned = 433161357373236548 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 13858444780200524290 }, .{ .enemy = "PER", .pinned = 284155613324817181 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();

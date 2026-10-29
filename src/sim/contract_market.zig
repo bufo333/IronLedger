@@ -215,7 +215,7 @@ fn preparePosting(gs: *GameState) !Posting {
     var posted: std.ArrayListUnmanaged(contract.Contract) = .empty;
     errdefer posted.deinit(scratch);
     var rng = gs.rng;
-    if (gs.hqs.count() > 0) {
+    if (gs.seat() != .none) {
         // Employers price off what fielding ONE company costs per month —
         // payroll, hulls and expected maintenance consumables, spread over
         // the combat companies on the books. A contract hires one company;
@@ -224,9 +224,9 @@ fn preparePosting(gs: *GameState) !Posting {
         const base = types.applyBp(@max(perCompanyOpsCost(gs), tuning.market.min_ops_cost), types.applyBp(market_margin_bp, gs.diff().contract_pay_bp)); // difficulty
         // The Dragoons rating sets how many come calling, who, and at what pay.
         const rating_idx = try rating.currentIndex(gs);
-        for (gs.hqs.keys()) |hq_id| {
-            try postBoard(gs, &rng, hq_id, base, rating_idx, kept.items, &posted);
-        }
+        for (gs.hqs.values()) |*h| if (h.ownedByPlayer()) {
+            try postBoard(gs, &rng, h.id, base, rating_idx, kept.items, &posted);
+        };
     }
     return .{
         .retired = try retired.toOwnedSlice(scratch),
@@ -496,9 +496,9 @@ pub fn refreshListings(gs: *GameState) !void {
             _ = gs.market_listings.orderedRemove(i);
         } else i += 1;
     }
-    // Every HQ has a board; field HQs are thin.
+    // Every player HQ has a board; field HQs are thin.
     var hit = gs.hqs.iterator();
-    while (hit.next()) |entry| try refreshBoard(gs, entry.value_ptr.id);
+    while (hit.next()) |entry| if (entry.value_ptr.ownedByPlayer()) try refreshBoard(gs, entry.value_ptr.id);
     // Every contract world has a thin board of its own.
     var cit = gs.contracts.iterator();
     while (cit.next()) |entry| if (entry.value_ptr.status == .active) try refreshContractWorld(gs, entry.value_ptr);
@@ -851,6 +851,7 @@ pub fn churnCandidates(gs: *GameState) !void {
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const hall = hq.effectiveFacilityLevel(.hiring_hall);
         if (hall == 0) continue;
         const hr = hq_ops.hqStaff(gs, hq.id, .admin_hr).count;
@@ -885,7 +886,7 @@ pub fn topUpHall(gs: *GameState, hq: *const hq_mod.Hq) !u32 {
     return added;
 }
 
-/// Fill every HQ's hiring hall (the day the campaign opens): count by
+/// Fill every player HQ's hiring hall (the day the campaign opens): count by
 /// hiring-hall level + HR staff; they move on after `hall_refresh_days`.
 pub fn refreshCandidates(gs: *GameState) !void {
     const day = gs.clock.day_index;
@@ -901,6 +902,7 @@ pub fn refreshCandidates(gs: *GameState) !void {
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const hall = hq.effectiveFacilityLevel(.hiring_hall);
         if (hall == 0) continue;
         const hr = hq_ops.hqStaff(gs, hq.id, .admin_hr).count;

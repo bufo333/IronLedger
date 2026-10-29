@@ -303,7 +303,7 @@ pub fn ammoFights(alloc: std.mem.Allocator, gs: *GameState, company: types.Force
 
 /// Whether a company is on an active beachhead deployment (ARCH §9.6):
 /// the contract is flagged beachhead AND the contract world is outside
-/// every current ring. Planting a field HQ on the beachhead world brings
+/// every current player ring. Planting a field HQ on the beachhead world brings
 /// it inside the field HQ's ring and flips this false, lifting the
 /// local-supply markup and hardship pay (C15 D3).
 pub fn beachheadActive(gs: *GameState, c: *const contract_mod.Contract) bool {
@@ -312,6 +312,7 @@ pub fn beachheadActive(gs: *GameState, c: *const contract_mod.Contract) bool {
     var it = gs.hqs.iterator();
     while (it.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const hq_planet = planet_mod.find(hq.planet_key) orelse continue;
         const dist = planet_mod.distanceLy(planet, hq_planet);
         if (market_mod.visibilityFor(dist, hq.influenceLy()) == .in_ring) return false;
@@ -321,17 +322,19 @@ pub fn beachheadActive(gs: *GameState, c: *const contract_mod.Contract) bool {
 
 /// Live distance beyond the nearest ring for a beachhead contract.
 /// Uses offer_hq's stored distance when available; falls back to the minimum
-/// of (dist_to_hq -| influenceLy) over all HQs when offer_hq is .none (D4).
+/// of (dist_to_hq -| influenceLy) over the player's HQs when offer_hq is
+/// .none (D4).
 fn liveBeachheadLy(gs: *GameState, c: *const contract_mod.Contract) u32 {
     if (gs.hqs.getPtr(c.offer_hq)) |hq| {
         return c.dist_ly -| hq.influenceLy();
     }
-    // D4: offer_hq is .none — minimum over all HQs.
+    // D4: offer_hq is .none — minimum over the player's HQs.
     const contract_planet = planet_mod.find(c.planet_key) orelse return 0;
     var min: u32 = std.math.maxInt(u32);
     var it = gs.hqs.iterator();
     while (it.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const hq_planet = planet_mod.find(hq.planet_key) orelse continue;
         const d = planet_mod.distanceLy(contract_planet, hq_planet);
         const beyond = d -| hq.influenceLy();

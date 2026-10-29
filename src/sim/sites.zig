@@ -527,7 +527,7 @@ fn singleOrderAcquire(
 
 pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: ?types.Site) !OrderResult {
     const def = part_mod.find(part_key) orelse return error.UnknownPart;
-    if (gs.hqs.count() == 0) return error.NoHq;
+    if (gs.seat() == .none) return error.NoHq;
     const dest: types.Site = dest_opt orelse gs.defaultSite();
     try validateSite(gs, dest);
     try checkRoom(gs, dest, part_key, quantity);
@@ -604,7 +604,7 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
 /// A preparation failure orders nothing.
 pub fn replaceGear(gs: *GameState, unit_id: types.UnitId) !ReplaceGearResult {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
-    if (gs.hqs.count() == 0) return error.NoHq;
+    if (gs.seat() == .none) return error.NoHq;
     const site = hq_ops.spareSiteFor(gs, u);
     // Scratch arena: all per-order computed data, freed on exit.
     var arena = std.heap.ArenaAllocator.init(gs.scratch());

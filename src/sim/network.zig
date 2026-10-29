@@ -51,8 +51,12 @@ pub fn routeBetween(gs: *GameState, from: types.HqId, to: types.HqId, tons: u32,
 
     const n = gs.hqs.count();
     const keys = gs.hqs.keys();
+    // The graph's nodes are the player's HQs (ARCHITECTURE.md §5
+    // "Ownership"): a route neither ends at nor passes through another
+    // outfit's HQ. Indices stay positions in `gs.hqs`.
     const start = indexOf(keys, from) orelse return error.NoRoute;
     const goal = indexOf(keys, to) orelse return error.NoRoute;
+    if (!gs.hqs.values()[start].ownedByPlayer() or !gs.hqs.values()[goal].ownedByPlayer()) return error.NoRoute;
 
     // DFS state: visited flags, current path, best feasible path found.
     var visited = try alloc.alloc(bool, n);
@@ -121,7 +125,7 @@ pub fn routeBetween(gs: *GameState, from: types.HqId, to: types.HqId, tons: u32,
             for (self.gs.hq_links.items, 0..) |l, li| {
                 const other: ?types.HqId = if (l.a == self.keys[cur]) l.b else if (l.b == self.keys[cur]) l.a else null;
                 const oi = indexOf(self.keys, other orelse continue) orelse continue;
-                if (self.visited[oi]) continue;
+                if (self.visited[oi] or !self.gs.hqs.values()[oi].ownedByPlayer()) continue;
                 const a = planet_mod.find(self.gs.hqs.values()[cur].planet_key) orelse continue;
                 const b = planet_mod.find(self.gs.hqs.values()[oi].planet_key) orelse continue;
                 const via = self.gs.hqs.values()[oi];

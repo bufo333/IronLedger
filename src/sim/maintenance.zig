@@ -441,7 +441,7 @@ fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook) !void {
     var depot_ok = false;
     var hqit = gs.hqs.iterator();
     while (hqit.next()) |entry| {
-        if (entry.value_ptr.supportsStructuralRepair()) depot_ok = true;
+        if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.supportsStructuralRepair()) depot_ok = true;
     }
     // Labour bills to each hull's company (ARCH §11). Reserve its rows
     // before the repair loop mutates any slot or armor (rule 17): the

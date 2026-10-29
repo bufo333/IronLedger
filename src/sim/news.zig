@@ -43,8 +43,8 @@ const Candidate = struct {
 };
 
 /// Who hears of a happening on `planet_key` today (§K "Reach"): the nearest
-/// presence `withinReach`, or null when none is. Presences are every HQ's
-/// world and every company's world (`posture.companyWorld`: its contract's
+/// presence `withinReach`, or null when none is. Presences are every player
+/// HQ's world and every player company's world (`posture.companyWorld`: its contract's
 /// world en route or on station, the world it idles on, else its home HQ's,
 /// also while returning). Equal distances go to an HQ before a company,
 /// then to the lower id. `CorruptSave` when the world or a presence's world
@@ -54,6 +54,7 @@ pub fn newsReach(gs: *GameState, planet_key: []const u8) error{CorruptSave}!?Rea
     const world = planet.find(planet_key) orelse return error.CorruptSave;
     var best: ?Candidate = null;
     for (gs.hqs.values()) |*h| {
+        if (!h.ownedByPlayer()) continue;
         const at = planet.find(h.planet_key) orelse return error.CorruptSave;
         consider(&best, .{ .reach = .{ .distance_ly = planet.distanceLy(world, at), .from = .hq, .from_planet_key = at.key }, .id = @intFromEnum(h.id) });
     }

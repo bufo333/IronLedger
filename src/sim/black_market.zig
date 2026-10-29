@@ -63,7 +63,7 @@ pub fn playerHqAt(gs: *const GameState, listing: market.Listing) types.HqId {
     var result: types.HqId = .none;
     for (gs.hqs.keys()) |id| {
         const hq = gs.hqs.getPtr(id).?;
-        if (std.mem.eql(u8, hq.planet_key, listing.planet_key) and
+        if (hq.ownedByPlayer() and std.mem.eql(u8, hq.planet_key, listing.planet_key) and
             (result == .none or @intFromEnum(id) < @intFromEnum(result))) result = id;
     }
     return result;

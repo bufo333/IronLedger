@@ -53,11 +53,15 @@ pub fn hqStaff(gs: *GameState, hq_id: types.HqId, role: person_mod.Role) StaffSu
     return s;
 }
 
-/// Recompute every HQ's `staff_assigned` from real postings (derived
-/// state, rebuilt after every posting change and on load).
+/// Recompute every player HQ's `staff_assigned` from real postings
+/// (derived state, rebuilt after every posting change and on load).
+/// Another outfit's HQ holds no posting (ARCHITECTURE.md §5 "Ownership"),
+/// so its stored count is left as it stands.
 pub fn refreshHqStaffing(gs: *GameState) void {
     var hit = gs.hqs.iterator();
-    while (hit.next()) |entry| entry.value_ptr.staff_assigned = 0;
+    while (hit.next()) |entry| if (entry.value_ptr.ownedByPlayer()) {
+        entry.value_ptr.staff_assigned = 0;
+    };
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
@@ -205,9 +209,9 @@ pub fn slotNeedsComponent(s: unit_mod.PartSlot) bool {
 /// it has a free combat-company slot, else the first HQ that has one,
 /// else `.none`. `new_company` and the Forces screen's + share it.
 pub fn hqWithCompanySlot(gs: *GameState, preferred: types.HqId) types.HqId {
-    if (gs.hqs.getPtr(preferred)) |h| if (toe.companiesAtHq(gs, preferred) < h.capacity().combat_companies) return preferred;
+    if (gs.hqs.getPtr(preferred)) |h| if (h.ownedByPlayer() and toe.companiesAtHq(gs, preferred) < h.capacity().combat_companies) return preferred;
     var hit = gs.hqs.iterator();
-    while (hit.next()) |e| if (toe.companiesAtHq(gs, e.value_ptr.id) < e.value_ptr.capacity().combat_companies) return e.value_ptr.id;
+    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer() and toe.companiesAtHq(gs, e.value_ptr.id) < e.value_ptr.capacity().combat_companies) return e.value_ptr.id;
     return .none;
 }
 
@@ -387,7 +391,7 @@ pub fn beyondEconomicalRepair(gs: *GameState, u: *const unit_mod.Unit) bool {
 /// HQ's warehouse up front (false = something's missing; see `demand`).
 pub fn queueDepotRepair(gs: *GameState, unit_id: types.UnitId) QueueError!bool {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
-    if (gs.hqs.count() == 0) return error.NoHq;
+    if (gs.seat() == .none) return error.NoHq;
     // The hull's own home HQ (its company's supplying HQ) does
     // the work and supplies the components — not the outfit's first HQ.
     const hq_id = gs.homeHqFor(u.force);
@@ -461,7 +465,7 @@ fn uncore(u: *unit_mod.Unit, prev_wreck: unit_mod.WreckCause) void {
 
 pub fn queueReactivation(gs: *GameState, unit_id: types.UnitId) QueueError!void {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
-    if (gs.hqs.count() == 0) return error.NoHq;
+    if (gs.seat() == .none) return error.NoHq;
     const hq_id = gs.homeHqFor(u.force); // its own home HQ's bay, as for depot work
     if (baySlots(gs, hq_id) == 0) return error.NoBay;
     try gs.bay_jobs.append(gs.allocator(), .{
@@ -740,6 +744,7 @@ pub fn runDaily(gs: *GameState) !void {
     // Start queued jobs, FIFO, while slots are free.
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
+        if (!entry.value_ptr.ownedByPlayer()) continue;
         const hq_id = entry.value_ptr.id;
         var free = baySlots(gs, hq_id) -| activeJobs(gs, hq_id);
         for (gs.bay_jobs.items) |*job| {
@@ -761,6 +766,7 @@ pub fn runDaily(gs: *GameState) !void {
     var hit2 = gs.hqs.iterator();
     while (hit2.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         var pi: usize = 0;
         while (pi < hq.projects.items.len) {
             const p = hq.projects.items[pi];
@@ -1063,6 +1069,7 @@ fn reachable(gs: *GameState, world: *const planet_mod.Planet) bool {
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
         const hq = entry.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const hq_world = planet_mod.find(hq.planet_key) orelse continue;
         if (market_mod.visibilityFor(planet_mod.distanceLy(hq_world, world), hq.influenceLy()) != .hidden) return true;
     }
@@ -1195,7 +1202,13 @@ pub fn upgradeFacility(gs: *GameState, hq_id: types.HqId, kind: hq_mod.FacilityK
 /// Sell off an HQ (not the last one; companies must be reassigned first).
 pub fn sellHq(gs: *GameState, hq_id: types.HqId) !void {
     const h = gs.hqs.getPtr(hq_id) orelse return error.UnknownHq;
-    if (gs.hqs.count() <= 1) return error.LastHq;
+    // The seat once this HQ goes: the player's first other HQ, if any.
+    var surviving_seat: types.HqId = .none;
+    for (gs.hqs.values()) |*other| if (other.ownedByPlayer() and other.id != hq_id) {
+        surviving_seat = other.id;
+        break;
+    };
+    if (surviving_seat == .none) return error.LastHq;
     if (toe.companiesAtHq(gs, hq_id) > 0) return error.HqInUse;
     if (artillery.hqHasCarriers(gs, hq_id)) return error.HqInUse;
     for (gs.forces.values()) |f| if (f.ownedByPlayer() and f.supplying_hq == hq_id) return error.HqInUse;
@@ -1203,7 +1216,6 @@ pub fn sellHq(gs: *GameState, hq_id: types.HqId) !void {
     // Names are campaign-arena owned (founding/load); removing a map entry
     // never frees its bytes. The archive retains those exact lifetime-safe bytes.
     const retired: hq_mod.RetiredHq = .{ .id = hq_id, .name = h.name, .planet_key = h.planet_key, .tier = h.tier, .sold_day = gs.clock.day_index };
-    const surviving_seat = if (gs.seat() == hq_id) gs.hqs.keys()[1] else gs.seat();
     try gs.retired_hqs.ensureUnusedCapacity(gs.allocator(), 1);
     const value = market_mod.hqSaleProceeds(h);
     const name = h.name;

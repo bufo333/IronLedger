@@ -399,10 +399,10 @@ const Result = commands.Result;
 const Command = commands.Command;
 
 pub fn execNewCompany(gs: *GameState, name: @FieldType(Command, "new_company")) Error!Result {
-    // First HQ with a free combat-company slot;
-    // no HQ yet (tests, pre-commander) → unassigned.
+    // The player's first HQ with a free combat-company slot;
+    // no player HQ yet (tests, pre-commander) → unassigned.
     const hq_id = hq_ops.hqWithCompanySlot(gs, .none);
-    if (hq_id == .none and gs.hqs.count() > 0) return Error.CapacityFull;
+    if (hq_id == .none and gs.seat() != .none) return Error.CapacityFull;
     return newCompanyAt(gs, name, hq_id);
 }
 

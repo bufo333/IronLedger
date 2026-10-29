@@ -783,9 +783,10 @@ pub fn execute(gs: *GameState, cmd: Command) Error!Result {
 }
 
 /// Commands are the player's (ARCHITECTURE.md §5 "Ownership"; rules 7, 32):
-/// a payload `UnitId`, `ForceId` or `PersonId` naming another outfit's unit,
-/// force or person is refused as `UnknownUnit` / `UnknownForce` /
-/// `UnknownPerson`, the refusal an id naming nothing gets. Every id of these
+/// a payload `UnitId`, `ForceId`, `PersonId` or `HqId` naming another
+/// outfit's unit, force, person or HQ is refused as `UnknownUnit` /
+/// `UnknownForce` / `UnknownPerson` / `UnknownHq`, the refusal an id naming
+/// nothing gets. Every id of these
 /// types in the active payload is checked, directly or inside a payload
 /// struct, tagged union (`Site`, `Treasury`) or optional. Reads only: no
 /// state, ID or RNG changes (rules 11–13).
@@ -807,6 +808,10 @@ fn refuseForeignIn(gs: *GameState, value: anytype) Error!void {
     }
     if (T == types.PersonId) {
         if (gs.person(value)) |p| if (!p.ownedByPlayer()) return Error.UnknownPerson;
+        return;
+    }
+    if (T == types.HqId) {
+        if (gs.hqs.getPtr(value)) |h| if (!h.ownedByPlayer()) return Error.UnknownHq;
         return;
     }
     switch (@typeInfo(T)) {
@@ -835,7 +840,7 @@ fn carriesEntityIdForTest(comptime T: type, comptime ids: []const type) bool {
     };
 }
 
-test "every command naming another outfit's unit, force or person is refused as unknown and changes nothing" {
+test "every command naming another outfit's unit, force, person or HQ is refused as unknown and changes nothing" {
     // ARCHITECTURE.md §5 "Ownership"; rules 7, 13, 32.
     const campaign_scripts = @import("campaign_scripts.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7803 }), GameState.init(std.testing.allocator, .{ .seed = 7803 }) };
@@ -923,12 +928,44 @@ test "every command naming another outfit's unit, force or person is refused as 
         .{ .transfer_person = .{ .person = person, .to_force = co } },
         .{ .admit = fx.person(.wounded) },
     };
+    // Likewise every other id in an HQ case names the player's own entity,
+    // so only the HQ, bare, in a payload struct, a site or a treasury, can
+    // draw the refusal.
+    const hq = fx.hq;
+    const seat = a.seat();
+    const foreign_hqs = [_]Command{
+        .{ .buy_artillery = .{ .offer = .none, .hq = hq } },
+        .{ .transfer_artillery = .{ .formation = formation, .to_hq = hq } },
+        .{ .order_part = .{ .part_key = "mlas", .quantity = 1, .dest = .{ .hq = hq } } },
+        .{ .ship_stock = .{ .part_key = "mlas", .quantity = 1, .from = .{ .hq = seat }, .to = .{ .hq = hq } } },
+        .{ .buy_listing = .{ .listing = .none, .buyer = .{ .hq = hq } } },
+        .{ .transfer = .{ .from = .{ .hq = hq }, .to = .outfit, .amount = 1 } },
+        .{ .set_policy = .{ .entity = .{ .hq = hq }, .floor = 1, .monthly_cap = 1 } },
+        .{ .fabricate = .{ .hq = hq, .part_key = "comp_arm", .quantity = 1 } },
+        .{ .upgrade_facility = .{ .hq = hq, .kind = .warehouse } },
+        .{ .post_person = .{ .person = a.unit(player_unit).?.pilot, .hq = hq } },
+        .{ .upgrade_tier = hq },
+        .{ .assign_company = .{ .company = co, .hq = hq } },
+        .{ .link = .{ .a = seat, .b = hq, .level = 1 } },
+        .{ .new_company_at = .{ .name = "x", .hq = hq } },
+        .{ .autostaff = hq },
+        .{ .sell_hq = hq },
+        .{ .set_stock_policy = .{ .hq = hq, .part_key = "mlas", .min = 1, .target = 2 } },
+        .{ .sell_stock = .{ .hq = hq, .part_key = "mlas", .quantity = 1 } },
+        .{ .raise_company = .{ .name = "x", .hq = hq } },
+        .{ .set_office_staff = .{ .hq = hq, .role = .admin_hr, .delta = 1 } },
+        .{ .cover_shortfall = .{ .hq = hq, .part_key = "comp_arm", .quantity = 1 } },
+    };
     // Each table holds exactly one case for every command whose payload can
     // carry an id of its kinds.
     const tables = .{
         .{ &foreign, &[_]type{ types.UnitId, types.ForceId } },
         .{ &foreign_people, &[_]type{types.PersonId} },
+        .{ &foreign_hqs, &[_]type{types.HqId} },
     };
+    // Three tables over every command field outgrow the default comptime
+    // branch quota.
+    @setEvalBranchQuota(4000);
     inline for (tables) |t| {
         var covered = std.enums.EnumSet(std.meta.Tag(Command)).initEmpty();
         for (t[0]) |cmd| {
@@ -956,11 +993,19 @@ test "every command naming another outfit's unit, force or person is refused as 
         try std.testing.expectError(Error.UnknownPerson, execute(a, cmd));
         try std.testing.expectEqual(before, digest.stateHash(a));
     }
-    // One player-id case per payload shape (a bare unit, force or person, a
-    // struct holding one, a site and a treasury) answers as it does in the
-    // twin without the foreign entities.
+    for (foreign_hqs) |cmd| {
+        errdefer std.debug.print("command {s}\n", .{@tagName(cmd)});
+        try std.testing.expectError(Error.UnknownHq, execute(a, cmd));
+        try std.testing.expectEqual(before, digest.stateHash(a));
+    }
+    // One player-id case per payload shape (a bare unit, force, person or
+    // HQ, a struct holding one, a site and a treasury) answers as it does in
+    // the twin without the foreign entities.
     const player_person = a.unit(player_unit).?.pilot;
     const player_cases = [_]Command{
+        .{ .autostaff = seat },
+        .{ .upgrade_facility = .{ .hq = seat, .kind = .warehouse } },
+        .{ .set_policy = .{ .entity = .{ .hq = seat }, .floor = 1, .monthly_cap = 1 } },
         .{ .admit = player_person },
         .{ .triage = .{ .person = player_person, .priority = 1 } },
         .{ .mothball = player_unit },

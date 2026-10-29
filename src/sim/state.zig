@@ -683,7 +683,7 @@ pub const GameState = struct {
     }
 
     /// The HQ that supplies a force: its company's assignment, else the
-    /// first HQ (the outfit's seat).
+    /// outfit's seat (`seat`).
     pub fn homeHqFor(self: *GameState, force_id: types.ForceId) types.HqId {
         const co = self.companyOf(force_id);
         if (self.forces.getPtr(co)) |f| {
@@ -808,21 +808,23 @@ pub const GameState = struct {
         };
     }
 
-    /// The outfit's seat: the first HQ (lowest insertion order), or `.none`
-    /// before any HQ exists. Every rule that reads a seat-level attribute
-    /// calls this; use `seatPlanetKey` for the seat's world.
+    /// The outfit's seat: the player's first HQ (lowest insertion order;
+    /// `Hq.ownedByPlayer`), or `.none` while the player holds none. Every
+    /// rule that reads a seat-level attribute calls this; use
+    /// `seatPlanetKey` for the seat's world.
     pub fn seat(self: *const GameState) types.HqId {
-        return if (self.hqs.count() > 0) self.hqs.keys()[0] else .none;
+        for (self.hqs.values()) |*h| if (h.ownedByPlayer()) return h.id;
+        return .none;
     }
 
-    /// The planet key of the outfit's seat HQ, or null before any HQ exists.
+    /// The planet key of the outfit's seat HQ, or null while there is none.
     /// One owner for every rule that needs the seat's world (C10 E1).
     pub fn seatPlanetKey(self: *GameState) ?[]const u8 {
         const s = self.seat();
         return if (self.hqs.getPtr(s)) |h| h.planet_key else null;
     }
 
-    /// The outfit's seat: first HQ, or the outfit depot before any exists.
+    /// The outfit's seat HQ, or the outfit depot while there is none.
     pub fn defaultSite(self: *GameState) types.Site {
         const s = self.seat();
         return if (s != .none) .{ .hq = s } else .outfit;

@@ -216,7 +216,7 @@ fn runPolicies(gs: *GameState) !void {
     }
 }
 
-/// The warehouse a deployed company's line should ship from: the HQ
+/// The warehouse a deployed company's line should ship from: the player HQ
 /// whose route quote to the company is feasible and fastest, preferring
 /// a fully-stocked HQ over a partial source, falling back to home when
 /// no route is feasible (C15a, rule 20, ARCH §9.5). Selection is
@@ -243,6 +243,7 @@ pub fn bestSupplyHq(gs: *GameState, company: types.ForceId, key: []const u8, wan
     var it = gs.hqs.iterator();
     while (it.next()) |e| {
         const hq = e.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const on_hand = gs.stockCount(.{ .hq = hq.id }, key);
         if (on_hand == 0) continue;
         const q = sites.freightQuote(gs, alloc, .{ .hq = hq.id }, dest, tons) catch |err| switch (err) {
@@ -699,12 +700,12 @@ fn runFinances(gs: *GameState) !void {
     const hulls = try treasury.hullUpkeepSplit(split_arena.allocator(), gs);
     try treasury.postAttributedCharge(gs, .hull_upkeep, "hangar & hull upkeep", types.full_bp, hulls.raw_total, hulls.per_company);
 
-    // HQ upkeep draws each HQ's own treasury; running dry is
+    // HQ upkeep draws each player HQ's own treasury; running dry is
     // allowed but flagged — obligations don't wait for the courier.
     var hqit = gs.hqs.iterator();
     while (hqit.next()) |entry| {
         const hq = entry.value_ptr;
-        if (hq.monthly_upkeep == 0) continue;
+        if (!hq.ownedByPlayer() or hq.monthly_upkeep == 0) continue;
         try gs.postTreasury(.{ .hq = hq.id }, .{
             .day = gs.clock.day_index,
             .amount = -hq.monthly_upkeep,

@@ -14,6 +14,8 @@ const contract_mod = @import("../domain/contract.zig");
 const battle_report = @import("../domain/battle_report.zig");
 const types = @import("../domain/types.zig");
 const person_mod = @import("../domain/person.zig");
+const hq_mod = @import("../domain/hq.zig");
+const planet_mod = @import("../domain/planet.zig");
 const tuning = @import("../domain/tuning.zig").t;
 const rng_mod = @import("rng.zig");
 const founding = @import("founding.zig");
@@ -176,11 +178,18 @@ pub fn hqForTest(gs: *GameState, planet_key: []const u8) !types.HqId {
 /// mothballed unit and a tech serving it, a doctor on the company force, a
 /// wounded mekwarrior with an open injury nobody has triaged or admitted, a
 /// miserable, exhausted veteran past retirement age, and a trainee midway
-/// through a program.
+/// through a program. The company's base is a regional HQ on the nearest
+/// other world inside the seat's influence ring, fully staffed, with a mek
+/// bay, warehouse, hiring hall, comms and spaceport, upkeep, funds and
+/// warehouse stock: everything a player board, hall, staffing, stock,
+/// upkeep, influence or liquidation walk reads.
 pub const ForeignOutfitForTest = struct {
     pub const local_funds: types.CBills = 250_000;
     pub const medical_supplies: u32 = 7;
     pub const armor: u32 = 11;
+    pub const hq_funds: types.CBills = 400_000;
+    const hq_facilities = [_]hq_mod.FacilityKind{ .mek_bay, .warehouse, .hiring_hall, .comms, .spaceport };
+    const hq_stock = [_]struct { key: []const u8, quantity: u32 }{ .{ .key = "mlas", .quantity = 3 }, .{ .key = "armor", .quantity = 5 } };
     const chassis_key = "SHD-2H";
     pub const Person = enum { pilot, tech, assigned, wounded, restless, trainee };
     const person_count = @typeInfo(Person).@"enum".fields.len;
@@ -191,6 +200,7 @@ pub const ForeignOutfitForTest = struct {
     units: [2]types.UnitId,
     hulls: [2]types.HullInstanceId,
     people: [person_count]types.PersonId,
+    hq: types.HqId,
 
     /// Take the fixture's ids from the counters without inserting anything,
     /// so a twin advances its counters exactly as `insert` does.
@@ -200,10 +210,12 @@ pub const ForeignOutfitForTest = struct {
         const first_hull = gs.next_hull_instance_id;
         const first_person = gs.next_person_id;
         const lance: types.ForceId = @enumFromInt(gs.next_force_id);
+        const hq: types.HqId = @enumFromInt(gs.next_hq_id);
         gs.next_unit_id += 2;
         gs.next_force_id += 1;
         gs.next_hull_instance_id += 2;
         gs.next_person_id += person_count;
+        gs.next_hq_id += 1;
         var people: [person_count]types.PersonId = undefined;
         for (&people, 0..) |*id, i| id.* = @enumFromInt(first_person + @as(u32, @intCast(i)));
         return .{
@@ -213,6 +225,7 @@ pub const ForeignOutfitForTest = struct {
             .units = .{ @enumFromInt(first_unit), @enumFromInt(first_unit + 1) },
             .hulls = .{ @enumFromInt(first_hull), @enumFromInt(first_hull + 1) },
             .people = people,
+            .hq = hq,
         };
     }
 
@@ -276,12 +289,27 @@ pub const ForeignOutfitForTest = struct {
         }
         gs.unit(fx.units[0]).?.pilot = fx.person(.pilot);
         gs.unit(fx.units[0]).?.tech = fx.person(.tech);
+        const seat = gs.hqs.getPtr(gs.seat()).?;
+        const home = planet_mod.find(seat.planet_key).?;
+        var world: ?*const planet_mod.Planet = null;
+        for (planet_mod.catalog) |*w| {
+            const d = planet_mod.distanceLy(home, w);
+            if (w == home or d > seat.influenceLy()) continue;
+            if (world == null or d < planet_mod.distanceLy(home, world.?)) world = w;
+        }
+        var base: hq_mod.Hq = .{ .id = fx.hq, .name = "Foreign Base", .tier = .regional, .planet_key = world.?.key, .funds = hq_funds, .outfit = outfit };
+        for (hq_facilities) |kind| try base.facilities.append(alloc, .{ .kind = kind, .level = 2 });
+        base.staff_assigned = base.staffRequired().total();
+        base.monthly_upkeep = base.tier.monthlyUpkeep();
+        for (hq_stock) |line| try base.stock.put(alloc, line.key, line.quantity);
+        try gs.hqs.put(alloc, fx.hq, base);
         return fx;
     }
 
     /// Remove the inserted entities and undo the company force's funds and
     /// stores, leaving every other entry in order.
     pub fn remove(self: ForeignOutfitForTest, gs: *GameState) void {
+        std.debug.assert(gs.hqs.orderedRemove(self.hq));
         for (self.people) |id| std.debug.assert(gs.people.orderedRemove(id));
         for (self.units) |id| std.debug.assert(gs.units.orderedRemove(id));
         for (self.hulls) |id| std.debug.assert(gs.hull_instances.orderedRemove(id));
@@ -294,12 +322,14 @@ pub const ForeignOutfitForTest = struct {
     }
 
     /// A digest of the inserted entities as they stand: the units, their
-    /// lance, the company's people, and the company force's funds and stores.
+    /// lance, the company's people and HQ, and the company force's funds and
+    /// stores.
     pub fn hash(self: ForeignOutfitForTest, gs: *GameState) u64 {
         const digest = @import("digest.zig");
         var h = std.hash.Wyhash.init(0);
         for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
         for (self.people) |id| digest.update(&h, gs.person(id).?.*);
+        digest.update(&h, gs.hqs.getPtr(self.hq).?.*);
         digest.update(&h, gs.force(self.lance).?.*);
         digest.update(&h, gs.force(self.force).?.local_funds);
         digest.update(&h, gs.force(self.force).?.stock);
@@ -308,11 +338,12 @@ pub const ForeignOutfitForTest = struct {
 
     /// `hash` without the people, which NPC policy treats (its wounded
     /// heal, docs/p5d-conflict-world-design.md R5b-D1): the units, their
-    /// lance, and the company force's funds and stores.
+    /// lance, the HQ, and the company force's funds and stores.
     pub fn holdingsHash(self: ForeignOutfitForTest, gs: *GameState) u64 {
         const digest = @import("digest.zig");
         var h = std.hash.Wyhash.init(0);
         for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
+        digest.update(&h, gs.hqs.getPtr(self.hq).?.*);
         digest.update(&h, gs.force(self.lance).?.*);
         digest.update(&h, gs.force(self.force).?.local_funds);
         digest.update(&h, gs.force(self.force).?.stock);
@@ -649,9 +680,10 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 /// production merc companies, twin B only advances its counters the same
 /// way. Both play `days` days, holds cleared by their default answers. No
 /// player rule acts on A's foreign entities: its pilot and tech keep their
-/// seats on the mothballed unit, the units, lance, company funds and stores
-/// come out as they went in (nothing billed, repaired, maintained or drawn
-/// from), the miserable veteran is still on the books (no turnover) and the
+/// seats on the mothballed unit, the units, lance, HQ, company funds and
+/// stores come out as they went in (nothing billed, repaired, maintained,
+/// posted, staffed or drawn from, no board or hall at the HQ), the
+/// miserable veteran is still on the books (no turnover) and the
 /// trainee's program unchanged. NPC policy may heal its wounded. As the
 /// player's systems see them (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
@@ -693,6 +725,7 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     try std.testing.expectEqual(training, a.person(fx.person(.trainee)).?.training);
     for (fx.units) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(id).?.outfit);
     for (fx.people) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.person(id).?.outfit);
+    try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.hqs.getPtr(fx.hq).?.outfit);
     fx.remove(a);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -702,11 +735,11 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&seen_a, &seen_b, &difference) orelse "");
 }
 
-test "another outfit's units, forces and people are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
+test "another outfit's units, forces, people and HQ are untouched and unseen by the player's systems across weekly passes, a payday and a month start" {
     try expectForeignOutfitIgnoredForTest(7801, false, 45);
 }
 
-test "another outfit's units, forces and people are untouched and unseen while the player's company is deployed and fights" {
+test "another outfit's units, forces, people and HQ are untouched and unseen while the player's company is deployed and fights" {
     try expectForeignOutfitIgnoredForTest(7802, true, 45);
 }
 

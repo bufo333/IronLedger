@@ -175,6 +175,15 @@ pub const Hq = struct {
     /// Warehouse stock by catalog key, bounded by
     /// `warehouseCapacityTons` of the effective warehouse level.
     stock: std.StringArrayHashMapUnmanaged(u32) = .empty,
+    /// Whose base it is (`types.Outfit`).
+    outfit: types.Outfit = .player,
+
+    /// The player runs this HQ. The one player-scope test for HQs (rule 3;
+    /// ARCHITECTURE.md §5 "Ownership"): every player rule, view and command
+    /// walk of `GameState.hqs` skips an HQ it rejects.
+    pub fn ownedByPlayer(self: *const Hq) bool {
+        return self.outfit == .player;
+    }
 
     /// Storage tonnage the warehouse holds — the reason to expand it.
     pub fn warehouseCapacityTons(self: *const Hq) u32 {

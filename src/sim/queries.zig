@@ -148,7 +148,7 @@ pub fn personName(alloc: Alloc, gs: *GameState, id: types.PersonId) ![]const u8 
 }
 
 pub fn hqName(alloc: Alloc, gs: *GameState, id: types.HqId) ![]const u8 {
-    return if (gs.historicalHqName(id)) |name| table.plain(alloc, name) else "—";
+    return if (gs.historicalHqName(playerHqId(gs, id))) |name| table.plain(alloc, name) else "—";
 }
 
 pub fn forceName(alloc: Alloc, gs: *GameState, id: types.ForceId) ![]const u8 {
@@ -185,12 +185,37 @@ fn playerCompanyId(gs: *GameState, id: types.ForceId) types.ForceId {
     return if (f.ownedByPlayer()) id else @enumFromInt(gs.next_force_id);
 }
 
-/// A site as a view hands it on: another outfit's company site becomes a
-/// company site naming no force, so its stock and plan read as nothing.
+/// `playerUnit` for an HQ id.
+fn playerHq(gs: *GameState, id: types.HqId) ?*@import("../domain/hq.zig").Hq {
+    const h = gs.hqs.getPtr(id) orelse return null;
+    return if (h.ownedByPlayer()) h else null;
+}
+
+/// An HQ id as a view hands it to the rule owners: the id itself, or for
+/// another outfit's HQ the next HQ id, which names no HQ, live or retired
+/// (the loader refuses a counter at or below any HQ id). Never `.none`:
+/// several owners read that as the seat.
+fn playerHqId(gs: *GameState, id: types.HqId) types.HqId {
+    const h = gs.hqs.getPtr(id) orelse return id;
+    return if (h.ownedByPlayer()) id else @enumFromInt(gs.next_hq_id);
+}
+
+/// How many HQs the player runs.
+fn playerHqCount(gs: *GameState) u32 {
+    var n: u32 = 0;
+    for (gs.hqs.values()) |*h| if (h.ownedByPlayer()) {
+        n += 1;
+    };
+    return n;
+}
+
+/// A site as a view hands it on: another outfit's company or HQ site
+/// becomes one naming no force or HQ, so its stock and plan read as nothing.
 fn playerSite(gs: *GameState, site: types.Site) types.Site {
     return switch (site) {
         .company => |id| .{ .company = playerCompanyId(gs, id) },
-        else => site,
+        .hq => |id| .{ .hq = playerHqId(gs, id) },
+        .outfit => site,
     };
 }
 
@@ -260,7 +285,7 @@ pub fn status(alloc: Alloc, gs: *GameState) !Status {
         .offers = gs.contract_offers.items.len,
         .reputation = gs.reputation,
         .companies = companies,
-        .hqs = @intCast(gs.hqs.count()),
+        .hqs = playerHqCount(gs),
         .hulls = hulls,
         .people = headcount,
         .inbox = gs.event_queue.unresolvedCount(),
@@ -760,6 +785,7 @@ pub fn desk(alloc: Alloc, gs: *GameState, log_rows: usize) !Desk {
     var hit = gs.hqs.iterator();
     while (hit.next()) |e| {
         const h = e.value_ptr;
+        if (!h.ownedByPlayer()) continue;
         const req = h.staffRequired().total();
         const funds_s = try money(alloc, h.funds);
         const funds_mk: []const u8 = if (h.funds < 0) "{c}" else "";
@@ -1257,7 +1283,8 @@ pub fn tonnageText(alloc: Alloc, r: OfferRating) ![]const u8 {
 
 /// The contract screen. `board_hq` picks one HQ's board (`.none`
 /// shows every board).
-pub fn contracts(alloc: Alloc, gs: *GameState, board_hq: types.HqId) !Contracts {
+pub fn contracts(alloc: Alloc, gs: *GameState, board_hq_id: types.HqId) !Contracts {
+    const board_hq = playerHqId(gs, board_hq_id);
     const day = gs.clock.day_index;
     var board: std.ArrayListUnmanaged(OfferRow) = .empty;
     for (gs.contract_offers.items) |c| {
@@ -1535,7 +1562,7 @@ pub fn allTreasuries(alloc: Alloc, gs: *GameState) ![]state_mod.Treasury {
     var out: std.ArrayListUnmanaged(state_mod.Treasury) = .empty;
     try out.append(alloc, .outfit);
     var hit = gs.hqs.iterator();
-    while (hit.next()) |e| try out.append(alloc, .{ .hq = e.value_ptr.id });
+    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer()) try out.append(alloc, .{ .hq = e.value_ptr.id });
     var fit = gs.forces.iterator();
     while (fit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.echelon == .company) try out.append(alloc, .{ .company = e.value_ptr.id });
     return out.toOwnedSlice(alloc);
@@ -1598,7 +1625,9 @@ pub fn ledger(alloc: Alloc, gs: *GameState, selected: state_mod.Treasury, period
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  hull upkeep    {s: >14}", .{try money(alloc, -hull_upkeep)}));
     var upkeep: types.CBills = 0;
     var hit = gs.hqs.iterator();
-    while (hit.next()) |e| upkeep += e.value_ptr.monthly_upkeep;
+    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer()) {
+        upkeep += e.value_ptr.monthly_upkeep;
+    };
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  HQ upkeep      {s: >14}", .{try money(alloc, -upkeep)}));
     const income = treasury.nextPaydayContractPay(gs);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  contract pay   {s: >14}", .{try money(alloc, income)}));
@@ -1607,7 +1636,7 @@ pub fn ledger(alloc: Alloc, gs: *GameState, selected: state_mod.Treasury, period
 
     const filter: finance.EntityFilter = switch (selected) {
         .outfit => .all,
-        .hq => |id| .{ .hq = id },
+        .hq => |id| .{ .hq = playerHqId(gs, id) },
         .company => |id| .{ .company = id },
     };
     const from: u32 = if (day > period_days) day - period_days else 0;
@@ -2241,6 +2270,7 @@ pub fn supply(alloc: Alloc, gs: *GameState) !Supply {
     var hit = gs.hqs.iterator();
     while (hit.next()) |e| {
         const h = e.value_ptr;
+        if (!h.ownedByPlayer()) continue;
         const before = out.items.len;
         try siteLines(alloc, gs, &out, .{ .hq = h.id }, try std.fmt.allocPrint(alloc, "hq:{d} {{a}}{s}{{/}} warehouse lv{d}", .{ @intFromEnum(h.id), try table.plain(alloc, h.name), h.effectiveFacilityLevel(.warehouse) }));
         while (row_sites.items.len < out.items.len) try row_sites.append(alloc, if (row_sites.items.len < out.items.len - 1 or before == out.items.len) .{ .hq = h.id } else null);
@@ -2494,7 +2524,7 @@ pub fn hqDetail(alloc: Alloc, gs: *GameState, id: types.HqId) ![]const []const u
 pub fn hqDetailView(alloc: Alloc, gs: *GameState, id: types.HqId) !HqDetail {
     var facility_rows: std.ArrayListUnmanaged(struct { row: usize, kind: @import("../domain/hq.zig").FacilityKind }) = .empty;
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const h = gs.hqs.getPtr(id) orelse return .{ .lines = &.{}, .facility = &.{} };
+    const h = playerHq(gs, id) orelse return .{ .lines = &.{}, .facility = &.{} };
     // Tier first: what this HQ can host, and how to raise it.
     {
         const hq_ops_mod = @import("hq_ops.zig");
@@ -2665,7 +2695,8 @@ pub const hall_cols: []const table.Col = &.{
 
 /// Candidates on one HQ's board, filtered; note which requirement each
 /// admin would help fill.
-pub fn hall(alloc: Alloc, gs: *GameState, hq_id: types.HqId, filter: HallFilter) !Hall {
+pub fn hall(alloc: Alloc, gs: *GameState, hq_arg: types.HqId, filter: HallFilter) !Hall {
+    const hq_id = playerHqId(gs, hq_arg);
     var rows: std.ArrayListUnmanaged(CandidateRow) = .empty;
     var total: usize = 0;
     const req = if (gs.hqs.getPtr(hq_id)) |h| h.staffRequired() else null;
@@ -2723,7 +2754,7 @@ pub fn upgrades(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]UpgradeRow {
     const hq_mod = @import("../domain/hq.zig");
     const hq_ops = @import("hq_ops.zig");
     var out: std.ArrayListUnmanaged(UpgradeRow) = .empty;
-    const h = gs.hqs.getPtr(hq_id) orelse return out.toOwnedSlice(alloc);
+    const h = playerHq(gs, hq_id) orelse return out.toOwnedSlice(alloc);
     const paperwork = hq_ops.paperworkDaysFor(gs, hq_id);
     inline for (@typeInfo(hq_mod.FacilityKind).@"enum".fields) |f| {
         const kind: hq_mod.FacilityKind = @enumFromInt(f.value);
@@ -2809,7 +2840,8 @@ pub const stock_policy_cols: []const table.Col = &.{ .{ .name = "part" }, .{ .na
 
 /// The keep-stocked lines of one HQ (Market screen): reorder point,
 /// target, what is on hand and whether a restock is under way.
-pub fn stockPolicies(alloc: Alloc, gs: *GameState, hq: types.HqId) ![]StockPolicyRow {
+pub fn stockPolicies(alloc: Alloc, gs: *GameState, hq_arg: types.HqId) ![]StockPolicyRow {
+    const hq = playerHqId(gs, hq_arg);
     var out: std.ArrayListUnmanaged(StockPolicyRow) = .empty;
     for (gs.stock_policies.items) |sp| {
         if (sp.hq != hq) continue;
@@ -2904,7 +2936,8 @@ pub const MarketFilter = enum {
 /// The selected HQ's board (every HQ has its own; that HQ's treasury pays
 /// for what is bought from it), the orderable catalog, and what the
 /// damaged hulls need.
-pub fn market(alloc: Alloc, gs: *GameState, filter: MarketFilter, hq: types.HqId) !Market {
+pub fn market(alloc: Alloc, gs: *GameState, filter: MarketFilter, hq_arg: types.HqId) !Market {
+    const hq = playerHqId(gs, hq_arg);
     var board: std.ArrayListUnmanaged(ListingRow) = .empty;
     for (gs.market_listings.items) |l| {
         if (!@import("contract_market.zig").listingOnBoard(gs, l, .{ .hq = hq })) continue;
@@ -3171,7 +3204,8 @@ pub fn raiseCandidates(alloc: Alloc, gs: *GameState, company: types.ForceId, pas
 
 /// The ships holding berths at an HQ: crew, status, and which company
 /// they are away with.
-pub fn berths(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![][]const u8 {
+pub fn berths(alloc: Alloc, gs: *GameState, hq_arg: types.HqId) ![][]const u8 {
+    const hq_id = playerHqId(gs, hq_arg);
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = gs.units.iterator();
     while (it.next()) |e| {
@@ -3968,6 +4002,7 @@ pub fn map(alloc: Alloc, gs: *GameState) !Map {
     var hit = gs.hqs.iterator();
     while (hit.next()) |e| {
         const h = e.value_ptr;
+        if (!h.ownedByPlayer()) continue;
         const i = catalogIndex(h.planet_key) orelse continue;
         const p = &planet_mod.catalog[i];
         try hqs.append(alloc, .{ .id = h.id, .name = .{ .raw = h.name }, .x = p.x, .y = p.y, .ring_ly = h.influenceLy(), .world = i });
@@ -6208,7 +6243,7 @@ pub fn companyChoices(alloc: Alloc, gs: *GameState, what: enum { unit, person, s
     var u: ?*unit_dom.Unit = null;
     var p: ?*@import("../domain/person.zig").Person = null;
     switch (what) {
-        .stock => if (gs.hqs.getPtr(@enumFromInt(subject))) |h| {
+        .stock => if (playerHq(gs, @enumFromInt(subject))) |h| {
             from_key = h.planet_key;
         },
         .unit => {
@@ -6276,6 +6311,7 @@ pub fn hqChoices(alloc: Alloc, gs: *GameState, person_id: types.PersonId) ![]Pic
     var it = gs.hqs.iterator();
     while (it.next()) |e| {
         const h = e.value_ptr;
+        if (!h.ownedByPlayer()) continue;
         const req = h.staffRequired().total();
         const here = p.posted_hq == h.id;
         const block = personnel_owner.canPostToHq(gs, person_id, h.id);
@@ -7374,6 +7410,7 @@ pub fn hqList(alloc: Alloc, gs: *GameState) ![]HqRow {
     var it = gs.hqs.iterator();
     while (it.next()) |e| {
         const hq = e.value_ptr;
+        if (!hq.ownedByPlayer()) continue;
         const world = planet_mod.find(hq.planet_key);
         const cap = hq.capacity();
         const row: HqRow = .{
@@ -7400,7 +7437,8 @@ pub fn hqList(alloc: Alloc, gs: *GameState) ![]HqRow {
 }
 
 /// "co:1 Alpha (deployed)" for every company homed at an HQ.
-pub fn hqCompanies(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []const u8 {
+pub fn hqCompanies(alloc: Alloc, gs: *GameState, hq_arg: types.HqId) ![]const []const u8 {
+    const hq_id = playerHqId(gs, hq_arg);
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     var fit = gs.forces.iterator();
     while (fit.next()) |fe| {
@@ -7439,11 +7477,12 @@ fn bayJobText(alloc: Alloc, gs: *GameState, job: *const state_mod.BayJob) ![]con
     return std.fmt.allocPrint(alloc, "  {s: <13} {s} {s}{s}{s}", .{ @tagName(job.kind), label, timing, odds, waiting });
 }
 
-pub fn bays(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []const u8 {
+pub fn bays(alloc: Alloc, gs: *GameState, hq_arg: types.HqId) ![]const []const u8 {
+    const hq_id = playerHqId(gs, hq_arg);
     const hq_ops = @import("hq_ops.zig");
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     const load = hq_ops.bayLoad(gs, hq_id);
-    try out.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d} {s} — {d}/{d} bay slots busy, {d} queued", .{ @intFromEnum(hq_id), try hqName(alloc, gs, hq_id), load.busy, hq_ops.baySlots(gs, hq_id), load.queued }));
+    try out.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d} {s} — {d}/{d} bay slots busy, {d} queued", .{ @intFromEnum(hq_arg), try hqName(alloc, gs, hq_arg), load.busy, hq_ops.baySlots(gs, hq_id), load.queued }));
     for (gs.bay_jobs.items) |j| {
         if (j.hq != hq_id) continue;
         try out.append(alloc, try bayJobText(alloc, gs, &j));
@@ -7454,7 +7493,7 @@ pub fn bays(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []const u8
 /// One HQ's facilities and construction queue.
 pub fn projects(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const hq = gs.hqs.getPtr(hq_id) orelse return out.toOwnedSlice(alloc);
+    const hq = playerHq(gs, hq_id) orelse return out.toOwnedSlice(alloc);
     try out.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d} {s} — staff {d}/{d} | paperwork {d} days", .{
         @intFromEnum(hq.id), try table.plain(alloc, hq.name), hq.staff_assigned, hq.staffRequired().total(), @import("hq_ops.zig").paperworkDaysFor(gs, hq_id),
     }));
@@ -7484,7 +7523,7 @@ pub const OfficeRow = struct {
 /// requirement (rule 20: role+need pairs come from `StaffRequirement.hiringPlan`).
 pub fn backOffice(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]OfficeRow {
     var out: std.ArrayListUnmanaged(OfficeRow) = .empty;
-    const hq = gs.hqs.getPtr(hq_id) orelse return out.toOwnedSlice(alloc);
+    const hq = playerHq(gs, hq_id) orelse return out.toOwnedSlice(alloc);
     const req = hq.staffRequired();
     for (req.hiringPlan()) |r| {
         const s = @import("hq_ops.zig").hqStaff(gs, hq_id, r.role);
@@ -7550,7 +7589,7 @@ pub fn companyRoster(alloc: Alloc, gs: *GameState, co: types.ForceId) ![]const [
 /// people posted nowhere and assigned to no company.
 pub fn hqRoster(alloc: Alloc, gs: *GameState, hq_id: types.HqId) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
-    const hq = gs.hqs.getPtr(hq_id) orelse return out.toOwnedSlice(alloc);
+    const hq = playerHq(gs, hq_id) orelse return out.toOwnedSlice(alloc);
     const req = hq.staffRequired();
     try out.append(alloc, try std.fmt.allocPrint(alloc, "{s} — staff {d}/{d} (admin {d}, logistics {d}, hr {d}, finance {d} required)", .{
         try table.plain(alloc, hq.name), hq.staff_assigned, req.total(), req.admin, req.logistics, req.hr, req.finance,
@@ -8064,11 +8103,12 @@ pub fn acceptedLine(alloc: Alloc, gs: *GameState, contract_id: types.ContractId)
     return try std.fmt.allocPrint(alloc, "under contract: {s} on {s}, {d} days transit, {s}/mo net", .{ @tagName(c.kind), planetName(c.planet_key), c.transit_days, try money(alloc, c.monthly_net) });
 }
 
-/// The candidates on every board, in one table.
+/// The candidates on every player board, in one table.
 pub fn hallAll(alloc: Alloc, gs: *GameState, filter: HallFilter) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     var it = gs.hqs.iterator();
     while (it.next()) |e| {
+        if (!e.value_ptr.ownedByPlayer()) continue;
         const h = try hall(alloc, gs, e.value_ptr.id, filter);
         if (h.rows.len == 0) continue;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d} {s} ({d} on the board)", .{ @intFromEnum(e.value_ptr.id), e.value_ptr.name, h.total_at_hq }));
@@ -8229,11 +8269,13 @@ pub fn demandLines(alloc: Alloc, gs: *GameState) ![]const []const u8 {
 // ---- reads the terminal client makes instead of touching GameState ----
 
 /// The HQ's own funds (the Market title and the upgrade note quote it).
-/// Another outfit's company treasury reads as one naming no force.
+/// Another outfit's company or HQ treasury reads as one naming no force or
+/// HQ.
 pub fn balance(gs: *GameState, t: state_mod.Treasury) types.CBills {
     return gs.treasuryBalance(switch (t) {
         .company => |id| .{ .company = playerCompanyId(gs, id) },
-        else => t,
+        .hq => |id| .{ .hq = playerHqId(gs, id) },
+        .outfit => t,
     });
 }
 
@@ -8253,16 +8295,15 @@ pub fn homeHq(gs: *GameState, company: types.ForceId) types.HqId {
     return gs.homeHqFor(playerCompanyId(gs, company));
 }
 
-/// The first HQ founded (the wizard's starter HQ), `.none` before one exists.
+/// The outfit's seat, the player's first HQ (`GameState.seat`: the wizard's
+/// starter HQ until it is sold), `.none` while the player holds none.
 pub fn firstHq(gs: *GameState) types.HqId {
-    var it = gs.hqs.iterator();
-    if (it.next()) |e| return e.value_ptr.id;
-    return .none;
+    return gs.seat();
 }
 
 /// The HQ that would host a new company (`hq_ops.hqWithCompanySlot`).
 pub fn hqWithCompanySlot(gs: *GameState, preferred: types.HqId) types.HqId {
-    return @import("hq_ops.zig").hqWithCompanySlot(gs, preferred);
+    return @import("hq_ops.zig").hqWithCompanySlot(gs, playerHqId(gs, preferred));
 }
 
 /// The outfit's crest as stored on its companies: a preset name or the
@@ -8341,7 +8382,7 @@ pub fn sellQuote(alloc: Alloc, gs: *GameState, uid: types.UnitId) !?SellQuote {
 pub const HqSaleQuote = struct { name: []const u8, value: types.CBills };
 
 pub fn hqSaleQuote(gs: *GameState, hq_id: types.HqId) ?HqSaleQuote {
-    const h = gs.hqs.getPtr(hq_id) orelse return null;
+    const h = playerHq(gs, hq_id) orelse return null;
     return .{ .name = h.name, .value = market_mod.hqSaleProceeds(h) };
 }
 
@@ -8575,7 +8616,7 @@ pub fn completionCandidates(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     try pool.append(alloc, "pilot");
     try pool.append(alloc, "tech");
     var hit = gs.hqs.iterator();
-    while (hit.next()) |e| try pool.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d}", .{@intFromEnum(e.value_ptr.id)}));
+    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer()) try pool.append(alloc, try std.fmt.allocPrint(alloc, "hq:{d}", .{@intFromEnum(e.value_ptr.id)}));
     var fit = gs.forces.iterator();
     while (fit.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.echelon == .company) try pool.append(alloc, try std.fmt.allocPrint(alloc, "co:{d}", .{@intFromEnum(e.value_ptr.id)}));
     inline for (@typeInfo(hq_dom.FacilityKind).@"enum".fields) |f| try pool.append(alloc, f.name);
@@ -12559,12 +12600,47 @@ test "a news row whose day lies before the calendar's first date is corrupt, not
     try std.testing.expectError(error.CorruptSave, newsRows(a, &gs, newswire_rows));
 }
 
-test "every player view reads the same with another outfit's units, forces and people present as without them, and reads their ids as unknown ones" {
-    // ARCHITECTURE.md §5 "Ownership": each view below walks units, forces or
-    // people and admits only the player's, or resolves a unit, force or
-    // person id to the player's only. Twin A holds another outfit's company
-    // force (with local funds and field stores), lance, two units (one
-    // damaged, one wrecked) and people (`ForeignOutfitForTest`); twin B only
+test "the seat is the player's first HQ even when another outfit's HQ comes first in map order, and none when the player holds no HQ" {
+    // ARCHITECTURE.md §5 "Ownership": `GameState.seat` and every reader of it
+    // (`seatPlanetKey`, `defaultSite`, `homeHqFor` for the pool, `firstHq`).
+    const commands = @import("commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7806 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    const own = gs.seat();
+    const own_world = gs.hqs.getPtr(own).?.planet_key;
+    const foreign: types.HqId = @enumFromInt(gs.next_hq_id);
+    gs.next_hq_id += 1;
+    // Rebuild the map with the other outfit's HQ, on another world, first.
+    var players = gs.hqs;
+    defer players.deinit(gs.allocator());
+    gs.hqs = .empty;
+    try gs.hqs.put(gs.allocator(), foreign, .{ .id = foreign, .name = "Foreign Base", .tier = .regional, .planet_key = "galatea", .outfit = .{ .merc_company = gs.merc_companies.keys()[0] } });
+    for (players.keys(), players.values()) |id, h| try gs.hqs.put(gs.allocator(), id, h);
+    try std.testing.expectEqual(foreign, gs.hqs.keys()[0]);
+    try std.testing.expect(!std.mem.eql(u8, own_world, "galatea"));
+    try std.testing.expectEqual(own, gs.seat());
+    try std.testing.expectEqualStrings(own_world, gs.seatPlanetKey().?);
+    try std.testing.expectEqual(types.Site{ .hq = own }, gs.defaultSite());
+    try std.testing.expectEqual(own, gs.homeHqFor(.none));
+    try std.testing.expectEqual(own, firstHq(&gs));
+    try std.testing.expectEqual(types.Site{ .hq = own }, defaultSite(&gs));
+    // With only the other outfit's HQ left, the player holds no seat.
+    for (players.keys()) |id| std.debug.assert(gs.hqs.orderedRemove(id));
+    try std.testing.expectEqual(types.HqId.none, gs.seat());
+    try std.testing.expectEqual(@as(?[]const u8, null), gs.seatPlanetKey());
+    try std.testing.expectEqual(types.Site.outfit, gs.defaultSite());
+    try std.testing.expectEqual(types.HqId.none, gs.homeHqFor(.none));
+    try std.testing.expectEqual(types.HqId.none, firstHq(&gs));
+}
+
+test "every player view reads the same with another outfit's units, forces, people and HQ present as without them, and reads their ids as unknown ones" {
+    // ARCHITECTURE.md §5 "Ownership": each view below walks units, forces,
+    // people or HQs and admits only the player's, or resolves a unit, force,
+    // person or HQ id to the player's only. Twin A holds another outfit's
+    // company force (with local funds and field stores), lance, two units
+    // (one damaged, one wrecked), people and HQ (`ForeignOutfitForTest`,
+    // with facilities, funds, stock and staff); twin B only
     // advanced its counters, so every id agrees and A's foreign ids name
     // nothing in B. Both hold a pooled artillery carrier, so its company,
     // crew and mechanic pickers walk.
@@ -13000,10 +13076,136 @@ test "every player view reads the same with another outfit's units, forces and p
                 return personLine(al, gs, c.person);
             }
         },
+        // The views walking HQs, and those taking an HQ id, bare or in a
+        // site or treasury.
+        struct {
+            fn run(_: Alloc, gs: *GameState, _: Ctx) !types.HqId {
+                return firstHq(gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]HqRow {
+                return hqList(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return hallAll(al, gs, .all);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, _: Ctx) !types.Site {
+                return defaultSite(gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return hqName(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !HqDetail {
+                return hqDetailView(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Hall {
+                return hall(al, gs, c.hq, .all);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]UpgradeRow {
+                return upgrades(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]StockPolicyRow {
+                return stockPolicies(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Market {
+                return market(al, gs, .all, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return bays(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return projects(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]OfficeRow {
+                return backOffice(al, gs, c.hq);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.HqId {
+                return hqWithCompanySlot(gs, c.hq);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !?HqSaleQuote {
+                return hqSaleQuote(gs, c.hq);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !types.CBills {
+                return balance(gs, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return treasuryLabel(al, gs, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Ledger {
+                return ledger(al, gs, .{ .hq = c.hq }, 30, 20);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !?state_mod.StandingPolicy {
+                return policyFor(gs, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return stockTable(al, gs, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return siteLabel(al, gs, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, c: Ctx) !u32 {
+                return stockCount(gs, .{ .hq = c.hq }, "mlas");
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return partChoices(al, gs, .sell, .{ .hq = c.hq });
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]PickRow {
+                return companyChoices(al, gs, .stock, @intFromEnum(c.hq));
+            }
+        },
     };
+    // The other outfit's HQ id in the place of the player's seat, every
+    // other id the player's.
+    var foreign_base = player;
+    foreign_base.hq = fx.hq;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    inline for (views, 0..) |view, i| for ([_]Ctx{ player, foreign_damaged, foreign_wreck }, 0..) |ctx, j| {
+    inline for (views, 0..) |view, i| for ([_]Ctx{ player, foreign_damaged, foreign_wreck, foreign_base }, 0..) |ctx, j| {
         errdefer std.debug.print("view {d}, ids {d}\n", .{ i, j });
         const with_foreign = view.run(arena.allocator(), &twins[0], ctx);
         const without = view.run(arena.allocator(), &twins[1], ctx);

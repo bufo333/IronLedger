@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 81, the current store and campaign format. Schema
+-- Matches schema_version 82, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79 or v80 store reaches 81 on open through each migration in turn, all in
+-- v78, v79, v80 or v81 store reaches 82 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -11,10 +11,10 @@
 -- company's roster its units and forces and drops `merc_company_roster`,
 -- v79 → v80 adds `merc_company_person`, v80 → v81 hires every undissolved
 -- merc company's crews into `person` and `merc_company_person` and changes
--- no table; see each at its table). Older and
--- newer formats are refused before persistent mutation under
+-- no table, v81 → v82 adds `merc_company_hq`; see each at its table). Older
+-- and newer formats are refused before persistent mutation under
 -- docs/engineering-contract.md rule 51; only empty stores initialize schema
--- 81.
+-- 82.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -83,7 +83,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 81 (a v71–v80 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 82 (a v71–v81 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -434,7 +434,7 @@ CREATE TABLE hq (
     name            TEXT,
     tier            TEXT,                            -- hq.HqTier
     planet          TEXT,                            -- planet key
-    staff_assigned  INTEGER,                         -- recomputed on load from postings
+    staff_assigned  INTEGER,                         -- a player HQ's is recomputed on load from postings; another outfit's (merc_company_hq) is loaded as stored
     upkeep          INTEGER,                         -- monthly
     funds           INTEGER,                         -- HQ treasury
     PRIMARY KEY (cid, id),
@@ -1442,7 +1442,8 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_force_cid ON merc_company_force(cid);
 -- does, drawn from a fresh generator on the campaign's retained seed
 -- (`crewV81`); each hire gets its `person` rows after the campaign's
 -- existing ones and its row here, its seats are written to `unit`, and
--- `next_person_id` moves past them.
+-- `next_person_id` moves past them. It loads each campaign with the current
+-- loader, so it runs once the chain reaches the current format.
 CREATE TABLE merc_company_person (
     cid              INTEGER NOT NULL,
     person_id        INTEGER NOT NULL CHECK (typeof(person_id)='integer' AND person_id BETWEEN 1 AND 4294967295), -- -> person.id
@@ -1453,6 +1454,32 @@ CREATE TABLE merc_company_person (
     FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_merc_company_person_cid ON merc_company_person(cid);
+
+-- merc_company_hq: the owner of every HQ a merc company runs
+-- (ARCHITECTURE.md §5 "Ownership"; v82), the shape of merc_company_person.
+-- A player HQ has no row, and a retired HQ is the player's and has none. The
+-- load refuses a row for no live HQ, an id outside 1..u32, a non-integer and
+-- a company that does not exist; validateReferences refuses another
+-- outfit's HQ with a project, and a record naming another outfit's HQ (a
+-- posting, berth or supplying HQ, a supply link, a board listing or
+-- artillery offer, a stock policy, bay job or hall candidate, a fund courier
+-- or standing policy, a part order, a contract or offer, a ledger
+-- transaction, an artillery pool, freight or return). Another outfit's HQ
+-- keeps its stored `hq.staff_assigned`; a player HQ's is derived from its
+-- postings.
+--
+-- Migration v81 → v82: every v81 HQ is the player's, so the table is
+-- created empty.
+CREATE TABLE merc_company_hq (
+    cid              INTEGER NOT NULL,
+    hq_id            INTEGER NOT NULL CHECK (typeof(hq_id)='integer' AND hq_id BETWEEN 1 AND 4294967295), -- -> hq.id
+    merc_company_id  INTEGER NOT NULL CHECK (typeof(merc_company_id)='integer' AND merc_company_id BETWEEN 1 AND 4294967295), -- -> merc_company.id, the owner
+    PRIMARY KEY (cid, hq_id),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, hq_id) REFERENCES hq(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, merc_company_id) REFERENCES merc_company(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_merc_company_hq_cid ON merc_company_hq(cid);
 
 -- personage: world personages (docs/p5d-conflict-world-design.md §B, v70;
 -- key and family_key v72). One ruler per world whose faction hires, one
