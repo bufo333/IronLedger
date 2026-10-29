@@ -4636,10 +4636,12 @@ pub const Store = struct {
     // HQs.
     fn loadHq(self: Store, gs: *GameState, cid: i64) !void {
         const alloc = gs.allocator();
-        const st = try self.db.prepare("SELECT id, name, tier, planet, staff_assigned, upkeep, funds FROM hq WHERE cid = ?1 ORDER BY ord");
+        const st = try self.db.prepare("SELECT id, name, tier, planet, staff_assigned, upkeep, funds, typeof(staff_assigned)='integer' FROM hq WHERE cid = ?1 ORDER BY ord");
         defer st.finalize();
         try st.bindAll(.{cid});
         while (try st.next()) {
+            // SQLite's integer reader would coerce NULL, text or a fraction.
+            if (st.int(7) != 1) return error.CorruptSave;
             const h: hq_mod.Hq = .{
                 .id = try toId(types.HqId, st.int(0)),
                 .name = try st.text(1, alloc),
@@ -6069,16 +6071,17 @@ fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
     };
     // Every HQ names a live owner; another outfit's holds no project. Every
     // player record naming an HQ names the player's, so another outfit's HQ
-    // has no posted person, berthed unit, supplying force, link, board
-    // listing or artillery offer, stock policy, bay job, hall candidate,
-    // courier, standing policy, order, artillery formation or transfer,
-    // contract or offer, and no ledger line.
+    // has no posted person, berthed unit (a held hull included), supplying
+    // force, link, board listing or artillery offer, stock policy, bay job,
+    // hall candidate, courier, standing policy, order, artillery formation or
+    // transfer, contract or offer, and no ledger line.
     for (gs.hqs.values()) |*h| {
         try Owner.live(h.outfit, gs);
         if (!h.ownedByPlayer() and h.projects.items.len > 0) return error.CorruptSave;
     }
     for (gs.people.values()) |p| try Owner.playerHq(p.posted_hq, gs);
     for (gs.units.values()) |u| try Owner.playerHq(u.berth_hq, gs);
+    for (gs.held_hulls.items) |h| try Owner.playerHq(h.unit.berth_hq, gs);
     for (gs.forces.values()) |f| try Owner.playerHq(f.supplying_hq, gs);
     for (gs.hq_links.items) |l| {
         try Owner.playerHq(l.a, gs);
@@ -16304,6 +16307,18 @@ test "a broken owner row, an owner naming no company, and a reference across own
         .{ .name = "an offer on another outfit's HQ board", .sql = try std.fmt.bufPrintZ(&sql[30], "UPDATE contract SET offer_hq = {d} WHERE is_offer = 1 AND ord = 0", .{foreign_hq}) },
         .{ .name = "a ledger line booked to another outfit's HQ", .sql = try std.fmt.bufPrintZ(&sql[31], "UPDATE txn SET hq = {d} WHERE ord = 0", .{foreign_hq}) },
         .{ .name = "a stock policy at another outfit's HQ", .sql = try std.fmt.bufPrintZ(&sql[32], "INSERT INTO stock_policy SELECT id, 0, {d}, 'mlas', 1, 2 FROM campaign", .{foreign_hq}) },
+        // A stored staff count SQLite's integer reader would coerce or that
+        // does not fit: another outfit's HQ keeps it, so it is refused, and
+        // the player's derived one is held to the same shape.
+        .{ .name = "another outfit's HQ staff count stored as NULL", .sql = try std.fmt.bufPrintZ(&sql[33], "UPDATE hq SET staff_assigned = NULL WHERE id = {d}", .{foreign_hq}) },
+        .{ .name = "another outfit's HQ staff count stored as text", .sql = try std.fmt.bufPrintZ(&sql[34], "UPDATE hq SET staff_assigned = 'invalid' WHERE id = {d}", .{foreign_hq}) },
+        .{ .name = "another outfit's HQ staff count stored as a fraction", .sql = try std.fmt.bufPrintZ(&sql[35], "UPDATE hq SET staff_assigned = 12.75 WHERE id = {d}", .{foreign_hq}) },
+        .{ .name = "another outfit's HQ staff count below zero", .sql = try std.fmt.bufPrintZ(&sql[36], "UPDATE hq SET staff_assigned = -1 WHERE id = {d}", .{foreign_hq}) },
+        .{ .name = "another outfit's HQ staff count above u32", .sql = try std.fmt.bufPrintZ(&sql[37], "UPDATE hq SET staff_assigned = 4294967296 WHERE id = {d}", .{foreign_hq}) },
+        .{ .name = "the player's HQ staff count stored as text", .sql = try std.fmt.bufPrintZ(&sql[38], "UPDATE hq SET staff_assigned = 'invalid' WHERE id = {d}", .{@intFromEnum(gs.seat())}) },
+        // The staffing refresh runs before validation and must not count a
+        // player posting into another outfit's full staff count.
+        .{ .name = "a player person posted to another outfit's HQ at the largest staff count", .sql = try std.fmt.bufPrintZ(&sql[39], "UPDATE hq SET staff_assigned = 4294967295 WHERE id = {d}; UPDATE person SET posted_hq = {d} WHERE id = {d}", .{ foreign_hq, foreign_hq, @intFromEnum(player_unit.pilot) }) },
         // The person owner table (rule 47).
         .{ .name = "a person owner row for no person", .sql = try std.fmt.bufPrintZ(&sql[18], "PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET person_id = 4000000 WHERE person_id = {d}", .{foreign_pilot}) },
         .{ .name = "a person owner of company 0", .sql = "PRAGMA ignore_check_constraints=ON; PRAGMA foreign_keys=OFF; UPDATE merc_company_person SET merc_company_id = 0" },
@@ -16391,6 +16406,26 @@ test "a broken owner row, an owner naming no company, and a reference across own
         "UPDATE merc_company_hq SET merc_company_id = 'first'",
     }) |s| try std.testing.expectError(error.ConstraintViolation, store.db.exec(s));
     try expectCurrentRoundTripForTest(store, &gs);
+}
+
+test "a held player hull berthed at another outfit's HQ is refused as corrupt with the store unchanged" {
+    // A held hull is the player's and goes back on the books with its berth
+    // (held_hulls.releaseHull), so its berth names a player HQ (rule 47).
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 78203 });
+    defer gs.deinit();
+    const owned = try ownedCampaignForTest(&gs);
+    gs.unit(owned.unit).?.berth_hq = gs.seat();
+    try held_hulls_m.holdUnit(&gs, owned.unit, "DC", .none);
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try saveAsNewForTest(store, &gs);
+    try expectCurrentRoundTripForTest(store, &gs);
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(store.db, "SELECT count(*) FROM unit WHERE held_by <> ''"));
+    var tamper: [128:0]u8 = undefined;
+    try store.db.exec(try std.fmt.bufPrintZ(&tamper, "UPDATE unit SET berth_hq = {d} WHERE id = {d}", .{ @intFromEnum(owned.fx.hq), @intFromEnum(owned.unit) }));
+    const before = try databaseFingerprintForTest(store.db);
+    try std.testing.expectError(error.CorruptSave, store.load(std.testing.allocator, gs.campaign_id));
+    try std.testing.expectEqual(before, try databaseFingerprintForTest(store.db));
 }
 
 test "a merc company's holdings out of their producers' shape are refused as corrupt with the store unchanged" {

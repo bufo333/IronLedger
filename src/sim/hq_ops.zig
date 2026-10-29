@@ -56,7 +56,8 @@ pub fn hqStaff(gs: *GameState, hq_id: types.HqId, role: person_mod.Role) StaffSu
 /// Recompute every player HQ's `staff_assigned` from real postings
 /// (derived state, rebuilt after every posting change and on load).
 /// Another outfit's HQ holds no posting (ARCHITECTURE.md §5 "Ownership"),
-/// so its stored count is left as it stands.
+/// so its stored count is left as it stands, even when a corrupt save posts
+/// a player person there before validation refuses it.
 pub fn refreshHqStaffing(gs: *GameState) void {
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| if (entry.value_ptr.ownedByPlayer()) {
@@ -66,7 +67,8 @@ pub fn refreshHqStaffing(gs: *GameState) void {
     while (it.next()) |entry| {
         const p = entry.value_ptr;
         if (!p.ownedByPlayer() or p.status != .active or p.posted_hq == .none) continue;
-        if (gs.hqs.getPtr(p.posted_hq)) |h| h.staff_assigned += 1;
+        const h = gs.hqs.getPtr(p.posted_hq) orelse continue;
+        if (h.ownedByPlayer()) h.staff_assigned += 1;
     }
 }
 
@@ -1854,6 +1856,27 @@ test "construction is paid by the HQ and the back office sets the pace" {
     const p = gs.hqs.values()[0].projects.items[0];
     _ = try commands.execute(&gs, .{ .advance_days = p.construction_done_day - gs.clock.day_index + 1 });
     try std.testing.expectEqual(@as(u8, 2), gs.hqs.values()[0].facilityLevel(.mess));
+}
+
+test "the staffing refresh counts player postings at player HQs only and leaves another outfit's stored count as it stands" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 58 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .FS, .profession = .paymaster } });
+    const seat = gs.seat();
+    const foreign: types.HqId = @enumFromInt(gs.next_hq_id);
+    gs.next_hq_id += 1;
+    const full = std.math.maxInt(u32);
+    try gs.hqs.put(gs.allocator(), foreign, .{ .id = foreign, .name = "Foreign Base", .tier = .field, .planet_key = gs.hqs.getPtr(seat).?.planet_key, .staff_assigned = full, .outfit = .{ .merc_company = @enumFromInt(1) } });
+    const staffed = gs.hqs.getPtr(seat).?.staff_assigned;
+    const posted = for (gs.people.values()) |*p| {
+        if (p.status == .active and p.posted_hq == seat) break p;
+    } else return error.TestUnexpectedResult;
+    // A corrupt save's posting across owners: the refresh, which runs before
+    // load validation refuses it, neither counts it nor overflows.
+    posted.posted_hq = foreign;
+    refreshHqStaffing(&gs);
+    try std.testing.expectEqual(full, gs.hqs.getPtr(foreign).?.staff_assigned);
+    try std.testing.expectEqual(staffed - 1, gs.hqs.getPtr(seat).?.staff_assigned);
 }
 
 test "one HQ, one company — the second needs a second regional HQ" {

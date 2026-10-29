@@ -1959,9 +1959,11 @@ is always the player's and never has one, and a retired HQ is the player's
 and carries no owner. The load sets each owner from its row and refuses, as
 `CorruptSave`, a value not stored as an integer, an id outside 1..`u32`, a
 row for no unit, force, person or live HQ (a held hull included), and an
-owner naming no company; the schema refuses a second row for one entity. A
-player HQ's `staff_assigned` is derived from its postings after the load;
-another outfit's HQ has no postings, so its stored count stands.
+owner naming no company; the schema refuses a second row for one entity.
+Every HQ's stored `staff_assigned` must be an integer in 0..`u32`, or the
+load refuses it as `CorruptSave`. A player HQ's count is then derived from
+the player's postings at player HQs; another outfit's HQ has no postings, so
+its stored count stands.
 `validateReferences` then refuses any
 reference across owners: a unit whose force, pilot or tech, a force whose
 parent, child or listed unit, or a person whose force has another owner;
@@ -1975,10 +1977,11 @@ or standing policy, a ledger transaction, a pending event or decision and
 the person it is about, an artillery placement, crew seat or mechanic, a
 force's commander, a hull's maintenance tech, an officer arc); another
 outfit's HQ with a project; and, from schema 82, a record naming another
-outfit's HQ (a posting, berth or supplying HQ, a supply link, a board
-listing or artillery offer, a stock policy, bay job or hall candidate, a
-fund courier or standing policy, a part order, a contract or offer, a
-ledger transaction, an artillery pool, freight or return). Battle reports
+outfit's HQ (a posting, a berth, a held hull's included, or a supplying HQ,
+a supply link, a board listing or artillery offer, a stock policy, bay job
+or hall candidate, a fund courier or standing policy, a part order, a
+contract or offer, a ledger transaction, an artillery pool, freight or
+return). Battle reports
 and log entries are history and are not checked. Since schema 79 the merc holdings
 must keep their producers' shape: every merc company, dissolved or not, has
 exactly one root company force of its outfit and every force of its outfit

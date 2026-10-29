@@ -434,7 +434,7 @@ CREATE TABLE hq (
     name            TEXT,
     tier            TEXT,                            -- hq.HqTier
     planet          TEXT,                            -- planet key
-    staff_assigned  INTEGER,                         -- a player HQ's is recomputed on load from postings; another outfit's (merc_company_hq) is loaded as stored
+    staff_assigned  INTEGER,                         -- an integer in 0..u32; a player HQ's is recomputed on load from postings; another outfit's (merc_company_hq) is loaded as stored
     upkeep          INTEGER,                         -- monthly
     funds           INTEGER,                         -- HQ treasury
     PRIMARY KEY (cid, id),
@@ -1461,12 +1461,13 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_person_cid ON merc_company_person(cid
 -- load refuses a row for no live HQ, an id outside 1..u32, a non-integer and
 -- a company that does not exist; validateReferences refuses another
 -- outfit's HQ with a project, and a record naming another outfit's HQ (a
--- posting, berth or supplying HQ, a supply link, a board listing or
--- artillery offer, a stock policy, bay job or hall candidate, a fund courier
--- or standing policy, a part order, a contract or offer, a ledger
--- transaction, an artillery pool, freight or return). Another outfit's HQ
--- keeps its stored `hq.staff_assigned`; a player HQ's is derived from its
--- postings.
+-- posting, a berth, a held hull's included, or a supplying HQ, a supply
+-- link, a board listing or artillery offer, a stock policy, bay job or hall
+-- candidate, a fund courier or standing policy, a part order, a contract or
+-- offer, a ledger transaction, an artillery pool, freight or return).
+-- Another outfit's HQ keeps its stored `hq.staff_assigned`; a player HQ's is
+-- derived from the player's postings at player HQs. Either way the stored
+-- value must be an integer in 0..u32.
 --
 -- Migration v81 → v82: every v81 HQ is the player's, so the table is
 -- created empty.
