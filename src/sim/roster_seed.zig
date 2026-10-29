@@ -22,6 +22,8 @@ const merc_lifecycle = @import("merc_lifecycle.zig");
 const merc_identity = @import("merc_identity.zig");
 const npc_base = @import("npc_base.zig");
 const toe = @import("toe.zig");
+const rivals = @import("rivals.zig");
+const hq_mod = @import("../domain/hq.zig");
 const GameState = @import("state.zig").GameState;
 
 /// Maximum entries in faction.table; used for fixed stack arrays.
@@ -178,9 +180,12 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 /// pool draws, so the stream-consumption order is fixed for any given seed:
 /// company 0 identity, company 0 logo, company 0 band, company 0 pool hull
 /// 0..N-1, company 1 identity, … After every company, a second pass draws
-/// each company's base in company-id order (`npc_base.drawBase`, .rivals;
-/// docs/p5d-conflict-world-design.md §L1), so identities, bands and pools do
-/// not depend on it. Every seeded company's `ready_day` is 0. The eligible
+/// each company's base world in company-id order (`npc_base.drawBase`,
+/// .rivals; docs/p5d-conflict-world-design.md §L1), so identities, bands and
+/// pools do not depend on it. Each company's base HQ stands there
+/// (`rivals.prepareMercCompanyBaseHq`, R6b-D1), under the next HQ ids in
+/// company-id order, holding its band's `capital_cbills` (R6b-D4). The
+/// eligible
 /// logo pool is the sorted catalog minus gs.player_logo_key (if any).
 /// Each unit_name is `merc_identity.unitName` over the names seeded before it,
 /// so seeded names are distinct (ignoring ASCII case) without an extra draw.
@@ -190,10 +195,11 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 /// Every seeded company gets its skeleton (`toe.npcCompanySkeleton`) and one
 /// pristine `.ready` unit of its outfit per pool hull, placed in pool order
 /// by `toe.placementDestination`; they draw no RNG. Then every company
-/// hires its crews, techs and medical staff and seats its units
-/// (`merc_lifecycle.prepareCrews`; docs/p5d-conflict-world-design.md R5b):
-/// on .rivals after the bases pass, in company-id order, each company's
-/// manning rows in table order. Each company's founding
+/// hires its crews, techs and medical staff and seats its units, then every
+/// company staffs its base HQ's desks (`merc_lifecycle.prepareCrews`;
+/// docs/p5d-conflict-world-design.md R5b, R6b-D2): on .rivals after the
+/// bases pass, in company-id order, each company's manning rows and desks
+/// in table order. Each company's founding
 /// line is logged in company-id order (`merc_lifecycle.foundingLine`).
 pub fn seedMercCompanies(gs: *GameState) !void {
     const alloc = gs.allocator();
@@ -295,7 +301,6 @@ pub fn seedMercCompanies(gs: *GameState) !void {
             .faction_key = f.key, // static catalog memory
             .side = identity.side,
             .doctrine = identity.doctrine,
-            .cbills = band.capital_cbills,
             .founded_day = 0,
             .dissolved_day = 0,
             .logo_key = chosen_logo,
@@ -329,10 +334,16 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     }
 
     // Bases (.rivals), in company-id order, after every company's identity,
-    // logo, band and pool draws (docs/p5d-conflict-world-design.md §L1).
-    for (built_companies[0..count]) |*mc| {
+    // logo, band and pool draws (docs/p5d-conflict-world-design.md §L1):
+    // each company's base HQ on the world drawn, under the next HQ ids.
+    try gs.checkNextHqId();
+    if (gs.next_hq_id > std.math.maxInt(u32) - count) return error.HqIdExhausted;
+    var base_hqs: [max_merc_companies]hq_mod.Hq = undefined;
+    for (built_companies[0..count], base_hqs[0..count], 0..) |mc, *hq, ci| {
         const base = npc_base.drawBase(&rng_copy, mc.faction_key) orelse return error.CorruptSave;
-        mc.home_planet_key = base.key; // static catalog memory
+        const band = merc_band.find(mc.band_key).?;
+        hq.* = try rivals.prepareMercCompanyBaseHq(alloc, mc.id, band, base, band.capital_cbills);
+        hq.id = @enumFromInt(gs.next_hq_id + @as(u32, @intCast(ci)));
     }
 
     // ---- Reserve ----
@@ -341,19 +352,26 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     // gs.hull_instances, gs.hull_ownership_history, gs.event_log, gs.rng and
     // every id counter unchanged.
     try gs.merc_companies.ensureUnusedCapacity(alloc, count);
+    try gs.hqs.ensureUnusedCapacity(alloc, count);
     try gs.hull_instances.ensureUnusedCapacity(alloc, total_hulls);
     try gs.hull_ownership_history.ensureUnusedCapacity(alloc, total_hulls);
     const holdings = try prepareNpcHoldings(gs, scratch, built_companies[0..count], roster_lists[0..count], built_hulls);
-    // Crews (.rivals), after every other draw (`merc_lifecycle.prepareCrews`):
-    // company-id order, then each company's manning rows in table order.
+    // Crews, then desks (.rivals), after every other draw
+    // (`merc_lifecycle.prepareCrews`): company-id order, then each company's
+    // manning rows and desks in table order.
     var company_ids: [max_merc_companies]types.MercCompanyId = undefined;
     for (built_companies[0..count], company_ids[0..count]) |company, *id| id.* = company.id;
+    // The HQs the commit leaves, for the desks the crew pass staffs.
+    var seeded_hqs = try gs.hqs.clone(scratch);
+    try seeded_hqs.ensureUnusedCapacity(scratch, count);
+    for (base_hqs[0..count]) |hq| seeded_hqs.putAssumeCapacity(hq.id, hq);
     const crews = try merc_lifecycle.prepareCrews(gs, scratch, alloc, .{
         .units = &gs.units,
         .forces = &gs.forces,
         .new_forces = holdings.forces.forces,
         .new_units = holdings.units.units,
         .unit_companies = holdings.company_forces,
+        .hqs = &seeded_hqs,
     }, &rng_copy, company_ids[0..count], &.{});
     try gs.people.ensureUnusedCapacity(alloc, crews.hires.len);
     var founding_lines: [max_merc_companies][]const u8 = undefined;
@@ -385,6 +403,8 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     }
 
     commitNpcHoldings(gs, holdings);
+    for (base_hqs[0..count]) |hq| gs.hqs.putAssumeCapacity(hq.id, hq);
+    gs.next_hq_id += @intCast(count);
     merc_lifecycle.commitCrews(gs, crews);
     gs.commitLogBatch(log);
 
@@ -625,7 +645,7 @@ test "seedMercCompanies: each band seeds its companies, line and capital, and th
         const mc = entry.value_ptr;
         const band = merc_band.find(mc.band_key) orelse return error.TestUnexpectedResult;
         per_band[try bandIndex(band.key)] += 1;
-        try std.testing.expectEqual(band.capital_cbills, mc.cbills);
+        try std.testing.expectEqual(band.capital_cbills, try rivals.mercCompanyFunds(&gs, mc.id));
 
         // One root company force named for the company, with the band's
         // line lances, the last the Recon Lance (toe.npcCompanySkeleton).
@@ -725,6 +745,64 @@ test "seedMercCompanies: each band seeds its companies, line and capital, and th
     try std.testing.expect(gs.next_hull_instance_id > max_hid);
 }
 
+test "seedMercCompanies founds each company's base HQ on the world its base draw gives, at its band's tier and facilities, holding its capital and staffed by its own admins, and leaves the player's HQ, people and ledger as they were" {
+    // docs/p5d-conflict-world-design.md P3, R6b-D1, R6b-D2, R6b-D4; rules 2,
+    // 67. The pinned worlds are the ones seed 7020's base draw gave before
+    // base HQs and admins existed: the admins are hired after every other
+    // draw, so no base moves.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7020 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .line_officer);
+    gs.clock.date.year = 3025;
+    const seat = gs.seat();
+    var player_before = std.hash.Wyhash.init(0);
+    digest.update(&player_before, gs.hqs.getPtr(seat).?.*);
+    for (gs.people.values()) |p| digest.update(&player_before, p);
+    digest.update(&player_before, gs.ledger);
+    const first_hq = gs.next_hq_id;
+    try seedMercCompanies(&gs);
+    const pinned = [_][]const u8{ "samantha", "circinus", "circinus", "kathil", "new_vandenburg", "astrokaszy", "blackbone", "oberon6", "circinus", "taurus", "perdition", "indicass" };
+    try std.testing.expectEqual(pinned.len, gs.merc_companies.count());
+    var admins: usize = 0;
+    for (gs.merc_companies.values(), pinned, 0..) |company, world_key, i| {
+        var bases: usize = 0;
+        for (gs.hqs.values()) |h| bases += @intFromBool(rivals.ownedByMercCompany(h.outfit, company.id));
+        try std.testing.expectEqual(@as(usize, 1), bases);
+        const base = try rivals.mercCompanyBase(&gs, company.id);
+        try std.testing.expectEqual(first_hq + @as(u32, @intCast(i)), @intFromEnum(base.id));
+        try std.testing.expectEqualStrings(world_key, base.planet_key);
+        const band = merc_band.find(company.band_key).?;
+        try std.testing.expectEqual(band.base_tier, base.tier);
+        try std.testing.expectEqual(band.capital_cbills, base.funds);
+        try std.testing.expectEqual(band.base_tier.monthlyUpkeep(), base.monthly_upkeep);
+        try std.testing.expectEqual(@as(usize, 0), base.projects.items.len + base.stock.count());
+        const built = merc_band.baseFacilities(band);
+        try std.testing.expectEqual(built.len, base.facilities.items.len);
+        for (built, base.facilities.items) |want, got| {
+            try std.testing.expectEqual(want, got);
+            try std.testing.expectEqual(want.level, base.effectiveFacilityLevel(want.kind));
+        }
+        var posted: u32 = 0;
+        for (gs.people.values()) |p| if (p.posted_hq == base.id) {
+            try std.testing.expectEqual(types.Outfit{ .merc_company = company.id }, p.outfit);
+            try std.testing.expectEqual(types.ForceId.none, p.assigned_force);
+            posted += 1;
+        };
+        try std.testing.expectEqual(base.staffRequired().total(), posted);
+        try std.testing.expectEqual(posted, base.staff_assigned);
+        admins += posted;
+    }
+    // The seed mix's desks: three band_1_2 bases of 22, four band_3 of 27,
+    // three band_4 of 32 and two band_5 of 37.
+    try std.testing.expectEqual(@as(usize, 344), admins);
+    var player_after = std.hash.Wyhash.init(0);
+    digest.update(&player_after, gs.hqs.getPtr(seat).?.*);
+    for (gs.people.values()) |p| if (p.ownedByPlayer()) digest.update(&player_after, p);
+    digest.update(&player_after, gs.ledger);
+    try std.testing.expectEqual(player_before.final(), player_after.final());
+    try std.testing.expectEqual(seat, gs.seat());
+}
+
 test "seedMercCompanies bases every company on a world of its own faction, Periphery included, fixed by the seed" {
     // docs/p5d-conflict-world-design.md §L1, decision M3. The base pass runs
     // after every identity, band and pool draw, so seeded names stay as the
@@ -739,9 +817,9 @@ test "seedMercCompanies bases every company on a world of its own faction, Perip
             try seedMercCompanies(&gs);
             var out: Bases = undefined;
             for (gs.merc_companies.values(), &out) |company, *key| {
-                const world = planet_mod.find(company.home_planet_key) orelse return error.TestUnexpectedResult;
+                const world = try npc_base.companyBase(&gs, company.id);
                 try std.testing.expectEqualStrings(company.faction_key, world.faction);
-                try std.testing.expectEqual(@as(u32, 0), company.ready_day);
+                try std.testing.expectEqual(@as(u32, 0), company.founded_day);
                 if (std.mem.eql(u8, company.faction_key, "PER")) periphery.* = true;
                 key.* = world.key; // static catalog memory
             }

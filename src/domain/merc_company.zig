@@ -13,8 +13,9 @@ pub const FactionSide = rival_mod.FactionSide;
 pub const RivalDoctrine = rival_mod.RivalDoctrine;
 
 /// A persistent world merc company (docs/p3c-economy-design.md §8).
-/// Stored in GameState.merc_companies keyed by MercCompanyId.
-/// No producer this increment — the collection is empty until P3e.5.
+/// Stored in GameState.merc_companies keyed by MercCompanyId. Its base, its
+/// cash and its base world are its base HQ's (`rivals.mercCompanyBaseHq`;
+/// docs/p5d-conflict-world-design.md §L1, R6b-D4).
 pub const MercCompany = struct {
     id: types.MercCompanyId = .none,
     /// Key into rival_archetypes.zon.
@@ -30,8 +31,6 @@ pub const MercCompany = struct {
     side: FactionSide = .employer,
     /// Operational doctrine.
     doctrine: RivalDoctrine = .cautious,
-    /// C-bills held by this company (spent on hull purchases; no income in P3f.4).
-    cbills: types.CBills = 0,
     /// Campaign day this company was founded (0 = pre-campaign seed).
     founded_day: u32 = 0,
     /// Campaign day this company dissolved; 0 = active, nonzero = dissolved.
@@ -49,15 +48,6 @@ pub const MercCompany = struct {
     /// pass: the granularity is one month. Never later than the campaign day
     /// (docs/p5d-conflict-world-design.md §L7, §J).
     understrength_since: ?u32 = null,
-    /// Key of the company's base world in data/planets.zon, held in static
-    /// catalog memory: a world of the company's own faction, set at seed and
-    /// founding (`npc_base.drawBase`). Never empty on a loaded company
-    /// (`npc_base.validate`; docs/p5d-conflict-world-design.md §A, §L1).
-    home_planet_key: []const u8 = "",
-    /// First campaign day the company can muster: 0 for a seeded company, its
-    /// founding day for a replacement; never before `founded_day`
-    /// (docs/p5d-conflict-world-design.md §A "ready_day").
-    ready_day: u32 = 0,
 };
 
 test "MercCompany defaults" {
@@ -67,12 +57,9 @@ test "MercCompany defaults" {
     try std.testing.expectEqualStrings("", mc.unit_name);
     try std.testing.expectEqual(FactionSide.employer, mc.side);
     try std.testing.expectEqual(RivalDoctrine.cautious, mc.doctrine);
-    try std.testing.expectEqual(@as(types.CBills, 0), mc.cbills);
     try std.testing.expectEqual(@as(u32, 0), mc.founded_day);
     try std.testing.expectEqual(@as(u32, 0), mc.dissolved_day);
     try std.testing.expectEqualStrings("", mc.logo_key);
     try std.testing.expectEqualStrings("", mc.band_key);
     try std.testing.expectEqual(@as(?u32, null), mc.understrength_since);
-    try std.testing.expectEqualStrings("", mc.home_planet_key);
-    try std.testing.expectEqual(@as(u32, 0), mc.ready_day);
 }

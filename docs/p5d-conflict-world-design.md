@@ -146,15 +146,15 @@ the player's owner.
 
 | Capability | Status | Evidence | Parity |
 | --- | --- | --- | --- |
-| Identity record | Present | `MercCompany` (`src/domain/merc_company.zig` 18–41): `archetype_key`, commander names, `unit_name`, `faction_key`, `side`, `doctrine`, `cbills`, `founded_day`, `dissolved_day`, `logo_key`. | R6b (base and treasury) |
-| Operating HQ / base / location | **Absent** | No location, base or facility field on `MercCompany` (18–41). Procurement filters listings by kind, price, `available_after`, black-market eligibility and chassis kind only — no planet or reach test (`src/sim/merc_lifecycle.zig` 396–406). | R6b |
+| Identity record | Present | `MercCompany` (`src/domain/merc_company.zig` 18–41): `archetype_key`, commander names, `unit_name`, `faction_key`, `side`, `doctrine`, `cbills`, `founded_day`, `dissolved_day`, `logo_key`. **Changed by P5d R6b.1:** `cbills`, `home_planet_key` and `ready_day` are gone; the base, cash and base world are the company's base HQ's. | R6b.1 (base and treasury) |
+| Operating HQ / base / location | **Absent** | No location, base or facility field on `MercCompany` (18–41). Procurement filters listings by kind, price, `available_after`, black-market eligibility and chassis kind only — no planet or reach test (`src/sim/merc_lifecycle.zig` 396–406). **Changed by P5d R6b.1:** every company owns exactly one base `Hq` of its outfit with its band's facilities, staffed by its own admins; reach is still 60 ly from that HQ's world until R6b.2. | R6b.1 (base), R6b.2 (board and delivery) |
 | Hull damage state | **Absent** | `HullStatus = enum { active, permanently_destroyed }` (`src/domain/hull_instance.zig` 35). An NPC hull carries no armor or slot condition; `market.HullCondition` (`src/econ/market.zig` 202–207) exists only as a price input. **Changed by P5d R2:** every NPC hull is a `Unit` with the chassis' full slots and the player's condition fields. **Changed by P5d R3:** a merc company's drawn units take battle hits through the player's `battle.applyHits` on their armour and slots; a surviving unit keeps its damage (nothing repairs it before R7) and fields chassis BV × `Unit.conditionPct`. Faction and PER pool hulls carry no damage (P4). | R2 (units), R3 (damage) |
 | Maintenance and repair of damaged hulls | **Absent** | No merc-company reference in `src/sim/maintenance.zig` (outside the grep list). Lost-field wrecks within `enemy_recovery_capacity` (2, `data/tables/tuning.zon` 136) are re-homed to the company roster with `status = .active` at no cost or time (`src/sim/black_market.zig` 227–240); the rest go to dispersed black-market listings (140–143). **Changed by P5d R2:** each re-homed wreck becomes a new pristine unit placed in its company. **Changed by P5d R4:** the merc re-home and dispersal are gone: a merc company that holds the field keeps its destroyed drawn units as `.destroyed` wrecks in their lance seats, its hulls still its own, and nothing repairs them; faction and PER pools keep their re-home and dispersal (P4). | R7 (field), R8 (mechbay) |
 | Parts procurement | **Absent** | `selectNpcProcurement` skips `listing.kind != .unit` (`merc_lifecycle.zig` 398); the NPC black-market draw also takes only `.unit` listings (`black_market.zig` 369). | R9 |
 | Market purchase / loss replacement | Present (fill-to-target only) | Monthly `runMercLifecycle` (`merc_lifecycle.zig` 237–307), called last in `tick.runMarkets` (`src/sim/tick.zig` 565), buys toward a mek target of `merc_company_hulls_each` (8, `tuning.zon` 506), substitutes vehicles inside that line target, then a bounded aerospace reserve (`selectNpcProcurement` 389–436). Price is debited (`stageBuy`, 585). **Changed by P5d.4b:** the mek and line target is the company's band `merc_band.lineTarget` (16), and vehicles substitute only in bands below `band_4` (§L8). | R9 |
 | Upgrade | **Absent** | The selector returns `null` once targets are met (393); no path sells or swaps a weaker hull for a better one. | R13 |
 | Sales / liquidation | Whole-company only | `planLiquidation` lists every roster hull at a fixed pristine condition (`armor_pct = 100`, `.quality = .f`, no damage) regardless of state (309–344) on dissolution. No partial or cash-pressure sale exists. **Changed by P5d R2:** it lists the hull of every unit of the company, strikes the units off and keeps the empty skeleton. **Changed by P5d R4:** a kept wreck is not listed: its unit is struck off and its hull finalized as the player's unclaimed wreck is (`finalizeDestroyedWreck`). | R10 |
-| Cash / solvency | Partial | Seed and replacement capital is `merc_replacement_cbill_floor` (5,000,000, `tuning.zon` 511; `src/sim/roster_seed.zig` 252; `merc_lifecycle.zig` 374). The field comment says "no income" (`merc_company.zig` 33). No operating cost, payroll or contract income on the grep surface. Insolvency is fieldable BV below `merc_company_insolvency_bv` (2000, `tuning.zon` 508; `src/sim/rivals.zig` 101–104); insolvent or negative-cash companies are dissolved and replaced in the same monthly pass (`merc_lifecycle.zig` 270–289). **Changed by P5d.4b:** seed capital is the company's band `capital_cbills` (20M–75M, `data/tables/merc_bands.zon`); a replacement is founded at `band_1_2` with its capital, and `merc_replacement_cbill_floor` is gone. **Changed by P5d.4c:** insolvency gates OpFor selection only; a company dissolves only on cash below zero **and** `npc_understrength_runway_months` (12) whole months below its band's line since its persisted `understrength_since` (schema v69) **and** no active commitment (C1), with that cause in its log line (§L7). With no NPC cost yet, no company dissolves in ordinary play (C2). **Changed by P5d R5b:** the fieldable-BV insolvency floor and `merc_company_insolvency_bv` are gone; OpFor eligibility reads crewed strength (see "Readiness to fight"). | R6b (treasury), R12 (solvency, P6) |
+| Cash / solvency | Partial | Seed and replacement capital is `merc_replacement_cbill_floor` (5,000,000, `tuning.zon` 511; `src/sim/roster_seed.zig` 252; `merc_lifecycle.zig` 374). The field comment says "no income" (`merc_company.zig` 33). No operating cost, payroll or contract income on the grep surface. Insolvency is fieldable BV below `merc_company_insolvency_bv` (2000, `tuning.zon` 508; `src/sim/rivals.zig` 101–104); insolvent or negative-cash companies are dissolved and replaced in the same monthly pass (`merc_lifecycle.zig` 270–289). **Changed by P5d.4b:** seed capital is the company's band `capital_cbills` (20M–75M, `data/tables/merc_bands.zon`); a replacement is founded at `band_1_2` with its capital, and `merc_replacement_cbill_floor` is gone. **Changed by P5d.4c:** insolvency gates OpFor selection only; a company dissolves only on cash below zero **and** `npc_understrength_runway_months` (12) whole months below its band's line since its persisted `understrength_since` (schema v69) **and** no active commitment (C1), with that cause in its log line (§L7). With no NPC cost yet, no company dissolves in ordinary play (C2). **Changed by P5d R5b:** the fieldable-BV insolvency floor and `merc_company_insolvency_bv` are gone; OpFor eligibility reads crewed strength (see "Readiness to fight"). **Changed by P5d R6b.1:** cash is the base HQ's `funds`: capital goes there at seed and founding, every NPC buy and paid draw debits it with no ledger row, and the dissolution rule reads it (R6b-D4). | R6b.1 (treasury), R12 (solvency, P6) |
 | Unpaid acquisition (defect candidate) | Observed | `runNpcBlackMarketDraw` gives active merc companies up to `npc_black_market_draws_per_month` (2, `tuning.zon` 137) unit listings per month (`black_market.zig` 315–382) and `black_market.zig` contains no `cbills` reference, so this owner does not debit the buyer and does not check a roster target. Whether another owner charges it is unverified; P5d.4a proves it with a regression first. **Fixed by P5d.4a:** its regression confirmed the draw left cash unchanged; merc draws now pay the listing price and take only hulls the company needs and can afford. | R9 (the merc draw path goes) |
 | Roster composition at seed | Present (flat) | 12 companies (`merc_company_count`, `tuning.zon` 505), each 8 hulls rolled from the faction pool on `.rosters` (`seedMercCompanies`, `roster_seed.zig` 175–283; `roster_gen.rollFactionPoolOne` returns a mek chassis per its test, `src/gen/roster_gen.zig` 116). Archetypes (11 rows, `data/tables/rival_archetypes.zon`) carry key, name, doctrine, faction side, unit noun and arcs — no size, quality or skull band. **Changed by P5d.4b:** every company has a `band_key`; the 12 companies are seeded in the band table's fixed mix (3/4/3/2), each with 16 hulls (`seedMercCompanies`). **Changed by P5d R2:** each seeded company gets its root company force with four line lances (the last the Recon Lance) and its 16 hulls as `.ready` mek units, four to a lance, the seed composition unchanged. | R2 (units), §L8 (bands kept) |
 | Roster progression | **Absent** | No band, experience, quality or growth field on `MercCompany`; strength changes only by the fill-to-target buy, battle loss/recovery and dissolution. | R13 |
@@ -179,7 +179,7 @@ Reusable player-side owners (not yet used for NPCs):
 does. There is no second travel model.
 
 **NPC company location and travel (decision P5).** An NPC company is where
-its force is, as a player company is: at its base HQ (R6b) when home, on its
+its force is, as a player company is: at its base HQ (R6b.1) when home, on its
 contract's world while deployed (`Force.location_planet`), and travelling
 home while `return_eta_day` is set. An NPC hire is a `Contract` of the
 player's type taken from a conflict's posted position by the company's
@@ -521,7 +521,7 @@ for every kind.
   home (`return_eta_day`). A contract whose company dissolves is breached.
   From that day `forcesPresent` drops it, logged with its cause.
 - **Pay.** The player's contract pay credits the company's own treasury
-  (R6b, R11); transport follows the contract's terms.
+  (its base HQ's funds, R6b.1; R11); transport follows the contract's terms.
 - **Rival overlay.** `instantiateRivals` stops drawing a company. It links
   the companies whose contracts are on the opposing side in `forcesPresent`.
   The counter-hire is deleted (direction 4).
@@ -951,15 +951,18 @@ pass; P5 an NPC hire is a `Contract` of the player's type (§A, §D); P6 an
 NPC company folds by the player's solvency rule; P7 the bands stay as
 policy data (§L8).
 
-**§L1 Operating base** (interim: landed in P5d.1h; replaced by the base HQ
-in R6b). `src/sim/npc_base.zig` gives every company a base world of its own
-faction (`home_planet_key`), drawn at seed on `.rivals` by
-`npc_base.drawBase`, weighted by industry like the starter HQ, in a second
-seeding pass after every company's identity, band and pool draws, and for a
-replacement right after its identity. Its current world is derived (the
-base), and its `ready_day` is 0 at seed and the founding day for a
-replacement. Its buys and black-market draws take only listings on or within
-`npc_market_reach_ly` (60, inclusive) of the base; a world-less
+**§L1 Operating base** (the base HQ landed in R6b.1; reach and arrival
+interim until R6b.2). Every company, dissolved ones included, owns exactly
+one `Hq` of its outfit, its base HQ (`rivals.mercCompanyBaseHq`), on a world
+of its own faction drawn at seed on `.rivals` by `npc_base.drawBase`,
+weighted by industry like the starter HQ, in a second seeding pass after
+every company's identity, band and pool draws, and for a replacement right
+after its identity. The base HQ holds its band's tier and facilities
+(R6b-D1), the company's cash as its funds (R6b-D4), and its own posted admins
+(R6b-D2); a dissolved company keeps it, inert (R6b-D5). Its current world is
+derived (the base HQ's world), and it musters from its founding day. Its
+buys and black-market draws take only listings on or within
+`npc_market_reach_ly` (60, inclusive) of the base HQ's world; a world-less
 faction-surplus or liquidation listing is the seller's wholesale offer,
 buyable from every base and delivered from the capital of the faction its
 hull's open ownership interval names. A hull bought off the base world is
@@ -969,10 +972,11 @@ OpFor readiness and the battle draw read only arrived hulls. A v75 company
 is migrated to `npc_base.compatibilityBase` of its faction: its capital when
 that world is the faction's own, otherwise the faction's world nearest the
 capital, ties in catalog order (a `PER` company is based on Star's End;
-decision M3 bases every company on a world of its own faction). R6b replaces
-all of it: the base becomes the company's own `Hq` on that world, reach
-becomes that HQ's board, arrival becomes the player's delivery, and
-`npc_base.zig`, `merc_hull_arrivals` and `npc_market_reach_ly` go.
+decision M3 bases every company on a world of its own faction); a v82
+company's base HQ is founded on its stored base world with its stored cash
+(R6b-D6). R6b.2 replaces the interim reach and arrival: reach becomes the
+base HQ's board, arrival becomes the player's delivery, and `npc_base.zig`,
+`merc_hull_arrivals` and `npc_market_reach_ly` go.
 
 **§L7 Dissolution** (interim: landed in P5d.4c; replaced by the player's
 solvency rule in R12, decision P6). A company dissolves only when all three
@@ -1096,12 +1100,13 @@ John before approval.
 | **R5a** person ownership | `Person` carries an `Outfit`; every person walk is player-scoped through one predicate; commands and queries read an NPC person id as unknown; seat owners stay within the person's outfit; persisted at v80; no production path creates an NPC person | R2, P2 | person isolation twin over a weekly, payday and monthly pass and a deployed engagement; query isolation; command refusals consume nothing; round trip, load refusals and the v79 → v80 migration |
 | **R5b** NPC crews | Pilots and techs as `Person`s of the outfit, hired at seed and founding; casualties apply; NPC readiness is the player's crewed readiness; the hull-only predicate and the BV insolvency floor go | R5a, P2 | casualty on an NPC pilot by the player's per-hit code |
 | **R6a** HQ ownership | `Hq` carries an `Outfit`; every HQ walk is player-scoped through one predicate and the seat is the player's first HQ; commands and queries read an NPC HQ id as unknown; persisted at v82; no production path creates an NPC HQ | R2 | HQ isolation twin over a weekly, payday and monthly pass and a deployed engagement; seat with a foreign HQ first; query isolation; command refusals consume nothing; round trip, load refusals and the v81 → v82 migration |
-| **R6b** NPC base HQ | The base is an `Hq` in the outfit with P3's facilities; cash moves from `cbills` to its treasury; reach is its board and arrival the player's delivery; `npc_base.zig`, `merc_hull_arrivals` and `npc_market_reach_ly` go | R6a, P3 | asymmetric two-base purchase test (rule 71) |
-| **R7** field repair parity | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5b, R6b | repair cost equals the player's for the same slot |
+| **R6b.1** NPC base HQ (landed) | The base is an `Hq` in the outfit with P3's facilities at its band's levels (R6b-D1), staffed by the company's own admins (R6b-D2); cash moves from `cbills` to its treasury with no NPC ledger row (R6b-D4); a dissolved company keeps its base, inert (R6b-D5); `home_planet_key` and `ready_day` go; schema v83 (R6b-D6). Interim reach (60 ly from the base HQ's world) and arrival are unchanged | R6a, P3 | asymmetric two-base purchase test (rule 71) |
+| **R6b.2** NPC board and delivery | Reach is the base HQ's board and arrival the player's delivery (R6b-D3); `npc_base.zig`, `merc_hull_arrivals` and `npc_market_reach_ly` go | R6b.1 | asymmetric two-base purchase test (rule 71), restated for the board |
+| **R7** field repair parity | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5b, R6b.2 | repair cost equals the player's for the same slot |
 | **R8** mechbay parity | NPC structural repair, rebuild and fabrication at its base HQ by `hq_ops` once home; a write-off follows `beyondEconomicalRepair` | R7 | bay limits apply to NPC jobs |
-| **R9** procurement parity | NPC meks and parts bought by `buyListing` / `orderPart` at its HQ or company site, chosen by band policy and `spareDemand` / `componentDemand`; `selectNpcProcurement`, `stageBuy` and the merc draw path go | R6b, R8 | refusal consumes nothing; shared market |
+| **R9** procurement parity | NPC meks and parts bought by `buyListing` / `orderPart` at its HQ or company site, chosen by band policy and `spareDemand` / `componentDemand`; `selectNpcProcurement`, `stageBuy` and the merc draw path go | R6b.2, R8 | refusal consumes nothing; shared market |
 | **R10** sale parity | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9 | sale price equals `unitSaleValue` |
-| **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5b, R6b, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
+| **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5b, R6b.2, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
 | **R12** operating costs and solvency | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 | R11, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof | R12 | §L9 recovery and its no-supply twin |
 | **P5d.1k** present forces are the opposition | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11 | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
@@ -1110,7 +1115,7 @@ John before approval.
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11 | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
-| **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b, 1m | asymmetric two-world test (rule 71); departure log names the company |
+| **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (policy-gated) | Only if D26/D29 choose it: NPC artillery uses the player's formation records under an outfit, then earned artillery growth | R13, 1p, D29 | defined by its own plan |
 | **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k: an NPC company on a contract fights with its own units | 1k | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
@@ -1120,8 +1125,8 @@ prerequisites, and no increment adds a recurring cost before the increment
 that provides the matching income (R12 after R11).
 
 **Delivery order:** P5d.2, P5d.3, 4a, 4b, 4c, 1a, 1b, 1c, 1d, 1e, 1f, 1g, 1h
-(all landed), then the parity increments R1, R2, R3, R4, R5a, R5b, R6a, R6b,
-R7, R8, R9, R10, R11, R12, R13, then the political chain R11 → 1k (the companies on
+(all landed), then the parity increments R1, R2, R3, R4, R5a, R5b, R6a, R6b.1,
+R6b.2, R7, R8, R9, R10, R11, R12, R13, then the political chain R11 → 1k (the companies on
 contracts are the opposition; the counter-hire goes) → P5d.5 → 1l, 1m (hires
 as R11 contracts) → 4k (co-located recruiting reads the base HQ's world) →
 1n, 1o (a fill is an R11 contract), 1p → 4l (D29; NPC artillery can use the
@@ -1158,7 +1163,7 @@ removed.
 | P5d.1 — typed opposing forces (faction, pirate or named merc company) | §A "opposing force", §E | 1f (faction local/strike forces); 1m (pirate and merc threats to quiet contracts); 1k (named merc companies present) |
 | P5d.1 — player offers | §A, §C | 1f |
 | P5d.1 — NPC commitments | §D | R11 (an NPC company's contract) |
-| P5d.1 — location and transit | §A | 1h (location); R6b (base HQ); R11 (transit) |
+| P5d.1 — location and transit | §A | 1h (location); R6b.1 (base HQ); R11 (transit) |
 | P5d.1 — pay | §D | R11 (the player's contract pay into the company's treasury) |
 | P5d.1 — readiness | §D | R5b (the player's crewed readiness); R11 (readiness test for a hire) |
 | P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5 (doctrine-based battle withdrawal) |
@@ -1173,7 +1178,7 @@ removed.
 | P5d.4 — 12-month understrength runway | §L7 | 4c (landed); replaced by the player's solvency rule in R12 (P6) |
 | P5d.4 — contract income | §D | R11 (the player's contract pay) |
 | P5d.4 — liquidation only after no cash, understrength and no active contract | §L7 | 4c (landed); R12 (the player's solvency rule, P6); R10 (liquidation through the player's sale owner) |
-| P5d.4 — a co-located rival recruits a discontented person | §L | 4k (reads the base HQ's world, R6b) |
+| P5d.4 — a co-located rival recruits a discontented person | §L | 4k (reads the base HQ's world, R6b.1; after R6b.2) |
 
 ## Product-policy decisions
 
@@ -1496,6 +1501,40 @@ whose design depends on a different choice is re-planned.
   - *R5b-D6 — existing campaigns.* A v80 → v81 migration crews every
     undissolved company from the campaign's retained seed. *Alternative:* no
     schema step; old saves self-crew at the next 1st.
+- **R6b-D1 to R6b-D6 — NPC base HQ. John's choices (2026-10-29, the R6b.1
+  plan, which splits R6b into R6b.1 and R6b.2):** every recommendation.
+  - *R6b-D1 — tier, facility set and levels.* `regional` for every band,
+    with a mek bay, a warehouse and a spaceport, which extends P3's named
+    pair: a board offers a fighter only at spaceport 2 or more, and every
+    company wants an air reserve. Levels (mek bay / warehouse / spaceport)
+    `band_1_2` 1/1/2, `band_3` 2/2/2, `band_4` 3/3/2, `band_5` 4/4/2, all
+    `// TUNE`. *Alternatives:* P3 as written (mek bay and warehouse only);
+    a field tier below `band_4`; brigade.
+  - *R6b-D2 — staffing.* Real admins: the crew pass hires each active
+    company's base-HQ desks as people of its outfit posted there, by the
+    player's walk-in roll with no bonus on `.rivals`, after its crews; the
+    staffing refresh derives every HQ's count from its own outfit's
+    postings. *Alternatives:* a stored count at requirement with no people
+    until R12; no staff.
+  - *R6b-D3 — what "its board" is (binds R6b.2).* Each active company's
+    base HQ gets the player's monthly board, run after every player board;
+    an NPC buy or draw takes only what the player's board rule gives its
+    HQ, with "the seat" read as its outfit's first HQ; delivery is the
+    player's, from the board's world to the company's home HQ.
+    *Alternatives:* reach as the HQ's influence ring over every board; the
+    60 ly radius kept as an HQ-board read.
+  - *R6b-D4 — the cash move.* `cbills` removed; the HQ's funds are the cash;
+    NPC spend changes the funds with no ledger row until R12.
+    *Alternative:* NPC ledger rows now, with every ledger reader
+    player-scoped.
+  - *R6b-D5 — a dissolved company's HQ.* It stays with the dissolved
+    company, inert (no board, buys or staff; cash kept); a replacement
+    founds a new HQ. *Alternative:* retire it, adding an owner to retired
+    records.
+  - *R6b-D6 — existing campaigns.* A v82 → v83 migration founds every
+    company's base HQ on its stored base world with its stored cash and
+    staffs every undissolved company's desks from the campaign's retained
+    seed. *Alternative:* unstaffed HQs that the next 1st staffs.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

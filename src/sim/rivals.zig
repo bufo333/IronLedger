@@ -21,6 +21,8 @@ const unit = @import("../domain/unit.zig");
 const tuning = @import("../domain/tuning.zig").t;
 const npc_base = @import("npc_base.zig");
 const readiness = @import("readiness.zig");
+const hq_mod = @import("../domain/hq.zig");
+const planet = @import("../domain/planet.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -93,6 +95,75 @@ pub fn mercCompanyForce(gs: *const GameState, id: types.MercCompanyId) ?types.Fo
         if (f.parent == .none and f.echelon == .company and ownedByMercCompany(f.outfit, id)) return f.id;
     }
     return null;
+}
+
+/// The base HQ of merc company `id` (docs/p5d-conflict-world-design.md P3,
+/// R6b): the first HQ of its outfit in insertion order, which every
+/// campaign company holds from its founding, dissolved ones included, and
+/// the only record of where it is based and what cash it holds (its
+/// `funds`). Null for an id no HQ names; callers treat that as `CorruptSave`
+/// (rule 1), never as a default base. Pure.
+pub fn mercCompanyBaseHq(gs: *const GameState, id: types.MercCompanyId) ?types.HqId {
+    for (gs.hqs.values()) |*h| {
+        if (ownedByMercCompany(h.outfit, id)) return h.id;
+    }
+    return null;
+}
+
+/// Merc company `id`'s base HQ (`mercCompanyBaseHq`); `CorruptSave` when it
+/// holds none. Reads only; the caller may write through the pointer.
+pub fn mercCompanyBase(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*hq_mod.Hq {
+    const hq_id = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave;
+    return gs.hqs.getPtr(hq_id).?;
+}
+
+/// Merc company `id`'s cash: its base HQ's `funds`
+/// (docs/p5d-conflict-world-design.md R6b-D4). Every NPC buy, black-market
+/// draw and the dissolution rule read it. `CorruptSave` when the company
+/// holds no HQ. Pure.
+pub fn mercCompanyFunds(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!types.CBills {
+    return (try mercCompanyBase(gs, id)).funds;
+}
+
+/// The base HQ merc company `id` of `band` is founded with
+/// (docs/p5d-conflict-world-design.md P3, P7, R6b-D1): on `world`, at the
+/// band's `base_tier` with `merc_band.baseFacilities`, named `"<world>
+/// <Tier> HQ"` and charged the tier's upkeep as the player's HQ is
+/// (`founding.createCommanderAt`), holding `funds`, with no project, stock
+/// or staff, owned by `id`. Its storage is allocated in `alloc`; its id is
+/// `.none` until `GameState.commitHq` gives it one. Seeding, founding and
+/// the schema v83 migration build every NPC base HQ here.
+pub fn prepareMercCompanyBaseHq(alloc: std.mem.Allocator, id: types.MercCompanyId, band: *const merc_band.Band, world: *const planet.Planet, funds: types.CBills) !hq_mod.Hq {
+    const tier_word: []const u8 = switch (band.base_tier) {
+        .field => "Field",
+        .regional => "Regional",
+        .brigade => "Brigade",
+    };
+    var hq: hq_mod.Hq = .{
+        .id = .none,
+        .name = try std.fmt.allocPrint(alloc, "{s} {s} HQ", .{ world.name, tier_word }),
+        .tier = band.base_tier,
+        .planet_key = world.key,
+        .monthly_upkeep = band.base_tier.monthlyUpkeep(),
+        .funds = funds,
+        .outfit = .{ .merc_company = id },
+    };
+    try hq.facilities.appendSlice(alloc, &merc_band.baseFacilities(band));
+    return hq;
+}
+
+/// Give merc company `id` a base HQ (`prepareMercCompanyBaseHq` at its band,
+/// the replacement band when it names none) on the world keyed `world_key`
+/// holding `funds`, under the next HQ id, and return that id. For tests
+/// that build companies by hand.
+pub fn giveMercCompanyBaseForTest(gs: *GameState, id: types.MercCompanyId, world_key: []const u8, funds: types.CBills) !types.HqId {
+    const record = gs.merc_companies.get(id) orelse return error.TestUnexpectedResult;
+    const band = merc_band.find(record.band_key) orelse merc_band.replacementBand();
+    const world = planet.find(world_key) orelse return error.TestUnexpectedResult;
+    const hq = try prepareMercCompanyBaseHq(gs.allocator(), id, band, world, funds);
+    try gs.checkNextHqId();
+    try gs.hqs.ensureUnusedCapacity(gs.allocator(), 1);
+    return gs.commitHq(hq);
 }
 
 /// `outfit` is merc company `id`'s.
@@ -1218,8 +1289,8 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
 
 test "mercCompanyNeedsHull: meks fill the band target; vehicles only in a band that fills the line with them" {
     // Two bands that differ only in vehicle substitution (§L8, D23).
-    const fills: merc_band.Band = .{ .key = "fills", .label = "fills", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = true };
-    const meks_only: merc_band.Band = .{ .key = "meks_only", .label = "meks only", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = false };
+    const fills: merc_band.Band = .{ .key = "fills", .label = "fills", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = true, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1 };
+    const meks_only: merc_band.Band = .{ .key = "meks_only", .label = "meks only", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = false, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1 };
     const air_target = @as(usize, tuning.generation.merc_company_air_reserve_lances) * force.lance_size;
     for ([_]*const merc_band.Band{ &fills, &meks_only }) |band| {
         try std.testing.expectEqual(@as(usize, 16), merc_band.lineTarget(band));

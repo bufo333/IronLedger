@@ -274,7 +274,7 @@ test "bestSupplyHq: home ships when nothing else is stocked; home wins over char
         fb_key = p.key;
     };
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = fb_key } });
-    const fb = gs.hqs.keys()[1];
+    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
     gs.force(co).?.location_planet = fb_key;
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
@@ -324,7 +324,7 @@ test "bestSupplyHq: saturated route is skipped for the feasible source" {
         }
     }
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Depot", .planet_key = depot_planet } });
-    const depot = gs.hqs.keys()[1];
+    const depot = gs.hqs.keys()[gs.hqs.count() - 1];
 
     // Company deployed on the depot's world; only depot has provisions stocked.
     gs.force(co).?.location_planet = depot_planet;

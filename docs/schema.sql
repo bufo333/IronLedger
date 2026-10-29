@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 82, the current store and campaign format. Schema
+-- Matches schema_version 83, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80 or v81 store reaches 82 on open through each migration in turn, all in
+-- v78, v79, v80, v81 or v82 store reaches 83 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -11,10 +11,11 @@
 -- company's roster its units and forces and drops `merc_company_roster`,
 -- v79 → v80 adds `merc_company_person`, v80 → v81 hires every undissolved
 -- merc company's crews into `person` and `merc_company_person` and changes
--- no table, v81 → v82 adds `merc_company_hq`; see each at its table). Older
--- and newer formats are refused before persistent mutation under
--- docs/engineering-contract.md rule 51; only empty stores initialize schema
--- 82.
+-- no table, v81 → v82 adds `merc_company_hq`, v82 → v83 founds every merc
+-- company's base HQ and staffs it and rebuilds `merc_company`; see each at
+-- its table). Older and newer formats are refused before persistent
+-- mutation under docs/engineering-contract.md rule 51; only empty stores
+-- initialize schema 83.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -83,7 +84,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 82 (a v71–v81 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 83 (a v71–v82 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -434,7 +435,7 @@ CREATE TABLE hq (
     name            TEXT,
     tier            TEXT,                            -- hq.HqTier
     planet          TEXT,                            -- planet key
-    staff_assigned  INTEGER,                         -- an integer in 0..u32; a player HQ's is recomputed on load from postings; another outfit's (merc_company_hq) is loaded as stored
+    staff_assigned  INTEGER,                         -- an integer in 0..u32; every HQ's is recomputed on load from the active people of its own outfit posted there (v83)
     upkeep          INTEGER,                         -- monthly
     funds           INTEGER,                         -- HQ treasury
     PRIMARY KEY (cid, id),
@@ -1333,9 +1334,10 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 
 -- merc_company: world mercenary company entities (P3e entity split, §8).
 -- Identity record for an independent merc outfit operating in the same theatre as the player.
--- Seeded at campaign creation and founded as replacements.
--- npc_base.validate also refuses a base that is no world or not of the
--- company's faction, and a ready_day before founded_day.
+-- Seeded at campaign creation and founded as replacements. Its base, cash
+-- and ready day are not stored here (v83): its base is its one HQ
+-- (merc_company_hq), its cash that HQ's `hq.funds`, and it musters from
+-- its founding day.
 --
 -- Migration v75 → v76: v75 has no home_planet_key or ready_day. The table is
 -- rebuilt create–copy–drop–rename in stored order (merc_company_roster's
@@ -1343,6 +1345,19 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 -- npc_base.compatibilityBase of its faction (its capital, but Star's End for
 -- PER, whose capital Galatea is an LC world), its ready_day its founded_day;
 -- a faction_key with no compatibility base is CorruptStore.
+-- Migration v82 → v83 (`migrateV82ToV83`; docs/p5d-conflict-world-design.md
+-- R6b-D6): before the rebuild, per company in id order, dissolved ones
+-- included, its base HQ is founded on the world its home_planet_key names
+-- at the current band data's tier and facilities, holding its cbills, under
+-- the campaign's next HQ ids (hq, hq_facility and merc_company_hq rows, and
+-- next_hq_id past them); a company of an unknown band, cbills not stored as
+-- an integer, or a base naming no world or a world not of its faction is
+-- CorruptStore. The table is then rebuilt create–copy–drop–rename in stored
+-- order without cbills, home_planet_key and ready_day. Once the chain
+-- reaches the current format, every undissolved company's base HQ desks are
+-- staffed from a fresh generator on the campaign's retained seed
+-- (`desksV83`): each admin's person rows, its merc_company_person row, its
+-- posting, the base HQ's staff count and next_person_id past them.
 CREATE TABLE merc_company (
     cid              INTEGER NOT NULL,
     ord              INTEGER NOT NULL,                  -- stable insertion order for deterministic digest
@@ -1354,14 +1369,11 @@ CREATE TABLE merc_company (
     faction_key      TEXT    NOT NULL DEFAULT '',       -- -> factions catalog
     side             TEXT    NOT NULL DEFAULT 'employer', -- FactionSide tag
     doctrine         TEXT    NOT NULL DEFAULT 'cautious', -- RivalDoctrine tag
-    cbills           INTEGER NOT NULL DEFAULT 0,        -- CBills
-    founded_day      INTEGER NOT NULL DEFAULT 0,        -- day_index founded (0 = pre-campaign)
+    founded_day      INTEGER NOT NULL DEFAULT 0,        -- day_index founded (0 = pre-campaign); it musters from this day
     dissolved_day    INTEGER NOT NULL DEFAULT 0,        -- 0 = active; nonzero = day_index dissolved
     logo_key         TEXT    NOT NULL DEFAULT '',       -- logo basename; '' legacy
     band_key         TEXT    NOT NULL,                  -- -> data/tables/merc_bands.zon; unknown = CorruptSave (v68)
     understrength_since INTEGER CHECK (understrength_since IS NULL OR (typeof(understrength_since)='integer' AND understrength_since BETWEEN 0 AND 4294967295)), -- day_index first found below its band's line; NULL = at its line; > campaign.day = CorruptSave (v69)
-    home_planet_key  TEXT    NOT NULL CHECK (typeof(home_planet_key)='text' AND length(home_planet_key) > 0), -- -> planets catalog: the base, a world of its faction (v76)
-    ready_day        INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295), -- day_index it can first muster; >= founded_day (v76)
     PRIMARY KEY (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
 );
@@ -1431,9 +1443,11 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_force_cid ON merc_company_force(cid);
 -- player person has no row. The load refuses a row for no person, an id
 -- outside 1..u32, a non-integer and a company that does not exist;
 -- validateReferences refuses a person whose force, or a unit whose pilot or
--- tech, has another owner, another outfit's person posted to an HQ or held
--- as or holding a prisoner, a player-only record naming another outfit's
--- person, and a person on the books of a dissolved company.
+-- tech, has another owner, a person posted to an HQ of another outfit (v83;
+-- before it, any posting of another outfit's person), another outfit's
+-- person held as or holding a prisoner, a player-only record naming another
+-- outfit's person, and a person on the books of a dissolved company. A
+-- merc company's admins are posted to its base HQ (v83).
 --
 -- Migration v79 → v80: every v79 person is the player's, so the table is
 -- created empty.
@@ -1457,20 +1471,27 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_person_cid ON merc_company_person(cid
 
 -- merc_company_hq: the owner of every HQ a merc company runs
 -- (ARCHITECTURE.md §5 "Ownership"; v82), the shape of merc_company_person.
--- A player HQ has no row, and a retired HQ is the player's and has none. The
--- load refuses a row for no live HQ, an id outside 1..u32, a non-integer and
--- a company that does not exist; validateReferences refuses another
--- outfit's HQ with a project, and a record naming another outfit's HQ (a
--- posting, a berth, a held hull's included, or a supplying HQ, a supply
+-- From v83 every merc company, dissolved ones included, has exactly one row,
+-- its base HQ (docs/p5d-conflict-world-design.md R6b). A player HQ has no
+-- row, and a retired HQ is the player's and has none. The load refuses a
+-- row for no live HQ, an id outside 1..u32, a non-integer and a company
+-- that does not exist; validateReferences refuses another outfit's HQ with
+-- a project, a person of another outfit posted to it, and a player record
+-- naming it (a berth, a held hull's included, or a supplying HQ, a supply
 -- link, a board listing or artillery offer, a stock policy, bay job or hall
 -- candidate, a fund courier or standing policy, a part order, a contract or
--- offer, a ledger transaction, an artillery pool, freight or return).
--- Another outfit's HQ keeps its stored `hq.staff_assigned`; a player HQ's is
--- derived from the player's postings at player HQs. Either way the stored
--- value must be an integer in 0..u32.
+-- offer, a ledger transaction, an artillery pool, freight or return); and,
+-- from v83, a company with no row or more than one, and a base HQ on a world
+-- not of its company's faction, not at its band's base_tier, with a
+-- facility kind outside the band's (mek bay, warehouse, spaceport) or with
+-- stock. A base's facility levels are not checked against the band data.
+-- Every HQ's `hq.staff_assigned` is derived from the active people of its
+-- own outfit posted there (v83); the stored value must be an integer in
+-- 0..u32.
 --
 -- Migration v81 → v82: every v81 HQ is the player's, so the table is
--- created empty.
+-- created empty. Migration v82 → v83 writes one row per company (see
+-- merc_company).
 CREATE TABLE merc_company_hq (
     cid              INTEGER NOT NULL,
     hq_id            INTEGER NOT NULL CHECK (typeof(hq_id)='integer' AND hq_id BETWEEN 1 AND 4294967295), -- -> hq.id

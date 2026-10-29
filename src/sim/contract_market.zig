@@ -2574,7 +2574,7 @@ test "one board per HQ — offers inside its reach, taken only by companies base
         }
     }
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = far_key } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
     {
         const h = gs.hqs.getPtr(far).?;
         h.tier = .regional;

@@ -196,21 +196,33 @@ A package has one primary invariant or subsystem outcome.
   unknown, and every player record naming an HQ names the player's; no
   production path creates an NPC HQ; schema v82 with a chained v71–v81 → v82
   migration.
-- [ ] P5d R6b NPC base HQ: each company's base is an HQ of its outfit with the
-  P3 facilities; cash moves to its treasury; reach is its board and arrival
-  the player's delivery; `npc_base` and the arrival map go. Needs R6a and P3.
+- [x] P5d R6b.1 NPC base HQ: every merc company, dissolved ones included,
+  owns exactly one regional base HQ of its outfit on the world its base draw
+  gives, with its band's mek bay, warehouse and spaceport levels; its funds
+  are the company's cash (seed and founding capital, every NPC buy and paid
+  draw, the dissolution rule) with no NPC ledger row; its desks are staffed
+  by the company's own admins hired at seed, founding and each monthly pass,
+  and the staffing refresh derives every HQ from its own outfit's postings;
+  a dissolved company keeps its base, inert; `cbills`, `home_planet_key` and
+  `ready_day` are gone; reach (60 ly from the base HQ's world) and arrival
+  are unchanged; schema v83 with a chained v71–v82 → v83 migration founding
+  each base HQ from the stored base and cash and staffing its desks from the
+  retained seed.
+- [ ] P5d R6b.2 NPC board and delivery: reach is its board and arrival the
+  player's delivery; `npc_base.zig`, `merc_hull_arrivals` and
+  `npc_market_reach_ly` go. Needs R6b.1.
 - [ ] P5d R7 NPC field repair parity: weekly maintenance and repairs and the
-  post-battle repair push run for NPC outfits. Needs R5b and R6b.
+  post-battle repair push run for NPC outfits. Needs R5b and R6b.2.
 - [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at
   the base HQ by the player's bay owners. Needs R7.
 - [ ] P5d R9 NPC procurement parity: meks and parts bought through the
   player's listing and part-order owners at the company's HQ or site, chosen
-  by band policy and spare and component demand. Needs R6b and R8.
+  by band policy and spare and component demand. Needs R6b.2 and R8.
 - [ ] P5d R10 NPC sale parity: every NPC sale, liquidation included, through
   the player's sale owner at real condition. Needs R9.
 - [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
   company forces as contracts under the player's acceptance, travel, pay and
-  release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6b and P5.
+  release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6b.2 and P5.
 - [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
   payroll and HQ upkeep owners charge NPC outfits; dissolution by the
   player's solvency rule (P6). Needs R11.
@@ -236,7 +248,7 @@ A package has one primary invariant or subsystem outcome.
 - [ ] P5d.4k co-located recruiting: a rival whose base HQ is on, or whose
   company is present at, the player's world recruits a discontented person
   through the existing retention rules; the departure names the rival. Needs
-  R6b and P5d.1m.
+  R6b.2 and P5d.1m.
 - [ ] P5d.1n intrigue and beats: beat and intrigue event families; scheduled
   beats. Needs P5d.1c and P5d.1g.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes

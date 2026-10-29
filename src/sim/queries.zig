@@ -5080,7 +5080,7 @@ test "hq detail says a field HQ hosts no company and how to raise it" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const lines = try hqDetail(a, &gs, gs.hqs.keys()[1]);
+    const lines = try hqDetail(a, &gs, gs.hqs.keys()[gs.hqs.count() - 1]);
     var says_none = false;
     var says_how = false;
     for (lines) |l| {
@@ -6681,10 +6681,13 @@ test "pickers: crew rows are the right roles, own company and free first; compan
     try std.testing.expectEqual(other, cos[0].sel.company);
     try std.testing.expect(cos[0].eligible);
 
-    // Posting: the one HQ is offered; once posted there it is dimmed.
+    // Posting: the player's one HQ is offered, never a merc company's base;
+    // once posted there it is dimmed.
     const pilot = gs.unit(mek).?.pilot;
     const hqs = try hqChoices(al, &gs, pilot);
-    try std.testing.expectEqual(gs.hqs.count(), hqs.len);
+    try std.testing.expect(gs.hqs.count() > 1);
+    try std.testing.expectEqual(@as(usize, 1), hqs.len);
+    try std.testing.expectEqual(gs.seat(), hqs[0].sel.hq);
     try std.testing.expect(hqs[0].eligible);
     _ = try commands.execute(&gs, .{ .post_person = .{ .person = pilot, .hq = hqs[0].sel.hq } });
     try std.testing.expect(!(try hqChoices(al, &gs, pilot))[0].eligible);
@@ -7086,18 +7089,21 @@ pub const LeaderboardRow = struct {
     cells: table.Row,
 };
 
-/// Every merc company as one sortable row, sorted by cbills descending:
-/// its base world's name (`npc_base.companyBase`), its owned hull count and
-/// its fieldable BV, crewed units only (`rivals.mercCompanyFieldableBv`).
+/// Every merc company as one sortable row, sorted by cash descending, then
+/// id: its base world's name (`npc_base.companyBase`), its cash
+/// (`rivals.mercCompanyFunds`, its base HQ's funds), its owned hull count
+/// and its fieldable BV, crewed units only (`rivals.mercCompanyFieldableBv`).
 /// A company under strength (`rivals.mercCompanyBelowLine`) carries an
-/// amber name. `CorruptSave` for a base that names no world. Pure,
-/// arena-allocated.
+/// amber name. `CorruptSave` for a company with no base HQ or a base that
+/// names no world. Pure, arena-allocated.
 pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
-    var out: std.ArrayListUnmanaged(LeaderboardRow) = .empty;
+    const Ranked = struct { row: LeaderboardRow, funds: types.CBills };
+    var ranked: std.ArrayListUnmanaged(Ranked) = .empty;
     var it = gs.merc_companies.iterator();
     while (it.next()) |e| {
         const mc = e.value_ptr;
-        const base = try npc_base.companyBase(mc.*);
+        const base = try npc_base.companyBase(gs, mc.id);
+        const funds = try rivals_m.mercCompanyFunds(gs, mc.id);
         var hull_count: usize = 0;
         for (gs.units.values()) |u| hull_count += @intFromBool(rivals_m.ownedByMercCompany(u.outfit, mc.id));
         const bv = rivals_m.mercCompanyFieldableBv(gs, mc.id);
@@ -7110,7 +7116,7 @@ pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
             "{g}active{/}"
         else
             try std.fmt.allocPrint(alloc, "d{d}", .{mc.dissolved_day});
-        try out.append(alloc, .{
+        try ranked.append(alloc, .{ .funds = funds, .row = .{
             .id = mc.id,
             .cells = try table.row(alloc, &.{
                 try std.fmt.allocPrint(alloc, "{d}", .{@intFromEnum(mc.id)}),
@@ -7119,22 +7125,22 @@ pub fn leaderboard(alloc: Alloc, gs: *GameState) ![]LeaderboardRow {
                 try std.fmt.allocPrint(alloc, "{s} {s}", .{ mc.commander_first, mc.commander_last }),
                 try std.fmt.allocPrint(alloc, "d{d}", .{mc.founded_day}),
                 dissolved_cell,
-                try moneyShort(alloc, mc.cbills),
+                try moneyShort(alloc, funds),
                 try std.fmt.allocPrint(alloc, "{d}", .{hull_count}),
                 try moneyShort(alloc, bv),
                 "",
             }),
-        });
+        } });
     }
-    std.mem.sort(LeaderboardRow, out.items, gs, struct {
-        fn lt(gs2: *GameState, a: LeaderboardRow, b: LeaderboardRow) bool {
-            const mc_a = gs2.merc_companies.getPtr(a.id) orelse return false;
-            const mc_b = gs2.merc_companies.getPtr(b.id) orelse return true;
-            if (mc_a.cbills != mc_b.cbills) return mc_a.cbills > mc_b.cbills;
-            return @intFromEnum(a.id) < @intFromEnum(b.id);
+    std.mem.sort(Ranked, ranked.items, {}, struct {
+        fn lt(_: void, a: Ranked, b: Ranked) bool {
+            if (a.funds != b.funds) return a.funds > b.funds;
+            return @intFromEnum(a.row.id) < @intFromEnum(b.row.id);
         }
     }.lt);
-    return out.toOwnedSlice(alloc);
+    const out = try alloc.alloc(LeaderboardRow, ranked.items.len);
+    for (ranked.items, out) |r, *row| row.* = r.row;
+    return out;
 }
 
 /// The state of a hull's crew on a merc company's sheet: fit for duty today
@@ -7146,14 +7152,16 @@ pub fn crewStateText(seated: ?*const person_mod.Person, today: u32) []const u8 {
     return if (p.status == .wounded) "{a}wounded{/}" else "{a}unavailable{/}";
 }
 
-/// Detail sheet for one merc company: identity, base, current world and
-/// ready day, lifecycle, treasury, strength (crewed fieldable BV, tagged
+/// Detail sheet for one merc company: identity, base (its base HQ's world),
+/// current world and ready day (`npc_base.readyOn`), lifecycle, treasury
+/// (its base HQ's funds), strength (crewed fieldable BV, tagged
 /// `(under strength)` by `rivals.mercCompanyBelowLine`), hull roster with
 /// each hull still travelling to the base tagged with its arrival
 /// (`npc_base.enRouteUntil`) and each unit's crew and its state
 /// (`crewStateText`), and linked rival standing when present.
 /// Returns markup lines suitable for a scrolling sheet modal. `CorruptSave`
-/// for a base or current world that names no world.
+/// for a company with no base HQ or a base or current world that names no
+/// world.
 pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) ![]const []const u8 {
     const mc = gs.merc_companies.getPtr(id) orelse return &.{};
     const today = gs.clock.day_index;
@@ -7165,17 +7173,17 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  archetype   {s}", .{mc.archetype_key}));
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  faction     {s}  side {s}  doctrine {s}", .{ mc.faction_key, @tagName(mc.side), @tagName(mc.doctrine) }));
     // Base, where it stands, and when it can muster.
-    const location = planet_mod.find(npc_base.currentWorld(mc.*)) orelse return error.CorruptSave;
-    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  base        {s}", .{(try npc_base.companyBase(mc.*)).name}));
+    const location = try npc_base.currentWorld(gs, id);
+    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  base        {s}", .{(try npc_base.companyBase(gs, id)).name}));
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  location    {s}", .{location.name}));
-    const ready: []const u8 = if (npc_base.readyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.ready_day, today);
+    const ready: []const u8 = if (npc_base.readyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.founded_day, today);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  ready       {s}", .{ready}));
     try lines.append(alloc, "");
     // Lifecycle.
     const diss: []const u8 = if (mc.dissolved_day == 0) "{g}active{/}" else try std.fmt.allocPrint(alloc, "d{d}", .{mc.dissolved_day});
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  founded     d{d}  dissolved  {s}", .{ mc.founded_day, diss }));
     // Treasury and strength.
-    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  treasury    {s}", .{try money(alloc, mc.cbills)}));
+    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  treasury    {s}", .{try money(alloc, try rivals_m.mercCompanyFunds(gs, id))}));
     const bv = rivals_m.mercCompanyFieldableBv(gs, id);
     const strength_tag: []const u8 = if (rivals_m.mercCompanyBelowLine(gs, id)) "  {c}(under strength){/}" else "";
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  fieldable   {s} BV{s}", .{ try money(alloc, bv), strength_tag }));
@@ -7211,7 +7219,7 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     return lines.toOwnedSlice(alloc);
 }
 
-test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags, hull count" {
+test "leaderboard: row per company, sorted by its base HQ's cash desc, active/dissolved tags, hull count" {
     // Use a bare GameState so no campaign merc companies are auto-generated.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 42 });
     defer gs.deinit();
@@ -7223,8 +7231,10 @@ test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags
     // Seed two merc companies with IDs unlikely to collide.
     const mc1: types.MercCompanyId = @enumFromInt(501);
     const mc2: types.MercCompanyId = @enumFromInt(502);
-    try gs.merc_companies.put(alloc, mc1, .{ .id = mc1, .unit_name = "Alpha Wolves", .commander_first = "Hans", .commander_last = "Reinhardt", .faction_key = "LC", .cbills = 2_000_000, .founded_day = 10, .dissolved_day = 0, .home_planet_key = "tharkad" });
-    try gs.merc_companies.put(alloc, mc2, .{ .id = mc2, .unit_name = "Iron Vipers", .commander_first = "Yuki", .commander_last = "Sato", .faction_key = "DC", .cbills = 1_000_000, .founded_day = 5, .dissolved_day = 42, .home_planet_key = "luthien" });
+    try gs.merc_companies.put(alloc, mc1, .{ .id = mc1, .unit_name = "Alpha Wolves", .commander_first = "Hans", .commander_last = "Reinhardt", .faction_key = "LC", .founded_day = 10, .dissolved_day = 0 });
+    _ = try rivals_m.giveMercCompanyBaseForTest(&gs, mc1, "tharkad", 2_000_000);
+    try gs.merc_companies.put(alloc, mc2, .{ .id = mc2, .unit_name = "Iron Vipers", .commander_first = "Yuki", .commander_last = "Sato", .faction_key = "DC", .founded_day = 5, .dissolved_day = 42 });
+    _ = try rivals_m.giveMercCompanyBaseForTest(&gs, mc2, "luthien", 1_000_000);
 
     // Roster with one hull for mc1.
     const hid: types.HullInstanceId = @enumFromInt(9001);
@@ -7235,7 +7245,7 @@ test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags
 
     const rows = try leaderboard(a, &gs);
     try std.testing.expectEqual(@as(usize, 2), rows.len);
-    // mc1 has more cbills → comes first.
+    // mc1's base HQ holds more cash → comes first.
     try std.testing.expectEqual(mc1, rows[0].id);
     try std.testing.expectEqual(mc2, rows[1].id);
     const col = struct {
@@ -7244,6 +7254,14 @@ test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags
             unreachable;
         }
     }.of;
+    // The cash cell is the base HQ's funds; moving cash between the bases
+    // swaps the rows.
+    try std.testing.expectEqualStrings(try moneyShort(a, 2_000_000), rows[0].cells[col("cbills")]);
+    (try rivals_m.mercCompanyBase(&gs, mc2)).funds = 3_000_000;
+    const swapped = try leaderboard(a, &gs);
+    try std.testing.expectEqual(mc2, swapped[0].id);
+    try std.testing.expectEqualStrings(try moneyShort(a, 3_000_000), swapped[0].cells[col("cbills")]);
+    (try rivals_m.mercCompanyBase(&gs, mc2)).funds = 1_000_000;
     // The base column follows the company and names each base world.
     try std.testing.expectEqual(col("company") + 1, col("base"));
     try std.testing.expectEqualStrings("Tharkad", rows[0].cells[col("base")]);
@@ -7268,7 +7286,7 @@ test "leaderboard: row per company, sorted by cbills desc, active/dissolved tags
     try std.testing.expect(found_faction);
 }
 
-test "mercCompanyDetail shows base, location and ready day, tags a hull en route with its arrival, and the leaderboard owns-counts it but fields none of it" {
+test "mercCompanyDetail shows its base HQ's world and cash, location and ready from its founding day, tags a hull en route with its arrival, and the leaderboard owns-counts it but fields none of it" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 43 });
     defer gs.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -7278,7 +7296,8 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
     for (0..10) |_| gs.clock.advance();
     const today = gs.clock.day_index;
     const id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today, .ready_day = today + 4, .home_planet_key = "luthien" });
+    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today });
+    _ = try rivals_m.giveMercCompanyBaseForTest(&gs, id, "luthien", 1_250_000);
     const home: types.HullInstanceId = @enumFromInt(1);
     const travelling: types.HullInstanceId = @enumFromInt(2);
     try gs.hull_instances.put(alloc, home, .{ .id = home, .base_key = "SHD-2H", .owner = .{ .merc_company = id } });
@@ -7297,7 +7316,9 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
     }.line;
     try std.testing.expect(has(lines, "base        Luthien"));
     try std.testing.expect(has(lines, "location    Luthien"));
-    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "ready       {s}", .{try clock_mod.etaText(a, today + 4, today)})));
+    // A company musters from its founding day.
+    try std.testing.expect(has(lines, "ready       {g}ready{/}"));
+    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "treasury    {s}", .{try money(a, 1_250_000)})));
     try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "LCT-1V {{a}}(en route, arrives {s}){{/}}", .{try clock_mod.etaText(a, today + 7, today)})));
     try std.testing.expect(!has(lines, "SHD-2H {a}(en route"));
 
@@ -7306,7 +7327,7 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
     try std.testing.expectEqualStrings("2", rows[0].cells[7]);
     try std.testing.expectEqualStrings(try moneyShort(a, chassis_mod.find("SHD-2H").?.bv), rows[0].cells[8]);
 
-    // On its days the hull arrives and the company is ready.
+    // On its day the hull arrives.
     for (0..7) |_| gs.clock.advance();
     const later = try mercCompanyDetail(a, &gs, id);
     try std.testing.expect(has(later, "ready       {g}ready{/}"));
@@ -7327,8 +7348,14 @@ test "mercCompanyDetail shows base, location and ready day, tags a hull en route
         defer scratch.deinit();
         if (leaderboard(scratch.allocator(), &gs)) |_| break else |err| try std.testing.expectEqual(error.OutOfMemory, err);
     }
-    // A base that names no world is corruption, never a blank cell.
-    gs.merc_companies.getPtr(id).?.home_planet_key = "nowhere";
+    // A base that names no world, or no base HQ at all, is corruption,
+    // never a blank cell.
+    const base = try rivals_m.mercCompanyBase(&gs, id);
+    base.planet_key = "nowhere";
+    try std.testing.expectError(error.CorruptSave, leaderboard(a, &gs));
+    try std.testing.expectError(error.CorruptSave, mercCompanyDetail(a, &gs, id));
+    base.planet_key = "luthien";
+    base.outfit = .player;
     try std.testing.expectError(error.CorruptSave, leaderboard(a, &gs));
     try std.testing.expectError(error.CorruptSave, mercCompanyDetail(a, &gs, id));
 }
@@ -7341,7 +7368,8 @@ test "the merc company sheet lists each unit's crew and state, and the leaderboa
     const a = arena.allocator();
     const alloc = gs.allocator();
     const id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Delta Guard", .faction_key = "DC", .band_key = "band_3", .home_planet_key = "luthien" });
+    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Delta Guard", .faction_key = "DC", .band_key = "band_3" });
+    _ = try rivals_m.giveMercCompanyBaseForTest(&gs, id, "luthien", 0);
     const keys = [_][]const u8{ "SHD-2H", "LCT-1V", "JR7-D" };
     for (keys, 0..) |key, i| {
         const hid: types.HullInstanceId = @enumFromInt(1 + i);

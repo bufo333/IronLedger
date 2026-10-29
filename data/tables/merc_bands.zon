@@ -12,6 +12,17 @@
 //   line_lances         line target in lances of force.lance_size meks
 //   capital_cbills      C-bills a company of this band is founded with
 //   vehicles_fill_line  vehicles may fill line positions meks leave open
+//   base_tier           tier of the company's base HQ (src/domain/hq.zig HqTier)
+//   base_mek_bay_level  built level of its base HQ's mek bay
+//   base_warehouse_level built level of its base HQ's warehouse
+//   base_spaceport_level built level of its base HQ's spaceport
+//                       (each 1..hq.max_facility_level)
+//
+// The base HQ (docs/p5d-conflict-world-design.md P3, P7, R6b-D1) is regional,
+// the player's starter tier, with a mek bay, a warehouse and a spaceport at
+// 2, the level whose board offers a fighter (src/sim/contract_market.zig);
+// mek bay and warehouse rise with the band. Project-tuned, no sourcebook
+// basis.
 //
 // Rows ascend in tier. The first row is the band a replacement company is
 // founded at.
@@ -24,6 +35,10 @@
             .line_lances = 4, // TUNE
             .capital_cbills = 20_000_000, // TUNE
             .vehicles_fill_line = true,
+            .base_tier = .regional, // TUNE
+            .base_mek_bay_level = 1, // TUNE
+            .base_warehouse_level = 1, // TUNE
+            .base_spaceport_level = 2, // TUNE
         },
         .{
             .key = "band_3",
@@ -32,6 +47,10 @@
             .line_lances = 4, // TUNE
             .capital_cbills = 35_000_000, // TUNE
             .vehicles_fill_line = true,
+            .base_tier = .regional, // TUNE
+            .base_mek_bay_level = 2, // TUNE
+            .base_warehouse_level = 2, // TUNE
+            .base_spaceport_level = 2, // TUNE
         },
         .{
             .key = "band_4",
@@ -40,6 +59,10 @@
             .line_lances = 4, // TUNE
             .capital_cbills = 50_000_000, // TUNE
             .vehicles_fill_line = false,
+            .base_tier = .regional, // TUNE
+            .base_mek_bay_level = 3, // TUNE
+            .base_warehouse_level = 3, // TUNE
+            .base_spaceport_level = 2, // TUNE
         },
         .{
             .key = "band_5",
@@ -48,6 +71,10 @@
             .line_lances = 4, // TUNE
             .capital_cbills = 75_000_000, // TUNE
             .vehicles_fill_line = false,
+            .base_tier = .regional, // TUNE
+            .base_mek_bay_level = 4, // TUNE
+            .base_warehouse_level = 4, // TUNE
+            .base_spaceport_level = 2, // TUNE
         },
     },
 }

@@ -1064,9 +1064,13 @@ test "end to end: commander, company, contract to completion" {
         .create_commander = .{ .name = "X", .origin = .LC, .profession = .line_officer },
     }));
 
-    // Starter HQ stood up in Capellan space; offers on the board.
-    try std.testing.expectEqual(@as(usize, 1), gs.hqs.count());
-    const hq_world = @import("../domain/planet.zig").find(gs.hqs.values()[0].planet_key).?;
+    // Starter HQ stood up in Capellan space, the outfit's one HQ beside the
+    // merc companies' bases; offers on the board.
+    var player_hqs: usize = 0;
+    for (gs.hqs.values()) |*h| player_hqs += @intFromBool(h.ownedByPlayer());
+    try std.testing.expectEqual(@as(usize, 1), player_hqs);
+    try std.testing.expectEqual(gs.merc_companies.count() + 1, gs.hqs.count());
+    const hq_world = @import("../domain/planet.zig").find(gs.hqs.getPtr(gs.seat()).?.planet_key).?;
     try std.testing.expectEqualStrings("CC", hq_world.faction);
     try std.testing.expect(gs.contract_offers.items.len > 0);
 
@@ -1180,7 +1184,7 @@ test "ships need berths, lift the company for less charter, and come home with i
         far_key = p.key;
     };
     _ = try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = far_key } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
     try std.testing.expectError(Error.NoJumpship, execute(&gs, .{ .link = .{ .a = hq, .b = far, .level = 3 } }));
     _ = try execute(&gs, .{ .link = .{ .a = hq, .b = far, .level = 2 } });
 
@@ -1285,7 +1289,7 @@ test "a command leaves derived state consistent: firing, disbanding and selling 
 
     // Selling an HQ takes its reorder points and cancels the goods bound for it.
     _ = try execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
     gs.hqs.getPtr(far).?.funds = 5_000_000;
     _ = try execute(&gs, .{ .set_stock_policy = .{ .hq = far, .part_key = "mlas", .min = 1, .target = 2 } });
     try gs.part_orders.append(gs.allocator(), .{ .part_key = "mlas", .quantity = 1, .dest = .{ .hq = far }, .ordered_day = gs.clock.day_index, .cost = 1, .status = .in_transit });

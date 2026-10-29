@@ -40,35 +40,37 @@ const commands = @import("commands.zig");
 /// default of 7 when `count` is zero — no admin posted.
 pub const StaffSummary = struct { count: u32 = 0, best_skill: u8 = 7 };
 
-/// Reads the current postings at `hq_id` into a `StaffSummary` for `role`.
-pub fn hqStaff(gs: *GameState, hq_id: types.HqId, role: person_mod.Role) StaffSummary {
+/// Reads the current postings at `hq_id` into a `StaffSummary` for `role`:
+/// the active people of the HQ's own outfit posted there (ARCHITECTURE.md
+/// §5 "Ownership"). An unknown HQ has none.
+pub fn hqStaff(gs: *const GameState, hq_id: types.HqId, role: person_mod.Role) StaffSummary {
     var s: StaffSummary = .{};
-    var it = gs.people.iterator();
-    while (it.next()) |entry| {
-        const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or p.status != .active or p.posted_hq != hq_id or p.role != role) continue;
+    const hq = gs.hqs.getPtr(hq_id) orelse return s;
+    for (gs.people.values()) |*p| {
+        if (!postedTo(p, hq) or p.role != role) continue;
         s.count += 1;
         s.best_skill = @min(s.best_skill, p.skill(.admin) orelse 7);
     }
     return s;
 }
 
-/// Recompute every player HQ's `staff_assigned` from real postings
-/// (derived state, rebuilt after every posting change and on load).
-/// Another outfit's HQ holds no posting (ARCHITECTURE.md §5 "Ownership"),
-/// so its stored count is left as it stands, even when a corrupt save posts
-/// a player person there before validation refuses it.
+/// Whether `p` counts toward `hq`'s staff: active, posted there, and of the
+/// HQ's own outfit. A person of another outfit posted there counts for no
+/// HQ, even when a corrupt save holds one before validation refuses it.
+fn postedTo(p: *const person_mod.Person, hq: *const hq_mod.Hq) bool {
+    return p.status == .active and p.posted_hq == hq.id and std.meta.eql(p.outfit, hq.outfit);
+}
+
+/// Recompute every HQ's `staff_assigned` from real postings (derived
+/// state, rebuilt after every posting change and on load): the active
+/// people of the HQ's own outfit posted there, so a merc company's base HQ
+/// is staffed by its own admins (docs/p5d-conflict-world-design.md R6b-D2).
 pub fn refreshHqStaffing(gs: *GameState) void {
-    var hit = gs.hqs.iterator();
-    while (hit.next()) |entry| if (entry.value_ptr.ownedByPlayer()) {
-        entry.value_ptr.staff_assigned = 0;
-    };
-    var it = gs.people.iterator();
-    while (it.next()) |entry| {
-        const p = entry.value_ptr;
-        if (!p.ownedByPlayer() or p.status != .active or p.posted_hq == .none) continue;
+    for (gs.hqs.values()) |*h| h.staff_assigned = 0;
+    for (gs.people.values()) |*p| {
+        if (p.posted_hq == .none) continue;
         const h = gs.hqs.getPtr(p.posted_hq) orelse continue;
-        if (h.ownedByPlayer()) h.staff_assigned += 1;
+        if (postedTo(p, h)) h.staff_assigned += 1;
     }
 }
 
@@ -1777,7 +1779,7 @@ test "tier upgrade: refusals keep the money; a funded field HQ starts the projec
         key = p.key;
     };
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[1];
+    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
     gs.hqs.getPtr(fb).?.funds = 0;
     try std.testing.expectError(commands.Error.InsufficientTreasury, commands.execute(&gs, .{ .upgrade_tier = fb }));
     try std.testing.expectEqual(@as(usize, 0), gs.hqs.getPtr(fb).?.projects.items.len);
@@ -1858,25 +1860,45 @@ test "construction is paid by the HQ and the back office sets the pace" {
     try std.testing.expectEqual(@as(u8, 2), gs.hqs.values()[0].facilityLevel(.mess));
 }
 
-test "the staffing refresh counts player postings at player HQs only and leaves another outfit's stored count as it stands" {
+test "the staffing refresh derives every HQ's count from its own outfit's postings: a person of another outfit counts for none, and a lost admin's desk stands empty" {
+    // docs/p5d-conflict-world-design.md R6b-D2; ARCHITECTURE.md §5
+    // "Ownership". The seeded companies' base HQs are staffed by their own
+    // admins.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 58 });
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .FS, .profession = .paymaster } });
     const seat = gs.seat();
-    const foreign: types.HqId = @enumFromInt(gs.next_hq_id);
-    gs.next_hq_id += 1;
-    const full = std.math.maxInt(u32);
-    try gs.hqs.put(gs.allocator(), foreign, .{ .id = foreign, .name = "Foreign Base", .tier = .field, .planet_key = gs.hqs.getPtr(seat).?.planet_key, .staff_assigned = full, .outfit = .{ .merc_company = @enumFromInt(1) } });
-    const staffed = gs.hqs.getPtr(seat).?.staff_assigned;
-    const posted = for (gs.people.values()) |*p| {
-        if (p.status == .active and p.posted_hq == seat) break p;
-    } else return error.TestUnexpectedResult;
-    // A corrupt save's posting across owners: the refresh, which runs before
-    // load validation refuses it, neither counts it nor overflows.
-    posted.posted_hq = foreign;
+    const company = gs.merc_companies.keys()[0];
+    const base = @import("rivals.zig").mercCompanyBaseHq(&gs, company).?;
+    const full = gs.hqs.getPtr(base).?.staffRequired().total();
+    try std.testing.expect(full > 0);
+    try std.testing.expectEqual(full, gs.hqs.getPtr(base).?.staff_assigned);
+    // A stale stored count is overwritten for every HQ, the base included.
+    gs.hqs.getPtr(base).?.staff_assigned = std.math.maxInt(u32);
+    gs.hqs.getPtr(seat).?.staff_assigned = 0;
     refreshHqStaffing(&gs);
-    try std.testing.expectEqual(full, gs.hqs.getPtr(foreign).?.staff_assigned);
+    try std.testing.expectEqual(full, gs.hqs.getPtr(base).?.staff_assigned);
+    const staffed = gs.hqs.getPtr(seat).?.staff_assigned;
+    try std.testing.expect(staffed > 0);
+    // A corrupt save's postings across owners, both ways: the refresh, which
+    // runs before load validation refuses them, counts neither.
+    const player_admin = for (gs.people.values()) |*p| {
+        if (p.ownedByPlayer() and p.status == .active and p.posted_hq == seat) break p;
+    } else return error.TestUnexpectedResult;
+    const npc_admin = for (gs.people.values()) |*p| {
+        if (!p.ownedByPlayer() and p.status == .active and p.posted_hq == base) break p;
+    } else return error.TestUnexpectedResult;
+    player_admin.posted_hq = base;
+    npc_admin.posted_hq = seat;
+    refreshHqStaffing(&gs);
+    try std.testing.expectEqual(full - 1, gs.hqs.getPtr(base).?.staff_assigned);
     try std.testing.expectEqual(staffed - 1, gs.hqs.getPtr(seat).?.staff_assigned);
+    // An admin who dies leaves the desk empty until the next monthly pass.
+    player_admin.posted_hq = seat;
+    npc_admin.posted_hq = base;
+    _ = try @import("personnel.zig").depart(&gs, npc_admin.id, .kia, 0, "");
+    try std.testing.expectEqual(full - 1, gs.hqs.getPtr(base).?.staff_assigned);
+    try std.testing.expectEqual(staffed, gs.hqs.getPtr(seat).?.staff_assigned);
 }
 
 test "one HQ, one company — the second needs a second regional HQ" {
@@ -1896,7 +1918,7 @@ test "one HQ, one company — the second needs a second regional HQ" {
     gs.funds = 20_000_000;
     try std.testing.expectError(commands.Error.NotReachable, commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "callison" } }));
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = "zebebelgenubi" } });
-    const fb = gs.hqs.keys()[1];
+    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
     const bravo = (try commands.execute(&gs, .{ .new_company_at = .{ .name = "Bravo", .hq = fb } })).created_force;
     try std.testing.expectEqual(fb, gs.force(bravo).?.supplying_hq);
     try std.testing.expectError(commands.Error.CapacityFull, commands.execute(&gs, .{ .new_company_at = .{ .name = "Charlie", .hq = fb } }));
@@ -1906,9 +1928,9 @@ test "one HQ, one company — the second needs a second regional HQ" {
     _ = try commands.execute(&gs, .{ .transfer = .{ .from = .outfit, .to = .{ .hq = fb }, .amount = 4_000_000 } });
     while (gs.fund_couriers.items.len > 0) _ = try commands.execute(&gs, .{ .advance_days = 5 });
     _ = try commands.execute(&gs, .{ .upgrade_tier = fb });
-    const p = gs.hqs.values()[1].projects.items[0];
+    const p = gs.hqs.getPtr(fb).?.projects.items[0];
     _ = try commands.execute(&gs, .{ .advance_days = p.construction_done_day - gs.clock.day_index + 1 });
-    try std.testing.expectEqual(hq_mod.HqTier.regional, gs.hqs.values()[1].tier);
+    try std.testing.expectEqual(hq_mod.HqTier.regional, gs.hqs.getPtr(fb).?.tier);
     _ = try commands.execute(&gs, .{ .autostaff = fb });
     try std.testing.expectError(commands.Error.CapacityFull, commands.execute(&gs, .{ .new_company_at = .{ .name = "Charlie", .hq = fb } }));
 
@@ -1947,7 +1969,7 @@ test "depot work happens at the hull's home HQ — its components, its bay — n
         key = p.key;
     };
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[1];
+    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
     {
         const h = gs.hqs.getPtr(fb).?;
         h.tier = .regional;
@@ -2133,7 +2155,7 @@ test "selling an HQ redirects its in-flight courier to the outfit treasury, not 
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
     _ = try commands.execute(&gs, .{ .transfer = .{ .from = .outfit, .to = .{ .hq = far }, .amount = 1_000_000 } });
     try std.testing.expectEqual(@as(usize, 1), gs.fund_couriers.items.len);
     const eta = gs.fund_couriers.items[0].eta_day;
@@ -2164,7 +2186,7 @@ test "selling an HQ resets a repairing hull instead of leaving it stuck" {
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
 
     const uid = try gs.addUnit("SHD-2H");
     const u = gs.unit(uid).?;
@@ -2187,7 +2209,7 @@ test "selling an HQ resets a refitting hull instead of leaving it stuck" {
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
     gs.funds = 20_000_000;
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "zebebelgenubi" } });
-    const far = gs.hqs.keys()[1];
+    const far = gs.hqs.keys()[gs.hqs.count() - 1];
 
     const uid = try gs.addUnit("SHD-2H");
     const u = gs.unit(uid).?;
@@ -2250,7 +2272,7 @@ test "upgradeTier leaves the HQ, its projects, the log and the ledger unchanged 
         key = p.key;
     };
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Firebase", .planet_key = key } });
-    const fb = gs.hqs.keys()[1];
+    const fb = gs.hqs.keys()[gs.hqs.count() - 1];
     gs.hqs.getPtr(fb).?.funds = tier_upgrade_cost + 1;
 
     const before = digest.stateHash(&gs);
@@ -2366,7 +2388,7 @@ test "hqSaleQuote value equals what sellHq credits to the outfit" {
         if (p != home_world and far_key.len == 0) far_key = p.key;
     }
     _ = try commands.execute(&gs, .{ .found_hq = .{ .name = "Second", .planet_key = far_key } });
-    const second = gs.hqs.keys()[1];
+    const second = gs.hqs.keys()[gs.hqs.count() - 1];
 
     // Quote before selling.
     const quote = @import("queries.zig").hqSaleQuote(&gs, second).?;

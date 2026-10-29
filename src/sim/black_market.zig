@@ -443,7 +443,7 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
                 .prior_owner_key = "market",
             });
             if (entry.arrive_day) |arrive_day| staged_arrivals.putAssumeCapacity(hid, arrive_day);
-            gs.merc_companies.getPtr(merc_id).?.cbills -= entry.price;
+            gs.hqs.getPtr(entry.hq).?.funds -= entry.price;
         }
     }
     gs.commitUnitBatch(units);
@@ -466,21 +466,23 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
     gs.rng = rng_copy;
 }
 
-/// One planned NPC black-market take; a merc buyer pays `price`, a pirate 0.
-/// `arrive_day` is a merc take's `npc_base.deliveryArrival` to its base, null
-/// on the base world and for a pirate.
-const NpcDrawTake = struct { buyer_idx: usize, listing_idx: usize, price: types.CBills, arrive_day: ?u32 = null };
+/// One planned NPC black-market take; a merc buyer pays `price` from its
+/// base HQ `hq`'s funds (`rivals.mercCompanyFunds`), a pirate 0 and names
+/// no HQ. `arrive_day` is a merc take's `npc_base.deliveryArrival` to its
+/// base, null on the base world and for a pirate.
+const NpcDrawTake = struct { buyer_idx: usize, listing_idx: usize, price: types.CBills, hq: types.HqId = .none, arrive_day: ?u32 = null };
 
 /// Plan one buyer's monthly draws into `plan` (docs/p3f-faction-loop-design.md
 /// §4.1). The eligible set is the not-yet-consumed unit listings with a hull
 /// instance that `buyer` can reach (`buyerEligible`; pirates and mercs reach
 /// disjoint worlds), and for a merc buyer only listings its base reaches
 /// (`npc_base.listingReachable`; docs/p5d-conflict-world-design.md D21).
-/// `CorruptSave` for a merc company with an unknown band or base. Before each
-/// of up to `npc_black_market_draws_per_month`
+/// `CorruptSave` for a merc company with an unknown band, no base HQ or a
+/// base on no world. Before each of up to `npc_black_market_draws_per_month`
 /// draws, a merc buyer's set narrows to known chassis the company still needs
-/// for its band (`rivals.mercCompanyNeedsHull`) priced within its remaining
-/// C-bills; each take spends the price and counts the kind. An empty set ends the buyer's
+/// for its band (`rivals.mercCompanyNeedsHull`) priced within its base HQ's
+/// remaining funds (`rivals.mercCompanyFunds`, R6b-D4); each take spends the
+/// price and counts the kind. An empty set ends the buyer's
 /// turn without a draw. The `.market` draw and swap-remove order match a
 /// buyer whose set never narrows.
 fn planNpcBuyerDraws(
@@ -497,7 +499,8 @@ fn planNpcBuyerDraws(
     const pays = buyer == .merc_company;
     const company: ?merc_company_mod.MercCompany = if (pays) gs.merc_companies.get(merc_id).? else null;
     const band: ?*const merc_band.Band = if (company) |c| try rivals.mercCompanyBand(c) else null;
-    const base: ?*const planet_mod.Planet = if (company) |c| try npc_base.companyBase(c) else null;
+    const base: ?*const planet_mod.Planet = if (pays) try npc_base.companyBase(gs, merc_id) else null;
+    const base_hq: types.HqId = if (pays) rivals.mercCompanyBaseHq(gs, merc_id).? else .none;
 
     var elig: std.ArrayListUnmanaged(usize) = .empty;
     for (gs.market_listings.items, 0..) |l, i| {
@@ -509,7 +512,7 @@ fn planNpcBuyerDraws(
         try elig.append(scratch, i);
     }
 
-    var cash: types.CBills = if (company) |c| c.cbills else 0;
+    var cash: types.CBills = if (pays) try rivals.mercCompanyFunds(gs, merc_id) else 0;
     var counts: rivals.MercHullCounts = if (pays) rivals.mercCompanyHullCounts(gs, merc_id) else .{};
     var candidates: std.ArrayListUnmanaged(usize) = .empty;
     for (0..tuning.market.npc_black_market_draws_per_month) |_| {
@@ -527,7 +530,7 @@ fn planNpcBuyerDraws(
         const idx = candidates.items[rng.random(.market).uintLessThan(usize, candidates.items.len)];
         const l = gs.market_listings.items[idx];
         const arrive_day: ?u32 = if (base) |b| npc_base.deliveryArrival((try npc_base.listingSource(gs, l, null)).origin(), b, day) else null;
-        try plan.append(scratch, .{ .buyer_idx = buyer_idx, .listing_idx = idx, .price = if (pays) l.price else 0, .arrive_day = arrive_day });
+        try plan.append(scratch, .{ .buyer_idx = buyer_idx, .listing_idx = idx, .price = if (pays) l.price else 0, .hq = base_hq, .arrive_day = arrive_day });
         consumed[idx] = true;
         _ = elig.swapRemove(std.mem.indexOfScalar(usize, elig.items, idx).?);
         if (pays) {
@@ -1002,7 +1005,8 @@ test "runNpcBlackMarketDraw: pirates consume only PER-world listings, mercs only
 
     // One merc company so buyers_buf includes a merc entry.
     const merc_id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, 0);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
 
     const day: u32 = 30;
@@ -1154,7 +1158,8 @@ test "runNpcBlackMarketDraw: a merc take debits the listing price and becomes a 
     const merc_id: types.MercCompanyId = @enumFromInt(1);
     const cash: types.CBills = 3_000_000;
     const price: types.CBills = 1_000_000;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     const hid = try addMercDrawListing(&gs, "LCT-1V", price);
@@ -1163,7 +1168,7 @@ test "runNpcBlackMarketDraw: a merc take debits the listing price and becomes a 
     try runNpcBlackMarketDraw(&gs);
 
     try testing.expectEqualSlices(types.HullInstanceId, &.{hid}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), merc_id));
-    try testing.expectEqual(cash - price, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash - price, try rivals.mercCompanyFunds(&gs, merc_id));
     const u = gs.unit(@enumFromInt(next_unit)).?;
     try testing.expectEqual(next_unit + 1, gs.next_unit_id);
     try testing.expectEqual(unit_mod.UnitStatus.ready, u.status);
@@ -1178,7 +1183,8 @@ test "runNpcBlackMarketDraw: an unaffordable listing is refused without a market
     defer gs.deinit();
     const merc_id: types.MercCompanyId = @enumFromInt(1);
     const price: types.CBills = 1_000_000;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = price - 1 });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, price - 1);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     const hid = try addMercDrawListing(&gs, "LCT-1V", price);
@@ -1188,7 +1194,7 @@ test "runNpcBlackMarketDraw: an unaffordable listing is refused without a market
 
     try testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(hid).?.owner);
-    try testing.expectEqual(price - 1, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(price - 1, try rivals.mercCompanyFunds(&gs, merc_id));
     try testing.expectEqual(rng_before, gs.rng);
 }
 
@@ -1197,7 +1203,8 @@ test "runNpcBlackMarketDraw: a company at its procurement target refuses a mek" 
     defer gs.deinit();
     const merc_id: types.MercCompanyId = @enumFromInt(1);
     const cash: types.CBills = 100_000_000;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     try addMercRosterHulls(&gs, merc_id, "LCT-1V", merc_band.lineTarget(merc_band.find(merc_test_band).?));
@@ -1209,7 +1216,7 @@ test "runNpcBlackMarketDraw: a company at its procurement target refuses a mek" 
 
     try testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(hid).?.owner);
-    try testing.expectEqual(cash, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, merc_id));
     try testing.expectEqual(rng_before, gs.rng);
 }
 
@@ -1219,7 +1226,8 @@ test "runNpcBlackMarketDraw: remaining cash bounds a merc company's second take"
     const merc_id: types.MercCompanyId = @enumFromInt(1);
     const price: types.CBills = 1_000_000;
     const cash: types.CBills = 2 * price - 1;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     _ = try addMercDrawListing(&gs, "LCT-1V", price);
@@ -1229,7 +1237,7 @@ test "runNpcBlackMarketDraw: remaining cash bounds a merc company's second take"
 
     try testing.expectEqual(@as(usize, 1), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), merc_id)).len);
     try testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
-    try testing.expectEqual(cash - price, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash - price, try rivals.mercCompanyFunds(&gs, merc_id));
 }
 
 test "runNpcBlackMarketDraw: a merc company takes needed vehicles but no infantry" {
@@ -1238,7 +1246,8 @@ test "runNpcBlackMarketDraw: a merc company takes needed vehicles but no infantr
     const merc_id: types.MercCompanyId = @enumFromInt(1);
     const cash: types.CBills = 100_000_000;
     const price: types.CBills = 1_000_000;
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     const infantry = try addMercDrawListing(&gs, "SEC-PLT", price);
@@ -1247,7 +1256,7 @@ test "runNpcBlackMarketDraw: a merc company takes needed vehicles but no infantr
     try runNpcBlackMarketDraw(&gs);
 
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(infantry).?.owner);
-    try testing.expectEqual(cash, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, merc_id));
     try testing.expectEqual(rng_before, gs.rng);
 
     // Meks + vehicles are below the line target, so a vehicle is wanted.
@@ -1256,7 +1265,7 @@ test "runNpcBlackMarketDraw: a merc company takes needed vehicles but no infantr
 
     try testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = merc_id }, gs.hull_instances.get(vehicle).?.owner);
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(infantry).?.owner);
-    try testing.expectEqual(cash - price, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash - price, try rivals.mercCompanyFunds(&gs, merc_id));
 }
 
 test "runNpcBlackMarketDraw: a merc company whose band fills its line with meks only refuses a vehicle" {
@@ -1266,7 +1275,8 @@ test "runNpcBlackMarketDraw: a merc company whose band fills its line with meks 
     const cash: types.CBills = 100_000_000;
     const band = merc_band.find("band_4").?;
     try testing.expect(!band.vehicles_fill_line);
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = band.key, .cbills = cash, .faction_key = "LC", .home_planet_key = merc_test_base });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = band.key, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, merc_id, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, merc_id, &.{});
     gs.clock.day_index = 30;
     // Under its line target, with its air reserve full.
@@ -1279,7 +1289,7 @@ test "runNpcBlackMarketDraw: a merc company whose band fills its line with meks 
 
     try testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(vehicle).?.owner);
-    try testing.expectEqual(cash, gs.merc_companies.get(merc_id).?.cbills);
+    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, merc_id));
     try testing.expectEqual(rng_before, gs.rng);
 }
 
@@ -1293,7 +1303,8 @@ test "runNpcBlackMarketDraw: only the merc company whose base reaches the listin
     const near: types.MercCompanyId = @enumFromInt(2);
     const cash: types.CBills = 10_000_000;
     try testing.expect(planet_mod.distanceLy(planet_mod.find("tharkad").?, planet_mod.find(merc_test_base).?) > tuning.generation.npc_market_reach_ly);
-    try gs.merc_companies.put(gs.allocator(), far, .{ .id = far, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = "tharkad", .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), far, .{ .id = far, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, far, "tharkad", cash);
     try rivals.giveMercCompanyHullsForTest(&gs, far, &.{});
     gs.clock.day_index = 30;
     const hid = try addMercDrawListing(&gs, "LCT-1V", 1);
@@ -1305,11 +1316,12 @@ test "runNpcBlackMarketDraw: only the merc company whose base reaches the listin
     try testing.expectEqual(rng_before, gs.rng);
 
     // With a company on its world, that company takes it, on its base world.
-    try gs.merc_companies.put(gs.allocator(), near, .{ .id = near, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = cash });
+    try gs.merc_companies.put(gs.allocator(), near, .{ .id = near, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, near, merc_test_base, cash);
     try rivals.giveMercCompanyHullsForTest(&gs, near, &.{});
     try runNpcBlackMarketDraw(&gs);
     try testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = near }, gs.hull_instances.get(hid).?.owner);
-    try testing.expectEqual(cash, gs.merc_companies.get(far).?.cbills);
+    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, far));
     try testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), far)).len);
     try testing.expectEqual(@as(usize, 0), gs.merc_hull_arrivals.count());
 }
@@ -1320,7 +1332,8 @@ const npc_draw_fixture_price: types.CBills = 1_000_000;
 
 fn seedNpcDrawAtomicityFixture(gs: *GameState) !void {
     const merc_id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC", .home_planet_key = merc_test_base, .cbills = npc_draw_fixture_cash });
+    try gs.merc_companies.put(gs.allocator(), merc_id, .{ .id = merc_id, .band_key = merc_test_band, .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(gs, merc_id, merc_test_base, npc_draw_fixture_cash);
     try rivals.giveMercCompanyHullsForTest(gs, merc_id, &.{});
     gs.clock.day_index = 30;
 
@@ -1380,7 +1393,7 @@ test "runNpcBlackMarketDraw: OOM preserves stateHash and creates no roster map e
             try testing.expect(digest.stateHash(&gs) != before);
             try testing.expect(gs.faction_rosters.contains("PER"));
             try testing.expectEqualSlices(types.HullInstanceId, &.{@enumFromInt(2)}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1)));
-            try testing.expectEqual(npc_draw_fixture_cash - npc_draw_fixture_price, gs.merc_companies.get(@enumFromInt(1)).?.cbills);
+            try testing.expectEqual(npc_draw_fixture_cash - npc_draw_fixture_price, try rivals.mercCompanyFunds(&gs, @enumFromInt(1)));
             const arrive_day = gs.clock.day_index + @import("../econ/logistics.zig").deliveryDays(planet_mod.find("solaris7").?, planet_mod.find(merc_test_base).?);
             try testing.expectEqual(arrive_day, gs.merc_hull_arrivals.get(@enumFromInt(2)).?);
             gs.deinit();

@@ -5918,8 +5918,8 @@ pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, 
         .unit_name = "Pool Raiders",
         .faction_key = "DC",
         .side = .enemy,
-        .home_planet_key = "luthien",
     });
+    _ = try rivals.giveMercCompanyBaseForTest(gs, company_id, "luthien", 0);
     try rivals.giveMercCompanyHullsForTest(gs, company_id, &.{});
     for (0..n) |_| {
         const hid: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);

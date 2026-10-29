@@ -16,6 +16,7 @@ const market = @import("../econ/market.zig");
 const logistics = @import("../econ/logistics.zig");
 const merc_company_mod = @import("../domain/merc_company.zig");
 const rng_mod = @import("rng.zig");
+const rivals = @import("rivals.zig");
 const GameState = @import("state.zig").GameState;
 
 const Planet = planet.Planet;
@@ -60,16 +61,19 @@ fn compatibilityBaseIn(catalog: []const Planet, capital_key: []const u8, faction
     return best;
 }
 
-/// The company's base world (`MercCompany.home_planet_key`). `CorruptSave`
-/// when the key names no catalog world (rule 1).
-pub fn companyBase(company: merc_company_mod.MercCompany) error{CorruptSave}!*const Planet {
-    return planet.find(company.home_planet_key) orelse error.CorruptSave;
+/// Merc company `id`'s base world: its base HQ's world
+/// (`rivals.mercCompanyBase`; docs/p5d-conflict-world-design.md R6b).
+/// `CorruptSave` when it holds no HQ or the HQ's world is no catalog world
+/// (rule 1).
+pub fn companyBase(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*const Planet {
+    return planet.find((try rivals.mercCompanyBase(gs, id)).planet_key) orelse error.CorruptSave;
 }
 
-/// The world the company stands on today (§A "location_planet_key"): its
-/// base, because no NPC company moves. A catalog key.
-pub fn currentWorld(company: merc_company_mod.MercCompany) []const u8 {
-    return company.home_planet_key;
+/// The world merc company `id` stands on today (§A "location_planet_key"):
+/// its base, because no NPC company moves. `CorruptSave` as for
+/// `companyBase`.
+pub fn currentWorld(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*const Planet {
+    return companyBase(gs, id);
 }
 
 /// Whether a listing on `world` is within a company's market reach from
@@ -162,25 +166,18 @@ pub fn hullFieldable(gs: *const GameState, hull: types.HullInstanceId, day: u32)
     return enRouteUntil(gs, hull, day) == null;
 }
 
-/// Whether a company can muster on `day` (§A "ready_day"): its ready day
-/// has come.
+/// Whether a company can muster on `day` (§A "ready_day"): its founding
+/// day has come. A company musters from the day it is founded.
 pub fn readyOn(company: merc_company_mod.MercCompany, day: u32) bool {
-    return company.ready_day <= day;
+    return company.founded_day <= day;
 }
 
-/// A loaded campaign's bases, ready days and arrivals keep every invariant
-/// their producers keep (rule 47; docs/p5d-conflict-world-design.md §L1).
-/// Runs after the merc-company, unit and hull loads. `CorruptSave` for: a
-/// `home_planet_key` that is empty or names no catalog world; a base not of
-/// the company's own faction; a `ready_day` before `founded_day`; an arrival
-/// for an unknown hull, a hull no merc company owns, a hull that is the hull
-/// of no unit of its owner, or a hull of a dissolved company.
+/// A loaded campaign's arrivals keep every invariant their producers keep
+/// (rule 47; docs/p5d-conflict-world-design.md §L1). Runs after the
+/// merc-company, unit and hull loads. `CorruptSave` for an arrival for an
+/// unknown hull, a hull no merc company owns, a hull that is the hull of no
+/// unit of its owner, or a hull of a dissolved company.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
-    for (gs.merc_companies.values()) |company| {
-        const base = try companyBase(company);
-        if (!std.mem.eql(u8, base.faction, company.faction_key)) return error.CorruptSave;
-        if (company.ready_day < company.founded_day) return error.CorruptSave;
-    }
     for (gs.merc_hull_arrivals.keys()) |hull_id| {
         const hull = gs.hull_instances.get(hull_id) orelse return error.CorruptSave;
         const owner = switch (hull.owner) {
@@ -345,6 +342,6 @@ test "hullFieldable admits a hull with no arrival or whose arrival day has come"
     try std.testing.expect(hullFieldable(&gs, hull, 10));
     try std.testing.expectEqual(@as(?u32, null), enRouteUntil(&gs, hull, 10));
     try std.testing.expect(hullFieldable(&gs, @enumFromInt(2), 0));
-    try std.testing.expect(!readyOn(.{ .ready_day = 5 }, 4));
-    try std.testing.expect(readyOn(.{ .ready_day = 5 }, 5));
+    try std.testing.expect(!readyOn(.{ .founded_day = 5 }, 4));
+    try std.testing.expect(readyOn(.{ .founded_day = 5 }, 5));
 }
