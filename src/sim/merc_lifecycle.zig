@@ -144,7 +144,8 @@ pub fn buyHullsForCompany(
 /// as `seedMercCompanies`, then its base world (`npc_base.drawBase`, on
 /// `.rivals`) before its founding buy, which reaches from that base. Its base
 /// HQ (`rivals.prepareMercCompanyBaseHq`) stands there under the next HQ id
-/// and holds its band's capital less the buy (R6b-D4). Its logo is
+/// and holds its band's capital less the buy (R6b-D4). Its `ready_day` is
+/// `day`. Its logo is
 /// `merc_identity.firstUnusedLogo`: the first catalog key no company, active
 /// or dissolved, has ever held and never the player's reserved
 /// `player_logo_key`, or `""` once the catalog is used up.
@@ -627,7 +628,7 @@ fn planReplacement(scratch: std.mem.Allocator, gs: *GameState, companies: *std.A
     companies.items[companies.items.len - 1].counts = company.counts;
     companies.items[companies.items.len - 1].funds = company.funds;
     return .{
-        .company = .{ .id = id, .archetype_key = archetype.key, .commander_first = identity.first, .commander_last = identity.last, .faction_key = faction.key, .side = identity.side, .doctrine = identity.doctrine, .founded_day = day, .logo_key = logo_key, .band_key = band.key, .understrength_since = understrengthSince(band, company.counts, null, day) },
+        .company = .{ .id = id, .archetype_key = archetype.key, .commander_first = identity.first, .commander_last = identity.last, .faction_key = faction.key, .side = identity.side, .doctrine = identity.doctrine, .founded_day = day, .logo_key = logo_key, .band_key = band.key, .understrength_since = understrengthSince(band, company.counts, null, day), .ready_day = day },
         .unit_name_parts = .{ .last = identity.last, .noun = archetype.unit_noun },
         .base = base,
         .hq = hq,
@@ -3240,7 +3241,7 @@ test "a replacement is based on a world of its own faction, ready on its foundin
     const base = try npc_base.companyBase(&probe, spawned_id);
     try std.testing.expectEqualStrings(spawned.faction_key, base.faction);
     try std.testing.expectEqual(@as(u32, 30), spawned.founded_day);
-    try std.testing.expect(npc_base.readyOn(spawned, 30));
+    try std.testing.expectEqual(@as(u32, 30), spawned.ready_day);
     try npc_base.validate(&probe);
 
     var gs = GameState.init(a, .{ .seed = 7626 });

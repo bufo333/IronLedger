@@ -92,21 +92,21 @@ pub const default_theme: Theme = .standard;
 const ddl: [:0]const u8 = std.fmt.comptimePrint("{s}", .{replaceTableLine(ddl_v82, "merc_company", merc_company_v83_ddl)});
 
 /// Schema v83's `merc_company` table (docs/p5d-conflict-world-design.md
-/// R6b): schema v72's without `cbills`. A company's cash, base world and
-/// ready day are its base HQ's funds, its world and its founding day, so
-/// the table holds none of them. A loaded row is also checked by
-/// `validateOutfits`.
+/// R6b): schema v76's without `cbills` and `home_planet_key`. A company's
+/// cash and base world are its base HQ's funds and world, so the table holds
+/// neither; `ready_day` keeps its v76 definition. A loaded row is also
+/// checked by `validateOutfits` and `npc_base.validate`.
 const merc_company_v83_ddl: []const u8 = blk: {
-    const line = tableLine(ddl_v72, "merc_company");
     const cash = ", cbills INTEGER NOT NULL DEFAULT 0";
-    const at = std.mem.indexOf(u8, line, cash).?;
-    break :blk line[0..at] ++ line[at + cash.len ..];
+    const cash_at = std.mem.indexOf(u8, merc_company_v76_ddl, cash).?;
+    const line = merc_company_v76_ddl[0..cash_at] ++ merc_company_v76_ddl[cash_at + cash.len ..];
+    const base_at = std.mem.indexOf(u8, line, merc_company_v76_base_column).?;
+    break :blk line[0..base_at] ++ line[base_at + merc_company_v76_base_column.len ..];
 };
 
 /// The columns schema v83's `merc_company` has, in order: schema v76's but
-/// `cbills`, `home_planet_key` and `ready_day`. The v83 rebuild copies
-/// exactly these.
-const merc_company_v83_columns = "cid, ord, id, archetype_key, commander_first, commander_last, unit_name, faction_key, side, doctrine, founded_day, dissolved_day, logo_key, band_key, understrength_since";
+/// `cbills` and `home_planet_key`. The v83 rebuild copies exactly these.
+const merc_company_v83_columns = "cid, ord, id, archetype_key, commander_first, commander_last, unit_name, faction_key, side, doctrine, founded_day, dissolved_day, logo_key, band_key, understrength_since, ready_day";
 
 /// Every table of schema v82, frozen: schema v81's, then `merc_company_hq`.
 /// `migrateV82ToV83` validates a v82 store against it. Never edited.
@@ -199,10 +199,14 @@ const merc_company_v76_ddl: []const u8 = blk: {
     const keys = ", PRIMARY KEY (cid, id)";
     const at = std.mem.indexOf(u8, line, keys).?;
     break :blk line[0..at] ++
-        ", home_planet_key TEXT NOT NULL CHECK (typeof(home_planet_key)='text' AND length(home_planet_key) > 0)" ++
+        merc_company_v76_base_column ++
         ", ready_day INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295)" ++
         line[at..];
 };
+
+/// Schema v76's `home_planet_key` column definition, as `merc_company_v76_ddl`
+/// holds it; schema v83 drops it.
+const merc_company_v76_base_column = ", home_planet_key TEXT NOT NULL CHECK (typeof(home_planet_key)='text' AND length(home_planet_key) > 0)";
 
 /// Schema v76's `merc_hull_arrival` table (docs/p5d-conflict-world-design.md
 /// §L1): one row per merc hull still travelling to its company's base, in
@@ -726,8 +730,7 @@ const hq_v82_steps = [_][:0]const u8{
 
 /// The schema v82 → v83 steps after the base HQ reconstruction, in order
 /// (`migrateV82ToV83`): `merc_company` rebuilt create–copy–drop–rename
-/// without `cbills`, `home_planet_key` and `ready_day`, rows in stored
-/// order, every other column copied as stored, its index, and the store and
+/// without `cbills` and `home_planet_key`, rows in stored order, every other column copied as stored, its index, and the store and
 /// every campaign at v83.
 const merc_company_v83_steps = [_][:0]const u8{
     std.fmt.comptimePrint("CREATE TABLE merc_company__v83{s}", .{merc_company_v83_ddl["CREATE TABLE IF NOT EXISTS merc_company".len..]}),
@@ -1017,8 +1020,8 @@ pub const Store = struct {
         // v82 → v83: every merc company's base HQ is built from its stored
         // base world, band and cash, its desks staffed from the campaign's
         // retained seed (Zig reconstructions, `migrateV82ToV83`), and
-        // `merc_company` rebuilt without `cbills`, `home_planet_key` and
-        // `ready_day`.
+        // `merc_company` rebuilt without `cbills` and `home_planet_key`;
+        // `ready_day` is copied as stored.
         .{ .from = 82, .to = 83, .table = "merc_company", .column = "", .sql = migrationScript(&merc_company_v83_steps) },
     };
 
@@ -1575,8 +1578,9 @@ pub const Store = struct {
 
     /// Schema v82 → v83, inside `migrate`'s transaction
     /// (docs/p5d-conflict-world-design.md R6b-D6). Schema v83 rebuilds
-    /// `merc_company` without `cbills`, `home_planet_key` and `ready_day`:
-    /// a company's base, cash and ready day are its base HQ's. The source
+    /// `merc_company` without `cbills` and `home_planet_key`: a company's
+    /// base and cash are its base HQ's; its `ready_day` is copied as stored.
+    /// The source
     /// check: the store holds every v82 table and column (`ddl_v82`) and
     /// every v82 index (`index_ddl_v82`), no HQ is a merc company's yet (no
     /// v82 producer founds one), every campaign is at v82, each campaign's
@@ -1607,8 +1611,8 @@ pub const Store = struct {
             defer campaigns.finalize();
             while (try campaigns.next()) try requireV82HqCounterPastIds(db, campaigns.int(0));
         }
-        // The rebuild drops `ready_day`, so the v82 loader's checks on it run
-        // here: an integer campaign day, never before the founding day.
+        // The v82 loader's checks on `ready_day`: an integer campaign day,
+        // never before the founding day.
         {
             const ready = try db.prepare("SELECT count(*) FROM merc_company WHERE typeof(founded_day) <> 'integer' OR founded_day NOT BETWEEN 0 AND 4294967295 OR typeof(ready_day) <> 'integer' OR ready_day NOT BETWEEN 0 AND 4294967295 OR ready_day < founded_day");
             defer ready.finalize();
@@ -3321,7 +3325,7 @@ pub const Store = struct {
 
     // P3e entity split: save and load persistent world merc companies.
     fn saveMercCompanies(self: Store, gs: *GameState, cid: i64) !void {
-        const st = try self.db.prepare("INSERT INTO merc_company VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)");
+        const st = try self.db.prepare("INSERT INTO merc_company VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)");
         defer st.finalize();
         var it = gs.merc_companies.iterator();
         var ord: i64 = 0;
@@ -3343,6 +3347,7 @@ pub const Store = struct {
                 mc.logo_key,
                 mc.band_key,
                 mc.understrength_since,
+                @as(i64, mc.ready_day),
             });
             try st.run();
         }
@@ -3384,7 +3389,7 @@ pub const Store = struct {
 
     fn loadMercCompanies(self: Store, gs: *GameState, cid: i64) !void {
         const alloc = gs.allocator();
-        const st = try self.db.prepare("SELECT id, archetype_key, commander_first, commander_last, unit_name, faction_key, side, doctrine, founded_day, dissolved_day, logo_key, band_key, understrength_since, typeof(understrength_since) IN ('null','integer') FROM merc_company WHERE cid = ?1 ORDER BY ord");
+        const st = try self.db.prepare("SELECT id, archetype_key, commander_first, commander_last, unit_name, faction_key, side, doctrine, founded_day, dissolved_day, logo_key, band_key, understrength_since, typeof(understrength_since) IN ('null','integer'), ready_day, typeof(ready_day)='integer' FROM merc_company WHERE cid = ?1 ORDER BY ord");
         defer st.finalize();
         try st.bindAll(.{cid});
         while (try st.next()) {
@@ -3403,6 +3408,8 @@ pub const Store = struct {
             if (st.int(13) != 1) return error.CorruptSave;
             const understrength_since: ?u32 = if (st.optInt(12)) |day| std.math.cast(u32, day) orelse return error.CorruptSave else null;
             if (understrength_since) |day| if (day > gs.clock.day_index) return error.CorruptSave;
+            // SQLite's integer reader would coerce text or a fraction.
+            if (st.int(15) != 1) return error.CorruptSave;
             const mc: merc_company_mod.MercCompany = .{
                 .id = try toId(types.MercCompanyId, st.int(0)),
                 .archetype_key = archetype_key,
@@ -3417,6 +3424,7 @@ pub const Store = struct {
                 .logo_key = try st.text(10, alloc),
                 .band_key = band.key,
                 .understrength_since = understrength_since,
+                .ready_day = try st.intAs(u32, 14),
             };
             const gop = try gs.merc_companies.getOrPut(alloc, mc.id);
             if (gop.found_existing) return error.CorruptSave;
@@ -7884,8 +7892,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 7195174175511215803), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 2632616091927479597), hash_before);
+    try std.testing.expectEqual(@as(u64, 9092335117037301656), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 16111550720084497463), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -8313,8 +8321,8 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // service requires available, physically local technicians and local pool
     // teams (docs/p2-artillery-operations-design.md,
     // Condition, maintenance, repairs and shared hours).
-    try std.testing.expectEqual(@as(u64, 7195174175511215803), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 2632616091927479597), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 9092335117037301656), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 16111550720084497463), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -10983,6 +10991,7 @@ test "MercCompany save/load round-trip with its lifecycle fields and base HQ cas
         .dissolved_day = 90,
         .logo_key = "ashfall_lancers",
         .band_key = "band_5",
+        .ready_day = 42,
     };
     try gs.merc_companies.put(a, mc1.id, mc1);
     _ = try rivals_m.giveMercCompanyBaseForTest(&gs, mc1.id, "luthien", 3_500_000);
@@ -11073,12 +11082,13 @@ test "merc company understrength_since round-trips null and set; a negative, non
 
 /// A created campaign holding a Periphery company (seeded, or company 1
 /// made one and its base HQ moved to Star's End, the Periphery world the
-/// v76 compatibility base names) and one hull en route to its company's
-/// base; returns that hull.
+/// v76 compatibility base names) with a non-default ready day, and one hull
+/// en route to its company's base; returns that hull.
 fn npcBaseCampaignForTest(gs: *GameState) !types.HullInstanceId {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
-    // Ten days in, inside the first month where its market offers are dated.
+    // Ten days in, inside the first month where its market offers are dated,
+    // so a day before today is a valid founding day.
     for (0..10) |_| gs.clock.advance();
     const companies = gs.merc_companies.values();
     const periphery = for (companies) |*c| {
@@ -11088,13 +11098,14 @@ fn npcBaseCampaignForTest(gs: *GameState) !types.HullInstanceId {
         (try rivals_m.mercCompanyBase(gs, companies[0].id)).planet_key = planet_mod.find("star_s_end").?.key;
         break :blk &companies[0];
     };
+    periphery.ready_day = periphery.founded_day + 5;
     const carrier = companies[if (periphery == &companies[0]) 1 else 0].id;
     const hull = (try rivals_m.mercCompanyHullsForTest(gs, gs.allocator(), carrier))[0];
     try gs.merc_hull_arrivals.put(gs.allocator(), hull, gs.clock.day_index + 20);
     return hull;
 }
 
-test "merc company base HQs, their admins and hull arrivals survive save and load, move the digest, and play on identically" {
+test "merc company base HQs, their admins, ready days and hull arrivals survive save and load, move the digest, and play on identically" {
     // Rules 45, 46, 53, 70; docs/p5d-conflict-world-design.md §L1, R6b.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76201 });
@@ -11120,16 +11131,20 @@ test "merc company base HQs, their admins and hull arrivals survive save and loa
         try std.testing.expectEqual(base.staffRequired().total(), loaded_base.staff_assigned);
         admins += loaded_base.staff_assigned;
     }
+    for (gs.merc_companies.values(), loaded.merc_companies.values()) |c, l| try std.testing.expectEqual(c.ready_day, l.ready_day);
     var posted: usize = 0;
     for (loaded.people.values()) |p| posted += @intFromBool(!p.ownedByPlayer() and p.posted_hq != .none);
     try std.testing.expectEqual(admins, posted);
     try std.testing.expectEqual(gs.merc_hull_arrivals.get(hull).?, loaded.merc_hull_arrivals.get(hull).?);
 
-    // A base's world, cash and an admin's posting move the digest.
+    // A base's world, cash, a ready day and an admin's posting move the
+    // digest.
     const hash = digest.stateHash(&gs);
     const base = try rivals_m.mercCompanyBase(&gs, gs.merc_companies.keys()[0]);
     try expectChangeMovesDigestForTest(&gs, hash, &base.planet_key, if (std.mem.eql(u8, base.planet_key, "tharkad")) "skye" else "tharkad");
     try expectChangeMovesDigestForTest(&gs, hash, &base.funds, base.funds + 1);
+    const company = &gs.merc_companies.values()[0];
+    try expectChangeMovesDigestForTest(&gs, hash, &company.ready_day, company.ready_day + 1);
     const admin = for (gs.people.values()) |*p| {
         if (!p.ownedByPlayer() and p.posted_hq != .none) break p;
     } else return error.TestUnexpectedResult;
@@ -11154,7 +11169,7 @@ test "merc company base HQs, their admins and hull arrivals survive save and loa
     try expectCurrentRoundTripForTest(store, &loaded);
 }
 
-test "a broken merc company base HQ or hull arrival is refused as corrupt with the store unchanged, and a retuned base facility level still loads" {
+test "a broken merc company base HQ, ready day or hull arrival is refused as corrupt with the store unchanged, and a retuned base facility level still loads" {
     // Rules 47, 50, 51, 70; docs/p5d-conflict-world-design.md §L1, R6b
     // (evidence: load refuses a base on no world, a base off its faction, a
     // company with no base or two, a base out of its band's shape, and a
@@ -11183,6 +11198,8 @@ test "a broken merc company base HQ or hull arrival is refused as corrupt with t
         .{ .name = "a base HQ holding stock", .sql = try std.fmt.bufPrintZ(&sql[7], "INSERT INTO stock (cid, owner_kind, owner_id, ord, key, qty) SELECT cid, 'hq', id, 0, 'mlas', 1 FROM hq WHERE id = {d}", .{owner_hq}) },
         .{ .name = "a merc company with no HQ", .sql = try std.fmt.bufPrintZ(&sql[8], "DELETE FROM merc_company_hq WHERE hq_id = {d}", .{owner_hq}) },
         .{ .name = "a merc company with a second HQ", .sql = try std.fmt.bufPrintZ(&sql[9], "INSERT INTO hq SELECT cid, (SELECT max(ord) + 1 FROM hq), 4000000, name, tier, planet, staff_assigned, upkeep, funds FROM hq WHERE id = {d}; INSERT INTO merc_company_hq SELECT cid, 4000000, merc_company_id FROM merc_company_hq WHERE hq_id = {d}; UPDATE meta SET value = 4000001 WHERE key = 'next_hq_id'", .{ owner_hq, owner_hq }) },
+        .{ .name = "a ready day before the founding day", .sql = "UPDATE merc_company SET founded_day = 5, ready_day = 4 WHERE ord = 0" },
+        .{ .name = "a negative ready day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET ready_day = -1 WHERE ord = 0" },
         .{ .name = "an arrival for no hull", .sql = "PRAGMA foreign_keys=OFF; UPDATE merc_hull_arrival SET hull_instance_id = 4000000" },
         .{ .name = "an arrival for a hull of none", .sql = "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; UPDATE merc_hull_arrival SET hull_instance_id = 0" },
         .{ .name = "an arrival for a faction's hull", .sql = try std.fmt.bufPrintZ(&sql[1], "UPDATE merc_hull_arrival SET hull_instance_id = {d}", .{@intFromEnum(faction_hull)}) },
@@ -11191,7 +11208,9 @@ test "a broken merc company base HQ or hull arrival is refused as corrupt with t
         .{ .name = "a negative arrival day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_hull_arrival SET arrive_day = -1" },
         .{ .name = "an arrival out of its order", .sql = "UPDATE merc_hull_arrival SET ord = 5" },
         // Values SQLite's integer and text readers would coerce into a
-        // valid-looking ordinal, hull or day (rule 47).
+        // valid-looking day, ordinal or hull (rule 47).
+        .{ .name = "a text ready day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET founded_day = 0, ready_day = 'soon' WHERE ord = 0" },
+        .{ .name = "a fractional ready day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET founded_day = 0, ready_day = 0.5 WHERE ord = 0" },
         .{ .name = "a text arrival ordinal", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_hull_arrival SET ord = 'first'" },
         .{ .name = "a fractional arrival ordinal", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_hull_arrival SET ord = 0.5" },
         .{ .name = "a fractional arrival hull", .sql = "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; UPDATE merc_hull_arrival SET hull_instance_id = hull_instance_id + 0.5" },
@@ -11228,6 +11247,7 @@ test "a broken merc company base HQ or hull arrival is refused as corrupt with t
     var tamper: [256:0]u8 = undefined;
     for ([_][:0]const u8{
         try std.fmt.bufPrintZ(&tamper, "INSERT INTO merc_hull_arrival SELECT cid, ord + 1, hull_instance_id, arrive_day FROM merc_hull_arrival", .{}),
+        "UPDATE merc_company SET ready_day = 4294967296 WHERE ord = 0",
         "UPDATE merc_hull_arrival SET arrive_day = 'soon'",
     }) |statement| try std.testing.expectError(error.ConstraintViolation, store.db.exec(statement));
     try expectCurrentRoundTripForTest(store, &gs);
@@ -15053,11 +15073,12 @@ fn stripNewsForTest(gs: *GameState) void {
 }
 
 /// Make a campaign the shape a format before schema v76 reconstructs: each
-/// merc company's base HQ on its faction's `npc_base.compatibilityBase`, and
-/// no hull en route.
+/// merc company's base HQ on its faction's `npc_base.compatibilityBase`,
+/// ready from its founding day, and no hull en route.
 fn stripNpcBasesForTest(gs: *GameState) void {
-    for (gs.merc_companies.values()) |company| {
+    for (gs.merc_companies.values()) |*company| {
         (rivals_m.mercCompanyBase(gs, company.id) catch unreachable).planet_key = npc_base.compatibilityBase(company.faction_key).?.key;
+        company.ready_day = company.founded_day;
     }
     gs.merc_hull_arrivals.clearRetainingCapacity();
 }
@@ -15150,7 +15171,7 @@ fn stripNpcCrewsForTest(gs: *GameState) void {
 /// Rewrite a current store into the genuine v82 format: each merc company's
 /// base HQ folded back into its `merc_company` row as the frozen v82 DDL
 /// defines it (`cbills` its funds, `home_planet_key` its world, `ready_day`
-/// its founding day), rows in stored order; every merc company's HQ and
+/// its own), rows in stored order; every merc company's HQ and
 /// every person posted to one gone with their facility, stock, skill,
 /// award, ability, injury and owner rows; the remaining `hq` and `person`
 /// rows renumbered in stored order; and version 82 on the store and every
@@ -15162,7 +15183,7 @@ fn downgradeToV82ForTest(db: sqlite.Db) !void {
     try db.exec(comptime std.fmt.comptimePrint("CREATE TABLE merc_company__v82{s}", .{tableLine(ddl_v82, "merc_company")["CREATE TABLE IF NOT EXISTS merc_company".len..]}));
     try db.exec(
         \\INSERT INTO merc_company__v82 (cid, ord, id, archetype_key, commander_first, commander_last, unit_name, faction_key, side, doctrine, cbills, founded_day, dissolved_day, logo_key, band_key, understrength_since, home_planet_key, ready_day)
-        \\  SELECT m.cid, m.ord, m.id, m.archetype_key, m.commander_first, m.commander_last, m.unit_name, m.faction_key, m.side, m.doctrine, h.funds, m.founded_day, m.dissolved_day, m.logo_key, m.band_key, m.understrength_since, h.planet, m.founded_day
+        \\  SELECT m.cid, m.ord, m.id, m.archetype_key, m.commander_first, m.commander_last, m.unit_name, m.faction_key, m.side, m.doctrine, h.funds, m.founded_day, m.dissolved_day, m.logo_key, m.band_key, m.understrength_since, h.planet, m.ready_day
         \\  FROM merc_company m JOIN merc_company_hq o ON o.cid = m.cid AND o.merc_company_id = m.id JOIN hq h ON h.cid = o.cid AND h.id = o.hq_id
         \\  ORDER BY m.rowid;
         \\DROP TABLE merc_company;
@@ -15450,14 +15471,17 @@ fn downgradeToV71ForTest(db: sqlite.Db) !void {
 /// reconstructs, checked the same way (every merc company's HQ with its
 /// facility and stock rows, and every person posted to one with their
 /// child and owner rows); the schema v83 columns of every `merc_company`
-/// row; from before v74 the schema v73 columns of every `contract` row and,
+/// row (from before v76 all but `ready_day`, which v76 reconstructs); from
+/// before v74 the schema v73 columns of every `contract` row and,
 /// where the table exists, every `conflict` row; and `personage_columns` of
 /// every personage row.
 fn sourceRowsFingerprintForTest(db: sqlite.Db, comptime personage_columns: []const u8, comptime from: u32) !u64 {
     var hash = std.hash.Wyhash.init(0);
     var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer scratch.deinit();
-    try hashColumnsForTest(db, &hash, "merc_company", merc_company_v83_columns);
+    const ready = ", ready_day";
+    comptime std.debug.assert(std.mem.endsWith(u8, merc_company_v83_columns, ready));
+    try hashColumnsForTest(db, &hash, "merc_company", if (from < 76) merc_company_v83_columns[0 .. merc_company_v83_columns.len - ready.len] else merc_company_v83_columns);
     if (from < 74) {
         try hashColumnsForTest(db, &hash, "contract", contract_v73_columns);
         if (try countForTest(db, "SELECT count(*) FROM sqlite_master WHERE name = 'conflict'") > 0) try hashColumnsForTest(db, &hash, "conflict", conflict_v73_columns);
@@ -15600,7 +15624,7 @@ fn countForTest(db: sqlite.Db, sql: [:0]const u8) !i64 {
 /// (`sourceRowsFingerprintForTest`); the reconstruction holds (every merc
 /// company's base HQ and its admins as `rebuildNpcBasesForTest` builds
 /// them, which `gs` takes on last, in `merc_company_hq` with its index and
-/// keys, `merc_company` without `cbills`, `home_planet_key` and
+/// keys, `merc_company` without `cbills` and `home_planet_key` but with
 /// `ready_day`, and the HQ and person counters past them; from before v81 every
 /// undissolved merc company's crews as `crewV81` hires them, which `gs`
 /// takes on, in `merc_company_person` with its index and keys and
@@ -15744,11 +15768,12 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     // Every merc company, dissolved ones included, owns one base HQ: the
     // HQ owner table holds one row per company, with its index and its keys
     // to `hq` and `merc_company`; the HQ counter moved past them; and
-    // `merc_company` holds no cash, base or ready day.
+    // `merc_company` holds no cash or base but keeps its ready day.
     try std.testing.expectEqual(companies, try countForTest(raw, "SELECT count(*) FROM merc_company_hq"));
     try std.testing.expectEqual(companies, try countForTest(raw, "SELECT count(DISTINCT merc_company_id) FROM merc_company_hq"));
     try std.testing.expectEqual(@as(i64, next_hq_before) + companies, try countForTest(raw, try std.fmt.bufPrintZ(&counter_sql, "SELECT value FROM meta WHERE cid = {d} AND key = 'next_hq_id'", .{gs.campaign_id})));
-    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM pragma_table_info('merc_company') WHERE name IN ('cbills', 'home_planet_key', 'ready_day')"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM pragma_table_info('merc_company') WHERE name IN ('cbills', 'home_planet_key')"));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM pragma_table_info('merc_company') WHERE name = 'ready_day'"));
     try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_merc_company_hq_cid'"));
     try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(DISTINCT id) FROM pragma_foreign_key_list('merc_company_hq') WHERE \"table\" IN ('hq', 'merc_company')"));
     try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_merc_company_person_cid'"));
@@ -15767,11 +15792,12 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     if (from < 75) try std.testing.expectEqual(try countForTest(raw, "SELECT count(*) FROM campaign"), try countForTest(raw, "SELECT count(*) FROM meta WHERE key = 'next_news_id' AND value = 1"));
     try std.testing.expectEqual(try countForTest(raw, "SELECT count(*) FROM campaign"), try countForTest(raw, "SELECT count(*) FROM meta WHERE key = 'next_news_id'"));
     // From before v76, every company's base HQ stands on its faction's
-    // compatibility base, and no hull is en route.
+    // compatibility base, it is ready from its founding day, and no hull is
+    // en route.
     try std.testing.expectEqual(companies, try countForTest(raw, "SELECT count(*) FROM merc_company"));
     if (from < 76) for (gs.merc_companies.values()) |company| {
         var sql: [256:0]u8 = undefined;
-        const query = try std.fmt.bufPrintZ(&sql, "SELECT count(*) FROM hq h JOIN merc_company_hq o ON o.cid = h.cid AND o.hq_id = h.id WHERE o.merc_company_id = {d} AND h.planet = '{s}'", .{ @intFromEnum(company.id), npc_base.compatibilityBase(company.faction_key).?.key });
+        const query = try std.fmt.bufPrintZ(&sql, "SELECT count(*) FROM hq h JOIN merc_company_hq o ON o.cid = h.cid AND o.hq_id = h.id JOIN merc_company m ON m.cid = o.cid AND m.id = o.merc_company_id WHERE o.merc_company_id = {d} AND h.planet = '{s}' AND m.ready_day = m.founded_day", .{ @intFromEnum(company.id), npc_base.compatibilityBase(company.faction_key).?.key });
         try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, query));
     };
     try std.testing.expectEqual(@as(i64, if (from < 76) 0 else arrivals_before), try countForTest(raw, "SELECT count(*) FROM merc_hull_arrival"));
@@ -16115,6 +16141,96 @@ test "a v82 store's base HQs stand on each company's stored base world at its ba
     }
 }
 
+test "a v82 company ready after its founding day keeps its ready day at v83 under a fault at every step and a clean reopen, is not ready before it, shows the same ETA, and saves, loads and plays on as its never-migrated twin" {
+    // docs/p5d-conflict-world-design.md R6b.1 (amendment a1); rule 51. v82
+    // admits a `ready_day` after `founded_day` (`npc_base.validate`), so the
+    // rebuild copies it as stored.
+    const commands = @import("../sim/commands.zig");
+    const queries = @import("../sim/queries.zig");
+    // The provoked failures are expected; keep their warnings out of stderr.
+    const saved_log_level = std.testing.log_level;
+    std.testing.log_level = .err;
+    defer std.testing.log_level = saved_log_level;
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 83105 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    const today = gs.clock.day_index;
+    try std.testing.expect(today < 4);
+    const late = &gs.merc_companies.values()[0];
+    const late_id = late.id;
+    try std.testing.expectEqual(@as(u32, 0), late.founded_day);
+    late.ready_day = 5;
+    const prompt = gs.merc_companies.values()[1];
+    try std.testing.expectEqual(prompt.founded_day, prompt.ready_day);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const readyLine = struct {
+        fn line(all: []const []const u8) ![]const u8 {
+            for (all) |l| if (std.mem.startsWith(u8, l, "  ready ")) return l;
+            return error.TestUnexpectedResult;
+        }
+    }.line;
+    // The sheet's line before migration: the ETA of its ready day.
+    const ready_before = try readyLine(try queries.mercCompanyDetail(a, &gs, late_id));
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "  ready       {s}", .{try clock_mod.etaText(a, 5, today)}), ready_before);
+
+    const raw = try sqlite.Db.open(":memory:");
+    defer raw.close();
+    try saveAsNewForTest(try Store.fromDb(raw), &gs);
+    try rebuildNpcBasesForTest(&gs);
+    try downgradeToV82ForTest(raw);
+    var late_sql: [96:0]u8 = undefined;
+    const late_ready = try std.fmt.bufPrintZ(&late_sql, "SELECT ready_day FROM merc_company WHERE id = {d} AND founded_day = 0", .{@intFromEnum(late_id)});
+    var prompt_sql: [96:0]u8 = undefined;
+    const prompt_ready = try std.fmt.bufPrintZ(&prompt_sql, "SELECT count(*) FROM merc_company WHERE id = {d} AND ready_day = founded_day", .{@intFromEnum(prompt.id)});
+    try std.testing.expectEqual(@as(i64, 5), try countForTest(raw, late_ready));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, prompt_ready));
+
+    // A fault before any step leaves the v82 store as it was, ready day
+    // included.
+    const fixture = try databaseFingerprintForTest(raw);
+    const steps = Store.migrationStepCount(82);
+    for (0..steps) |step| {
+        errdefer std.debug.print("migration fault before step {d}\n", .{step});
+        try std.testing.expectError(error.SqliteError, Store.fromDbFaulting(raw, step));
+        try std.testing.expectEqual(fixture, try databaseFingerprintForTest(raw));
+        try std.testing.expectEqual(@as(i64, 82), try countForTest(raw, "SELECT value FROM setting WHERE key = 'schema_version'"));
+        try std.testing.expectEqual(@as(i64, 5), try countForTest(raw, late_ready));
+    }
+
+    // A clean reopen migrates both values unchanged.
+    const store = try Store.fromDb(raw);
+    try std.testing.expectEqual(@as(i64, schema_version), store.getSetting("schema_version", 0));
+    try std.testing.expectEqual(@as(i64, 5), try countForTest(raw, late_ready));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, prompt_ready));
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    const migrated = loaded.merc_companies.get(late_id).?;
+    try std.testing.expectEqual(@as(u32, 5), migrated.ready_day);
+    try std.testing.expect(!npc_base.readyOn(migrated, 4));
+    try std.testing.expect(npc_base.readyOn(migrated, 5));
+    try std.testing.expectEqual(prompt.founded_day, loaded.merc_companies.get(prompt.id).?.ready_day);
+    try std.testing.expectEqualStrings(ready_before, try readyLine(try queries.mercCompanyDetail(a, &loaded, late_id)));
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+
+    // Both play on past its ready day and a month start identically.
+    for ([_]*GameState{ &gs, &loaded }) |g| {
+        var firsts: usize = 0;
+        while (firsts < 1 or g.clock.day_index < 5) {
+            try @import("../sim/tick.zig").clearHolds(g);
+            _ = try commands.execute(g, .{ .advance_days = 1 });
+            if (g.clock.date.day == 1) firsts += 1;
+        }
+    }
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqualStrings("  ready       {g}ready{/}", try readyLine(try queries.mercCompanyDetail(a, &loaded, late_id)));
+    try store.save(&loaded);
+    try expectCurrentRoundTripForTest(store, &loaded);
+}
+
 test "a malformed or mixed-version v82 store, and stores outside v71..v83, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 83104 });
     defer gs.deinit();
@@ -16450,7 +16566,8 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     try std.testing.expectEqualStrings(ddl_v81 ++ "\n" ++ merc_company_hq_v82_ddl, ddl_v82);
     try std.testing.expectEqualStrings(index_ddl_v81 ++ "\n" ++ merc_company_hq_v82_index_ddl, index_ddl_v82);
     // Schema v83 is v82 line for line, but for `merc_company`, whose v83
-    // definition is v72's without `cbills`, and keeps every v82 index.
+    // definition is v76's without `cbills` and `home_planet_key`, and keeps
+    // every v82 index.
     try std.testing.expectEqualStrings(index_ddl_v82, index_ddl);
     var v82_lines = std.mem.splitScalar(u8, ddl_v82, '\n');
     var v83_lines = std.mem.splitScalar(u8, ddl, '\n');
@@ -16462,12 +16579,12 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     try std.testing.expectEqual(@as(?[]const u8, null), v83_lines.next());
     try std.testing.expectEqualStrings(merc_company_v83_ddl, comptime tableLine(ddl, "merc_company"));
     try std.testing.expectEqualStrings(merc_company_v76_ddl, comptime tableLine(ddl_v82, "merc_company"));
-    const v72_merc_company = comptime tableLine(ddl_v72, "merc_company");
     const cash = ", cbills INTEGER NOT NULL DEFAULT 0";
-    try std.testing.expectEqual(v72_merc_company.len - cash.len, merc_company_v83_ddl.len);
+    try std.testing.expectEqual(merc_company_v76_ddl.len - cash.len - merc_company_v76_base_column.len, merc_company_v83_ddl.len);
     try std.testing.expect(std.mem.indexOf(u8, merc_company_v83_ddl, "cbills") == null);
     try std.testing.expect(std.mem.indexOf(u8, merc_company_v83_ddl, "home_planet_key") == null);
-    try std.testing.expect(std.mem.indexOf(u8, merc_company_v83_ddl, "ready_day") == null);
+    const ready = ", ready_day INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295), PRIMARY KEY (cid, id)";
+    try std.testing.expect(std.mem.indexOf(u8, merc_company_v83_ddl, ready) != null);
     // Schema v76 is v75 line for line, but for `merc_company`, whose v76
     // definition is v75's with the base and ready day before its keys, and
     // adds `merc_hull_arrival` and its index.

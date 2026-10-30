@@ -1334,10 +1334,10 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 
 -- merc_company: world mercenary company entities (P3e entity split, §8).
 -- Identity record for an independent merc outfit operating in the same theatre as the player.
--- Seeded at campaign creation and founded as replacements. Its base, cash
--- and ready day are not stored here (v83): its base is its one HQ
--- (merc_company_hq), its cash that HQ's `hq.funds`, and it musters from
--- its founding day.
+-- Seeded at campaign creation and founded as replacements. Its base and
+-- cash are not stored here (v83): its base is its one HQ (merc_company_hq),
+-- its cash that HQ's `hq.funds`.
+-- npc_base.validate also refuses a ready_day before founded_day.
 --
 -- Migration v75 → v76: v75 has no home_planet_key or ready_day. The table is
 -- rebuilt create–copy–drop–rename in stored order (merc_company_roster's
@@ -1353,7 +1353,9 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 -- next_hq_id past them); a company of an unknown band, cbills not stored as
 -- an integer, or a base naming no world or a world not of its faction is
 -- CorruptStore. The table is then rebuilt create–copy–drop–rename in stored
--- order without cbills, home_planet_key and ready_day. Once the chain
+-- order without cbills and home_planet_key, ready_day copied as stored (the
+-- source check refuses a ready_day not an integer day in 0..u32 or before
+-- founded_day as CorruptStore). Once the chain
 -- reaches the current format, every undissolved company's base HQ desks are
 -- staffed from a fresh generator on the campaign's retained seed
 -- (`desksV83`): each admin's person rows, its merc_company_person row, its
@@ -1369,11 +1371,12 @@ CREATE TABLE merc_company (
     faction_key      TEXT    NOT NULL DEFAULT '',       -- -> factions catalog
     side             TEXT    NOT NULL DEFAULT 'employer', -- FactionSide tag
     doctrine         TEXT    NOT NULL DEFAULT 'cautious', -- RivalDoctrine tag
-    founded_day      INTEGER NOT NULL DEFAULT 0,        -- day_index founded (0 = pre-campaign); it musters from this day
+    founded_day      INTEGER NOT NULL DEFAULT 0,        -- day_index founded (0 = pre-campaign)
     dissolved_day    INTEGER NOT NULL DEFAULT 0,        -- 0 = active; nonzero = day_index dissolved
     logo_key         TEXT    NOT NULL DEFAULT '',       -- logo basename; '' legacy
     band_key         TEXT    NOT NULL,                  -- -> data/tables/merc_bands.zon; unknown = CorruptSave (v68)
     understrength_since INTEGER CHECK (understrength_since IS NULL OR (typeof(understrength_since)='integer' AND understrength_since BETWEEN 0 AND 4294967295)), -- day_index first found below its band's line; NULL = at its line; > campaign.day = CorruptSave (v69)
+    ready_day        INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295), -- day_index it can first muster; >= founded_day (v76)
     PRIMARY KEY (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
 );

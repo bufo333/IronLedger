@@ -203,11 +203,11 @@ A package has one primary invariant or subsystem outcome.
   draw, the dissolution rule) with no NPC ledger row; its desks are staffed
   by the company's own admins hired at seed, founding and each monthly pass,
   and the staffing refresh derives every HQ from its own outfit's postings;
-  a dissolved company keeps its base, inert; `cbills`, `home_planet_key` and
-  `ready_day` are gone; reach (60 ly from the base HQ's world) and arrival
-  are unchanged; schema v83 with a chained v71–v82 → v83 migration founding
-  each base HQ from the stored base and cash and staffing its desks from the
-  retained seed.
+  a dissolved company keeps its base, inert; `cbills` and `home_planet_key`
+  are gone and `ready_day` stays; reach (60 ly from the base HQ's world) and
+  arrival are unchanged; schema v83 with a chained v71–v82 → v83 migration
+  founding each base HQ from the stored base and cash, keeping each stored
+  ready day, and staffing its desks from the retained seed.
 - [ ] P5d R6b.2 NPC board and delivery: reach is its board and arrival the
   player's delivery; `npc_base.zig`, `merc_hull_arrivals` and
   `npc_market_reach_ly` go. Needs R6b.1.

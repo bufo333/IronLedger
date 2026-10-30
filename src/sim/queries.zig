@@ -7176,7 +7176,7 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     const location = try npc_base.currentWorld(gs, id);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  base        {s}", .{(try npc_base.companyBase(gs, id)).name}));
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  location    {s}", .{location.name}));
-    const ready: []const u8 = if (npc_base.readyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.founded_day, today);
+    const ready: []const u8 = if (npc_base.readyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.ready_day, today);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  ready       {s}", .{ready}));
     try lines.append(alloc, "");
     // Lifecycle.
@@ -7286,7 +7286,7 @@ test "leaderboard: row per company, sorted by its base HQ's cash desc, active/di
     try std.testing.expect(found_faction);
 }
 
-test "mercCompanyDetail shows its base HQ's world and cash, location and ready from its founding day, tags a hull en route with its arrival, and the leaderboard owns-counts it but fields none of it" {
+test "mercCompanyDetail shows its base HQ's world and cash, location and ready day, tags a hull en route with its arrival, and the leaderboard owns-counts it but fields none of it" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 43 });
     defer gs.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -7296,7 +7296,7 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready f
     for (0..10) |_| gs.clock.advance();
     const today = gs.clock.day_index;
     const id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today });
+    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today, .ready_day = today + 4 });
     _ = try rivals_m.giveMercCompanyBaseForTest(&gs, id, "luthien", 1_250_000);
     const home: types.HullInstanceId = @enumFromInt(1);
     const travelling: types.HullInstanceId = @enumFromInt(2);
@@ -7316,8 +7316,7 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready f
     }.line;
     try std.testing.expect(has(lines, "base        Luthien"));
     try std.testing.expect(has(lines, "location    Luthien"));
-    // A company musters from its founding day.
-    try std.testing.expect(has(lines, "ready       {g}ready{/}"));
+    try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "ready       {s}", .{try clock_mod.etaText(a, today + 4, today)})));
     try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "treasury    {s}", .{try money(a, 1_250_000)})));
     try std.testing.expect(has(lines, try std.fmt.allocPrint(a, "LCT-1V {{a}}(en route, arrives {s}){{/}}", .{try clock_mod.etaText(a, today + 7, today)})));
     try std.testing.expect(!has(lines, "SHD-2H {a}(en route"));
@@ -7327,7 +7326,7 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready f
     try std.testing.expectEqualStrings("2", rows[0].cells[7]);
     try std.testing.expectEqualStrings(try moneyShort(a, chassis_mod.find("SHD-2H").?.bv), rows[0].cells[8]);
 
-    // On its day the hull arrives.
+    // On its days the hull arrives and the company is ready.
     for (0..7) |_| gs.clock.advance();
     const later = try mercCompanyDetail(a, &gs, id);
     try std.testing.expect(has(later, "ready       {g}ready{/}"));

@@ -819,8 +819,7 @@ and the TUI:
   row carries a `LeaderboardRow.id` the Desk Reports hub uses to open the
   detail sheet)
 - `mercCompanyDetail(id)` (read-only lines: identity, base (the base HQ's
-  world), location and ready day — "ready" from the founding day, or its
-  date — lifecycle, treasury (the base HQ's funds), fieldable BV of
+  world), location and ready day — "ready" or its date — lifecycle, treasury (the base HQ's funds), fieldable BV of
   crewed units tagged `(under strength)` below the band's line, hull roster
   with each hull still travelling to the base tagged `(en route, arrives …)`
   and each unit's crew and its state — `fit`, `wounded`, `unavailable` or

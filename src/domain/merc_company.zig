@@ -48,6 +48,10 @@ pub const MercCompany = struct {
     /// pass: the granularity is one month. Never later than the campaign day
     /// (docs/p5d-conflict-world-design.md §L7, §J).
     understrength_since: ?u32 = null,
+    /// First campaign day the company can muster: 0 for a seeded company, its
+    /// founding day for a replacement; never before `founded_day`
+    /// (docs/p5d-conflict-world-design.md §A "ready_day").
+    ready_day: u32 = 0,
 };
 
 test "MercCompany defaults" {
@@ -62,4 +66,5 @@ test "MercCompany defaults" {
     try std.testing.expectEqualStrings("", mc.logo_key);
     try std.testing.expectEqualStrings("", mc.band_key);
     try std.testing.expectEqual(@as(?u32, null), mc.understrength_since);
+    try std.testing.expectEqual(@as(u32, 0), mc.ready_day);
 }

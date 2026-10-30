@@ -184,8 +184,8 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 /// .rivals; docs/p5d-conflict-world-design.md §L1), so identities, bands and
 /// pools do not depend on it. Each company's base HQ stands there
 /// (`rivals.prepareMercCompanyBaseHq`, R6b-D1), under the next HQ ids in
-/// company-id order, holding its band's `capital_cbills` (R6b-D4). The
-/// eligible
+/// company-id order, holding its band's `capital_cbills` (R6b-D4). Every
+/// seeded company's `ready_day` is 0. The eligible
 /// logo pool is the sorted catalog minus gs.player_logo_key (if any).
 /// Each unit_name is `merc_identity.unitName` over the names seeded before it,
 /// so seeded names are distinct (ignoring ASCII case) without an extra draw.
@@ -819,7 +819,7 @@ test "seedMercCompanies bases every company on a world of its own faction, Perip
             for (gs.merc_companies.values(), &out) |company, *key| {
                 const world = try npc_base.companyBase(&gs, company.id);
                 try std.testing.expectEqualStrings(company.faction_key, world.faction);
-                try std.testing.expectEqual(@as(u32, 0), company.founded_day);
+                try std.testing.expectEqual(@as(u32, 0), company.ready_day);
                 if (std.mem.eql(u8, company.faction_key, "PER")) periphery.* = true;
                 key.* = world.key; // static catalog memory
             }

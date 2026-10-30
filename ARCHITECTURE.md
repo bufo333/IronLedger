@@ -1451,8 +1451,8 @@ naming a band no row has is refused as `CorruptSave`.
 company, dissolved ones included, owns exactly one HQ of its outfit, its
 **base HQ** (`rivals.mercCompanyBaseHq`, the first HQ of its outfit; docs/p5d-conflict-world-design.md
 §L1, P3, R6b). The base HQ is the only record of where the company is based
-and what it holds: no base world, cash or ready day is stored on
-`MercCompany`. It stands on a world of the company's own faction (a
+and what it holds: no base world or cash is stored on `MercCompany`. It
+stands on a world of the company's own faction (a
 Periphery company's is a Periphery world), drawn by `npc_base.drawBase` on
 `.rivals`, industry-weighted like the starter HQ — at seed in a second pass
 after every company's identity, band and pool draws, and for a replacement
@@ -1479,8 +1479,10 @@ of the HQ's own outfit posted there, so understaffing degrades an NPC base
 exactly as it does the player's. A dissolved company's people are released,
 so its base HQ ends unstaffed and stays with it, inert, its cash kept
 (R6b-D5). The company's current world (`npc_base.currentWorld`) is derived,
-never stored: the base HQ's world, because no NPC company moves yet. A
-company musters from its founding day (`npc_base.readyOn`).
+never stored: the base HQ's world, because no NPC company moves yet.
+`MercCompany.ready_day`, the first day it can muster (`npc_base.readyOn`),
+is 0 for a seeded company and the founding day for a replacement, and never
+before `founded_day`.
 
 Market reach and hull arrival are interim until R6b.2 replaces them with the
 HQ's board and the player's delivery. Every NPC hull purchase — the monthly
@@ -1856,8 +1858,8 @@ and their `cid` indexes, `ddl_v79` and `index_ddl_v79` are v78's without
 v79's plus `merc_company_person` and its `cid` index, `ddl_v81` and
 `index_ddl_v81` are v80's unchanged, `ddl_v82` and `index_ddl_v82` are
 v81's plus `merc_company_hq` and its `cid` index, and the current `ddl` is
-v82's with `merc_company` in its v83 definition (v72's without `cbills`;
-no `home_planet_key` or `ready_day`) and `index_ddl` v82's unchanged.
+v82's with `merc_company` in its v83 definition (v76's without `cbills`
+and `home_planet_key`; `ready_day` kept) and `index_ddl` v82's unchanged.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -1981,8 +1983,10 @@ no `home_planet_key` or `ready_day`) and `index_ddl` v82's unchanged.
 - **v82 → v83** (`migrateV82ToV83`; docs/p5d-conflict-world-design.md
   R6b-D6). The source check: every v82 table and column (`ddl_v82`), every
   v82 index (`index_ddl_v82`), no `merc_company_hq` row (no v82 producer
-  founds another outfit's HQ), only v82 campaigns, and each campaign's
-  `next_hq_id` past every HQ id it holds, live or retired. Then per
+  founds another outfit's HQ), only v82 campaigns, each campaign's
+  `next_hq_id` past every HQ id it holds, live or retired, and every
+  company's `founded_day` and `ready_day` integer days in 0..`u32` with
+  `ready_day >= founded_day`. Then per
   campaign, per company in id order, dissolved ones included, the base HQ
   `rivals.prepareMercCompanyBaseHq` founds on its stored `home_planet_key`
   at the current band data's tier and facilities, holding its stored
@@ -1990,9 +1994,9 @@ no `home_planet_key` or `ready_day`) and `index_ddl` v82's unchanged.
   rows after the campaign's existing ones and `next_hq_id` past them (a
   company of an unknown band, cash not stored as an integer, a base naming
   no world or a world not of its faction, or a counter that would overflow
-  is `CorruptStore`). `merc_company` is rebuilt without `cbills`,
-  `home_planet_key` and `ready_day`, rows in stored order, and every
-  campaign and the store set to 83. The desk reconstruction then staffs
+  is `CorruptStore`). `merc_company` is rebuilt without `cbills` and
+  `home_planet_key`, rows in stored order, `ready_day` and every other
+  column copied as stored, and every campaign and the store set to 83. The desk reconstruction then staffs
   every undissolved company's base HQ desks as a seeded company does,
   drawing on `.rivals` of a fresh generator from the campaign's retained
   seed (the campaign's own streams untouched), with their `person`,
@@ -2065,15 +2069,16 @@ lenient reads. Themes and what they draw are in docs/tui.md "Rendering".
 **Merc-company bases and hull arrivals are saved.** From schema 83 a
 company's base is its base HQ, saved through the `hq`, `hq_facility` and
 `merc_company_hq` rows every HQ uses, and its admins through `person` and
-`merc_company_person`; `merc_company` holds no base, cash or ready day
-(schemas 76 to 82 held `home_planet_key` and `ready_day` there, and every
-schema before 83 `cbills`). `merc_hull_arrival` (schema 76) holds one row per
+`merc_company_person`; `merc_company` holds no base or cash (schemas 76 to
+82 held `home_planet_key` there, and every schema before 83 `cbills`). From
+schema 76 `merc_company` holds each company's `ready_day` (a campaign day),
+and `merc_hull_arrival` one row per
 hull still travelling to its company's base (ordinal, hull id, arrival day;
 `(cid, hull_instance_id)` and `(cid, ord)` unique, a foreign key to
 `hull_instance`). The loader refuses a non-integer or out-of-range day, an
 ordinal other than the row's position and a duplicate hull; the base HQ's
 shape is checked with the owners (`validateOutfits`), and
-`npc_base.validate` refuses an arrival for an unknown hull, a hull no merc
+`npc_base.validate` refuses a `ready_day` before `founded_day` and an arrival for an unknown hull, a hull no merc
 company owns, one that is the hull of no unit of its owner, or one of a
 dissolved company.
 
