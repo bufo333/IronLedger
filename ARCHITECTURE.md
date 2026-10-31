@@ -2022,7 +2022,9 @@ and the current `ddl` and `index_ddl` are v83's without
   v83 index (`index_ddl_v83`), only v83 campaigns, and every
   `merc_hull_arrival` row one the v83 loader accepts — each value stored as
   an integer in range, a campaign's ordinals 0, 1, 2, … — naming a hull a
-  merc company owns, undissolved, that is the hull of one of its units. It
+  merc company owns, undissolved, that is the hull of one of its units; and
+  no listing on a live merc company HQ, as the v83 loader refused (v84's
+  board check would accept one on an undissolved company's base). It
   drops `merc_hull_arrival` with its index and sets every campaign and the
   store to 84. The reconstruction is the documented compatibility value
   R6b-D7: each hull an arrival named is fieldable from the migration, as the

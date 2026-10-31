@@ -1702,7 +1702,9 @@ pub const Store = struct {
     /// at v83, and every arrival row is one the v83 loader accepts (each
     /// value stored as an integer, the ordinals of a campaign's rows 0, 1,
     /// 2, …) and names a hull a merc company owns, undissolved, that is the
-    /// hull of one of that company's units; otherwise `CorruptStore`. Then
+    /// hull of one of that company's units, and no listing's live HQ is a
+    /// merc company's (the v83 loader's player-HQ check, which v84's board
+    /// check widens); otherwise `CorruptStore`. Then
     /// `merc_hull_arrival_v84_steps`. The reconstruction, the documented
     /// compatibility value R6b-D7: each hull an arrival named is fieldable
     /// from the migration, as the same buy is under the player's delivery.
@@ -1732,6 +1734,12 @@ pub const Store = struct {
             );
             defer malformed.finalize();
             if (!try malformed.next() or malformed.int(0) != 0) return error.CorruptStore;
+        }
+        {
+            // The v83 loader refused a listing on a live HQ not the player's.
+            const npc_listings = try db.prepare("SELECT count(*) FROM listing l JOIN merc_company_hq o ON o.cid = l.cid AND o.hq_id = l.hq");
+            defer npc_listings.finalize();
+            if (!try npc_listings.next() or npc_listings.int(0) != 0) return error.CorruptStore;
         }
         for (merc_hull_arrival_v84_steps) |step| {
             try fault.before();
@@ -16560,6 +16568,53 @@ test "a malformed or mixed-version v83 store, and stores outside v71..v84, are r
     try saveAsNewForTest(try Store.fromDb(raw), &gs);
     try downgradeToV83ForTest(raw, &arrivals);
     _ = try Store.fromDb(raw);
+}
+
+test "a v83 listing on a merc company's live HQ is refused unchanged at v83, though v84 accepts that listing on its board" {
+    // The v83 loader refused a listing on a live HQ not the player's; v84's
+    // board check is broader, so the migration refuses it first (rule 51).
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 84105 });
+    defer gs.deinit();
+    try v83CampaignForTest(&gs);
+    const arrivals = try v83ArrivalsForTest(&gs);
+    const owner_hq = for (gs.merc_companies.values()) |company| {
+        if (company.dissolved_day == 0) break rivals_m.mercCompanyBaseHq(&gs, company.id) orelse return error.TestUnexpectedResult;
+    } else return error.TestUnexpectedResult;
+    var sql: [512:0]u8 = undefined;
+    // An ordinary part listing, no company, world or hull, as an NPC board holds.
+    const move = try std.fmt.bufPrintZ(&sql, "UPDATE listing SET hq = {d} WHERE rowid = (SELECT MIN(rowid) FROM listing WHERE kind = 'part' AND black = 0 AND company = 0 AND hull_instance_id = 0 AND planet_key = '' AND hq IN (SELECT id FROM hq WHERE id NOT IN (SELECT hq_id FROM merc_company_hq)))", .{@intFromEnum(owner_hq)});
+
+    const raw = try sqlite.Db.open(":memory:");
+    defer raw.close();
+    try saveAsNewForTest(try Store.fromDb(raw), &gs);
+    try downgradeToV83ForTest(raw, &arrivals);
+    try raw.exec(move);
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM listing l JOIN merc_company_hq o ON o.cid = l.cid AND o.hq_id = l.hq"));
+    try expectStoreRefusedUnchanged(raw, error.CorruptStore);
+    // Still the v83 source: its version, its arrivals and their index.
+    try std.testing.expectEqual(@as(i64, 83), try countForTest(raw, "SELECT value FROM setting WHERE key = 'schema_version'"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM campaign WHERE schema_version <> 83"));
+    try std.testing.expectEqual(@as(i64, 2), try countForTest(raw, "SELECT count(*) FROM merc_hull_arrival"));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_merc_hull_arrival_cid'"));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM listing l JOIN merc_company_hq o ON o.cid = l.cid AND o.hq_id = l.hq"));
+
+    // The same move on a v84 store loads: the listing is a valid board
+    // listing there, so only the v83 source rule refuses it.
+    const current = try sqlite.Db.open(":memory:");
+    defer current.close();
+    const store = try Store.fromDb(current);
+    try saveAsNewForTest(store, &gs);
+    try current.exec(move);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    loaded.deinit();
+
+    // The unmoved fixture migrates.
+    const control = try sqlite.Db.open(":memory:");
+    defer control.close();
+    try saveAsNewForTest(try Store.fromDb(control), &gs);
+    try downgradeToV83ForTest(control, &arrivals);
+    _ = try Store.fromDb(control);
+    try std.testing.expectEqual(@as(i64, schema_version), try countForTest(control, "SELECT value FROM setting WHERE key = 'schema_version'"));
 }
 
 test "compatibilityBase is each hiring faction's capital, but Star's End for the Periphery, 263 light-years from Galatea" {
