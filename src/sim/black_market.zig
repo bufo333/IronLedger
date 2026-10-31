@@ -19,7 +19,7 @@ const merc_band = @import("../domain/merc_band.zig");
 const roster_gen = @import("../gen/roster_gen.zig");
 const faction_mod = @import("../domain/faction.zig");
 const rivals = @import("rivals.zig");
-const npc_base = @import("npc_base.zig");
+const contract_market = @import("contract_market.zig");
 const toe = @import("toe.zig");
 const unit_mod = @import("../domain/unit.zig");
 
@@ -287,13 +287,13 @@ pub fn disperseEnemyWrecks(
 /// nothing. Asset-safety: no player funds, forces, or units are touched.
 /// gs.rng committed only on success (rules 7/11-13).
 /// Each NPC buyer is evaluated with its own BuyerKind, so per-buyer reach
-/// gating applies (pirates→PER worlds, mercs→non-PER worlds within their
-/// base's market reach); the kind==.unit and hull_instance_id!=.none guard
-/// excludes legacy abstraction black-market offers and part listings
-/// (rule 1). A merc take becomes a pristine `.ready` unit of the company,
-/// placed by `toe.placementDestination` in take order, and a take off its
-/// base world is recorded in `GameState.merc_hull_arrivals`, both in the
-/// same commit. A merc buyer without its company force is `CorruptSave`.
+/// gating applies (pirates→PER worlds, mercs→non-PER worlds the board rule
+/// gives their base HQ, its own world); the kind==.unit and
+/// hull_instance_id!=.none guard excludes legacy abstraction black-market
+/// offers and part listings (rule 1). A merc take is the player's zero-day
+/// delivery to its base and becomes a pristine `.ready` unit of the company,
+/// placed by `toe.placementDestination` in take order, in the same commit.
+/// A merc buyer without its company force is `CorruptSave`.
 pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
     const day = gs.clock.day_index;
     var scratch_arena = std.heap.ArenaAllocator.init(gs.scratch());
@@ -353,10 +353,8 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
             merc_takes_buf[entry.buyer_idx - 1] += 1;
         }
     }
-    // Stage the faction roster and merc arrival maps in one reclaimable
-    // owner, replaced only after both are ready, so an OOM retains no
-    // staging data. The arena this commit replaces may own the current
-    // arrival map, so it is always restaged here.
+    // Stage the faction roster map in one reclaimable owner, replaced only
+    // after it is ready, so an OOM retains no staging data.
     const faction_lifecycle = try gs.lifecycleArena();
     errdefer gs.discardLifecycleArena(faction_lifecycle);
     const faction_alloc = faction_lifecycle.arena.allocator();
@@ -367,10 +365,6 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
         try replacement.appendSlice(faction_alloc, roster.items);
         staged_faction_rosters.putAssumeCapacity(key, replacement);
     }
-    var arrivals: usize = 0;
-    for (plan.items) |entry| arrivals += @intFromBool(entry.arrive_day != null);
-    var staged_arrivals = try gs.merc_hull_arrivals.clone(faction_alloc);
-    try staged_arrivals.ensureUnusedCapacity(faction_alloc, arrivals);
 
     if (pirate_take > 0) {
         const gop = try staged_faction_rosters.getOrPut(faction_alloc, per_key);
@@ -442,7 +436,6 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
                 .acquisition_type = .transfer,
                 .prior_owner_key = "market",
             });
-            if (entry.arrive_day) |arrive_day| staged_arrivals.putAssumeCapacity(hid, arrive_day);
             gs.hqs.getPtr(entry.hq).?.funds -= entry.price;
         }
     }
@@ -461,24 +454,23 @@ pub fn runNpcBlackMarketDraw(gs: *GameState) !void {
     }
 
     gs.faction_rosters = staged_faction_rosters;
-    gs.merc_hull_arrivals = staged_arrivals;
     gs.replaceFactionRosterLifecycleArena(faction_lifecycle);
     gs.rng = rng_copy;
 }
 
 /// One planned NPC black-market take; a merc buyer pays `price` from its
 /// base HQ `hq`'s funds (`rivals.mercCompanyFunds`), a pirate 0 and names
-/// no HQ. `arrive_day` is a merc take's `npc_base.deliveryArrival` to its
-/// base, null on the base world and for a pirate.
-const NpcDrawTake = struct { buyer_idx: usize, listing_idx: usize, price: types.CBills, hq: types.HqId = .none, arrive_day: ?u32 = null };
+/// no HQ.
+const NpcDrawTake = struct { buyer_idx: usize, listing_idx: usize, price: types.CBills, hq: types.HqId = .none };
 
 /// Plan one buyer's monthly draws into `plan` (docs/p3f-faction-loop-design.md
 /// §4.1). The eligible set is the not-yet-consumed unit listings with a hull
 /// instance that `buyer` can reach (`buyerEligible`; pirates and mercs reach
-/// disjoint worlds), and for a merc buyer only listings its base reaches
-/// (`npc_base.listingReachable`; docs/p5d-conflict-world-design.md D21).
-/// `CorruptSave` for a merc company with an unknown band, no base HQ or a
-/// base on no world. Before each of up to `npc_black_market_draws_per_month`
+/// disjoint worlds), and for a merc buyer only listings the board rule gives
+/// its base HQ (`contract_market.listingOnHqBoard`, a dispersed listing on
+/// its own world; docs/p5d-conflict-world-design.md R6b-D3).
+/// `CorruptSave` for a merc company with an unknown band or no base HQ.
+/// Before each of up to `npc_black_market_draws_per_month`
 /// draws, a merc buyer's set narrows to known chassis the company still needs
 /// for its band (`rivals.mercCompanyNeedsHull`) priced within its base HQ's
 /// remaining funds (`rivals.mercCompanyFunds`, R6b-D4); each take spends the
@@ -499,8 +491,8 @@ fn planNpcBuyerDraws(
     const pays = buyer == .merc_company;
     const company: ?merc_company_mod.MercCompany = if (pays) gs.merc_companies.get(merc_id).? else null;
     const band: ?*const merc_band.Band = if (company) |c| try rivals.mercCompanyBand(c) else null;
-    const base: ?*const planet_mod.Planet = if (pays) try npc_base.companyBase(gs, merc_id) else null;
-    const base_hq: types.HqId = if (pays) rivals.mercCompanyBaseHq(gs, merc_id).? else .none;
+    const base_hq: types.HqId = if (pays) rivals.mercCompanyBaseHq(gs, merc_id) orelse return error.CorruptSave else .none;
+    const board: ?contract_market.Board = if (pays) contract_market.hqBoard(gs, base_hq).? else null;
 
     var elig: std.ArrayListUnmanaged(usize) = .empty;
     for (gs.market_listings.items, 0..) |l, i| {
@@ -508,7 +500,7 @@ fn planNpcBuyerDraws(
         if (!buyerEligible(gs, l, buyer, day)) continue;
         if (l.kind != .unit) continue;
         if (l.hull_instance_id == .none) continue;
-        if (base) |b| if (!try npc_base.listingReachable(gs, b, l, null)) continue;
+        if (board) |b| if (!contract_market.listingOnHqBoard(gs, l, b, day)) continue;
         try elig.append(scratch, i);
     }
 
@@ -529,8 +521,10 @@ fn planNpcBuyerDraws(
 
         const idx = candidates.items[rng.random(.market).uintLessThan(usize, candidates.items.len)];
         const l = gs.market_listings.items[idx];
-        const arrive_day: ?u32 = if (base) |b| npc_base.deliveryArrival((try npc_base.listingSource(gs, l, null)).origin(), b, day) else null;
-        try plan.append(scratch, .{ .buyer_idx = buyer_idx, .listing_idx = idx, .price = if (pays) l.price else 0, .hq = base_hq, .arrive_day = arrive_day });
+        // A dispersed listing on the board stands on the base world, so the
+        // player's delivery to the base takes no day.
+        if (board) |b| std.debug.assert(contract_market.hullDeliveryDays(planet_mod.find(l.planet_key).?, planet_mod.find(b.world_key).?) == 0);
+        try plan.append(scratch, .{ .buyer_idx = buyer_idx, .listing_idx = idx, .price = if (pays) l.price else 0, .hq = base_hq });
         consumed[idx] = true;
         _ = elig.swapRemove(std.mem.indexOfScalar(usize, elig.items, idx).?);
         if (pays) {
@@ -1293,37 +1287,55 @@ test "runNpcBlackMarketDraw: a merc company whose band fills its line with meks 
     try testing.expectEqual(rng_before, gs.rng);
 }
 
-test "runNpcBlackMarketDraw: only the merc company whose base reaches the listing's world takes it" {
-    // docs/p5d-conflict-world-design.md D21; rule 71: two companies of one
-    // band with equal cash and need, one on the listing's world, one beyond
-    // 60 ly of it; the far one is the earlier buyer.
+test "runNpcBlackMarketDraw: a dispersed listing on one company's base world is drawn by that company only, never by one based within 60 ly of it" {
+    // docs/p5d-conflict-world-design.md R6b-D3; rule 71: two companies on
+    // unequal bases, a band_4 one on another LC world within 60 ly of
+    // Galatea (decision D21's ring), the earlier buyer, and a band_1_2 one
+    // on Galatea, with equal cash and need, and a listing on Galatea.
+    const ring_ly: u32 = 60;
     var gs = GameState.init(testing.allocator, .{ .seed = 57114 });
     defer gs.deinit();
-    const far: types.MercCompanyId = @enumFromInt(1);
-    const near: types.MercCompanyId = @enumFromInt(2);
+    const elsewhere: types.MercCompanyId = @enumFromInt(1);
+    const on_world: types.MercCompanyId = @enumFromInt(2);
     const cash: types.CBills = 10_000_000;
-    try testing.expect(planet_mod.distanceLy(planet_mod.find("tharkad").?, planet_mod.find(merc_test_base).?) > tuning.generation.npc_market_reach_ly);
-    try gs.merc_companies.put(gs.allocator(), far, .{ .id = far, .band_key = merc_test_band, .faction_key = "LC" });
-    _ = try rivals.giveMercCompanyBaseForTest(&gs, far, "tharkad", cash);
-    try rivals.giveMercCompanyHullsForTest(&gs, far, &.{});
+    const galatea = planet_mod.find(merc_test_base).?;
+    const near_world = for (planet_mod.catalog) |*p| {
+        if (p != galatea and std.mem.eql(u8, p.faction, "LC") and planet_mod.distanceLy(galatea, p) <= ring_ly) break p;
+    } else return error.TestUnexpectedResult;
+    try gs.merc_companies.put(gs.allocator(), elsewhere, .{ .id = elsewhere, .band_key = "band_4", .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, elsewhere, near_world.key, cash);
+    try rivals.giveMercCompanyHullsForTest(&gs, elsewhere, &.{});
     gs.clock.day_index = 30;
     const hid = try addMercDrawListing(&gs, "LCT-1V", 1);
 
-    // Alone, the far company cannot reach it: no take and no market draw.
+    // Alone, the company based elsewhere never sees it: no take and no
+    // market draw.
     const rng_before = gs.rng;
     try runNpcBlackMarketDraw(&gs);
     try testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(hid).?.owner);
     try testing.expectEqual(rng_before, gs.rng);
 
-    // With a company on its world, that company takes it, on its base world.
-    try gs.merc_companies.put(gs.allocator(), near, .{ .id = near, .band_key = merc_test_band, .faction_key = "LC" });
-    _ = try rivals.giveMercCompanyBaseForTest(&gs, near, merc_test_base, cash);
-    try rivals.giveMercCompanyHullsForTest(&gs, near, &.{});
+    // With a company based on its world, that company takes it.
+    try gs.merc_companies.put(gs.allocator(), on_world, .{ .id = on_world, .band_key = "band_1_2", .faction_key = "LC" });
+    _ = try rivals.giveMercCompanyBaseForTest(&gs, on_world, merc_test_base, cash);
+    try rivals.giveMercCompanyHullsForTest(&gs, on_world, &.{});
     try runNpcBlackMarketDraw(&gs);
-    try testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = near }, gs.hull_instances.get(hid).?.owner);
-    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, far));
-    try testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), far)).len);
-    try testing.expectEqual(@as(usize, 0), gs.merc_hull_arrivals.count());
+    try testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = on_world }, gs.hull_instances.get(hid).?.owner);
+    try testing.expectEqual(cash, try rivals.mercCompanyFunds(&gs, elsewhere));
+    try testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), elsewhere)).len);
+    // It joins the company the day it is drawn.
+    for (gs.units.values()) |*u| if (u.hull_instance_id == hid) try testing.expectEqual(unit_mod.UnitStatus.ready, u.status);
+
+    // A dispersed listing on a PER world is never a merc company's, even
+    // one based there.
+    const per_world = for (planet_mod.catalog) |*p| {
+        if (std.mem.eql(u8, p.faction, "PER")) break p;
+    } else return error.TestUnexpectedResult;
+    (try rivals.mercCompanyBase(&gs, on_world)).planet_key = per_world.key;
+    const per_hid = try addMercDrawListing(&gs, "LCT-1V", 1);
+    gs.market_listings.items[gs.market_listings.items.len - 1].planet_key = per_world.key;
+    try runNpcBlackMarketDraw(&gs);
+    try testing.expect(std.meta.activeTag(gs.hull_instances.get(per_hid).?.owner) != .merc_company);
 }
 
 /// The atomicity fixture's merc company funds and listing price.
@@ -1337,11 +1349,10 @@ fn seedNpcDrawAtomicityFixture(gs: *GameState) !void {
     try rivals.giveMercCompanyHullsForTest(gs, merc_id, &.{});
     gs.clock.day_index = 30;
 
-    // The merc take stands on Solaris VII, within reach of its Galatea base
-    // but off it, so the draw also records its arrival.
+    // The merc take stands on its Galatea base, the board its draw reads.
     const listings = [_]struct { planet_key: []const u8, id: types.HullInstanceId }{
         .{ .planet_key = "antallos", .id = @enumFromInt(1) },
-        .{ .planet_key = "solaris7", .id = @enumFromInt(2) },
+        .{ .planet_key = merc_test_base, .id = @enumFromInt(2) },
     };
     for (listings) |entry| {
         try gs.hull_instances.put(gs.allocator(), entry.id, .{
@@ -1373,8 +1384,7 @@ test "runNpcBlackMarketDraw: OOM preserves stateHash and creates no roster map e
     // Rule 69: the pirate buyer requires an absent roster entry and the merc
     // take a new unit placed in its company, exercising the staged faction map
     // insertion and the unit reservations under every allocation failure.
-    // The merc take is priced and off its base world, so the hash also covers
-    // the C-bill debit and the recorded arrival.
+    // The merc take is priced, so the hash also covers the C-bill debit.
     var outer = std.heap.ArenaAllocator.init(testing.allocator);
     defer outer.deinit();
 
@@ -1394,8 +1404,6 @@ test "runNpcBlackMarketDraw: OOM preserves stateHash and creates no roster map e
             try testing.expect(gs.faction_rosters.contains("PER"));
             try testing.expectEqualSlices(types.HullInstanceId, &.{@enumFromInt(2)}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1)));
             try testing.expectEqual(npc_draw_fixture_cash - npc_draw_fixture_price, try rivals.mercCompanyFunds(&gs, @enumFromInt(1)));
-            const arrive_day = gs.clock.day_index + @import("../econ/logistics.zig").deliveryDays(planet_mod.find("solaris7").?, planet_mod.find(merc_test_base).?);
-            try testing.expectEqual(arrive_day, gs.merc_hull_arrivals.get(@enumFromInt(2)).?);
             gs.deinit();
             break;
         } else |err| {
@@ -1404,7 +1412,6 @@ test "runNpcBlackMarketDraw: OOM preserves stateHash and creates no roster map e
             try testing.expect(gs.faction_rosters.get("PER") == null);
             try testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1))).len);
             try testing.expectEqual(counters_before, .{ gs.next_unit_id, gs.next_force_id, gs.next_listing_id, gs.next_hull_instance_id });
-            try testing.expectEqual(@as(usize, 0), gs.merc_hull_arrivals.count());
             gs.deinit();
         }
     }

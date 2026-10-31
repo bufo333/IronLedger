@@ -19,7 +19,6 @@ const chassis_mod = @import("../domain/chassis.zig");
 const force = @import("../domain/force.zig");
 const unit = @import("../domain/unit.zig");
 const tuning = @import("../domain/tuning.zig").t;
-const npc_base = @import("npc_base.zig");
 const readiness = @import("readiness.zig");
 const hq_mod = @import("../domain/hq.zig");
 const planet = @import("../domain/planet.zig");
@@ -115,6 +114,48 @@ pub fn mercCompanyBaseHq(gs: *const GameState, id: types.MercCompanyId) ?types.H
 pub fn mercCompanyBase(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*hq_mod.Hq {
     const hq_id = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave;
     return gs.hqs.getPtr(hq_id).?;
+}
+
+/// Merc company `id`'s base world: its base HQ's world
+/// (`mercCompanyBase`; docs/p5d-conflict-world-design.md §L1, R6b).
+/// `CorruptSave` when it holds no HQ or the HQ's world is no catalog world
+/// (rule 1). Pure.
+pub fn mercCompanyBaseWorld(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*const planet.Planet {
+    return planet.find((try mercCompanyBase(gs, id)).planet_key) orelse error.CorruptSave;
+}
+
+/// The world merc company `id` stands on today
+/// (docs/p5d-conflict-world-design.md §A "location_planet_key"): its base
+/// world, because no NPC company moves. `CorruptSave` as for
+/// `mercCompanyBaseWorld`. Pure.
+pub fn mercCompanyCurrentWorld(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*const planet.Planet {
+    return mercCompanyBaseWorld(gs, id);
+}
+
+/// A new merc company's base world (docs/p5d-conflict-world-design.md §L1
+/// "drawn at seed on `.rivals`"): one `.rivals` draw of a world of
+/// `faction_key`, weighted by industry in catalog order
+/// (`planet.weightedPickByFaction`, the starter HQ's rule). Null only when
+/// the faction has no world; callers treat that as `CorruptSave`, never a
+/// default world (rule 1).
+pub fn drawMercCompanyBase(rng: *rng_mod.Rng, faction_key: []const u8) ?*const planet.Planet {
+    return planet.weightedPickByFaction(rng, .rivals, faction_key);
+}
+
+/// Whether a merc company can muster on `day`
+/// (docs/p5d-conflict-world-design.md §A "ready_day"): its ready day has
+/// come. Pure.
+pub fn mercCompanyReadyOn(company: merc_company_mod.MercCompany, day: u32) bool {
+    return company.ready_day <= day;
+}
+
+/// A loaded campaign's merc companies keep the ready-day invariant their
+/// producers keep (rule 47; docs/p5d-conflict-world-design.md §L1): no
+/// `ready_day` before its `founded_day`, else `CorruptSave`.
+pub fn validateMercCompanyReadyDays(gs: *const GameState) error{CorruptSave}!void {
+    for (gs.merc_companies.values()) |company| {
+        if (company.ready_day < company.founded_day) return error.CorruptSave;
+    }
 }
 
 /// Merc company `id`'s cash: its base HQ's `funds`
@@ -226,20 +267,19 @@ pub fn takeMercCompanyHullForTest(gs: *GameState, id: types.MercCompanyId, hull:
 
 /// A merc company's unit counts toward its fighting strength today: it is
 /// operational by the player's crewed test (`readiness.unitOperational`: it
-/// stands in the line and its pilot is available) and its hull is not still
-/// travelling to the base (`npc_base.hullFieldable`;
-/// docs/p5d-conflict-world-design.md §L1, R5b). Fieldable BV, the fieldable
-/// counts and the battle draw read it.
+/// stands in the line and its pilot is available;
+/// docs/p5d-conflict-world-design.md R5b). Every hull it owns has arrived,
+/// because its every buy is the player's zero-day delivery to its base
+/// (R6b-D3). Fieldable BV, the fieldable counts and the battle draw read it.
 pub fn countsTowardStrength(gs: *GameState, u: *const unit.Unit) bool {
-    if (!readiness.unitOperational(gs, u)) return false;
-    return npc_base.hullFieldable(gs, u.hull_instance_id, gs.clock.day_index);
+    return readiness.unitOperational(gs, u);
 }
 
 /// Single named owner: sum of chassis BV over a merc company's units that
 /// count toward its strength today (`countsTowardStrength`: crewed and
-/// fit, none still travelling to its base) (docs/p3c-economy-design.md §4,
-/// §8.G; docs/p5d-conflict-world-design.md §L1, R5b; rule 20/24). 0 for an
-/// id that owns no unit. Pure, no allocation, no I/O.
+/// fit) (docs/p3c-economy-design.md §4, §8.G;
+/// docs/p5d-conflict-world-design.md §L1, R5b; rule 20/24). 0 for an id
+/// that owns no unit. Pure, no allocation, no I/O.
 pub fn mercCompanyFieldableBv(gs: *GameState, id: types.MercCompanyId) i64 {
     var total: i64 = 0;
     for (gs.units.values()) |*u| {
@@ -319,12 +359,11 @@ pub const MercHullCounts = struct {
 };
 
 /// Count a merc company's units that stand in the line (`Unit.standsInLine`),
-/// by chassis kind, crewed or not and those whose hull is still travelling
-/// to its base included: the procurement need, the understrength record
-/// and the dissolution runway read owned hulls, so a hull in transit or
-/// waiting for a crew fills its slot and is not bought twice. Other kinds
-/// and unknown chassis are not counted; an id that owns no unit counts
-/// zero. Pure.
+/// by chassis kind, crewed or not: the procurement need, the understrength
+/// record and the dissolution runway read owned hulls, so a hull waiting
+/// for a crew fills its slot and is not bought twice. Other kinds and
+/// unknown chassis are not counted; an id that owns no unit counts zero.
+/// Pure.
 pub fn mercCompanyHullCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
     var counts: MercHullCounts = .{};
     for (gs.units.values()) |*u| {
@@ -336,9 +375,8 @@ pub fn mercCompanyHullCounts(gs: *const GameState, id: types.MercCompanyId) Merc
 }
 
 /// Count a merc company's units that count toward its strength today
-/// (`countsTowardStrength`: crewed, fit and not still travelling to its
-/// base; docs/p5d-conflict-world-design.md §L1 "not fieldable before", R5b),
-/// by chassis kind. OpFor readiness reads it. Pure.
+/// (`countsTowardStrength`: crewed and fit; docs/p5d-conflict-world-design.md
+/// R5b), by chassis kind. OpFor readiness reads it. Pure.
 pub fn mercCompanyFieldableCounts(gs: *GameState, id: types.MercCompanyId) MercHullCounts {
     var counts: MercHullCounts = .{};
     for (gs.units.values()) |*u| {
@@ -1390,4 +1428,37 @@ test "mercCompanyCommitted: only a rival naming the company on a running contrac
     // A rival whose contract is gone commits nothing.
     gs.rivals.getPtr(@enumFromInt(1)).?.contract = @enumFromInt(9);
     try std.testing.expect(!mercCompanyCommitted(&gs, company));
+}
+
+test "drawMercCompanyBase draws one .rivals value for a world of the faction, and none for a faction without a world" {
+    var rng = rng_mod.Rng.init(4200);
+    var other = rng;
+    const base = drawMercCompanyBase(&rng, "DC").?;
+    try std.testing.expectEqualStrings("DC", base.faction);
+    try std.testing.expectEqual(planet.weightedPickByFaction(&other, .rivals, "DC").?, base);
+    try std.testing.expectEqual(other, rng);
+    try std.testing.expectEqual(@as(?*const planet.Planet, null), drawMercCompanyBase(&rng, "XX"));
+}
+
+test "a merc company stands on its base HQ's world, is ready from its ready day, and a ready day before its founding day is corrupt" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 46 });
+    defer gs.deinit();
+    const id: types.MercCompanyId = @enumFromInt(1);
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .faction_key = "LC", .band_key = "band_1_2", .founded_day = 3, .ready_day = 5 });
+    try std.testing.expectError(error.CorruptSave, mercCompanyBaseWorld(&gs, id));
+    _ = try giveMercCompanyBaseForTest(&gs, id, "skye", 0);
+    try std.testing.expectEqual(planet.find("skye").?, try mercCompanyBaseWorld(&gs, id));
+    try std.testing.expectEqual(planet.find("skye").?, try mercCompanyCurrentWorld(&gs, id));
+    // A base on no catalog world is corruption, never a default world.
+    (try mercCompanyBase(&gs, id)).planet_key = "nowhere";
+    try std.testing.expectError(error.CorruptSave, mercCompanyBaseWorld(&gs, id));
+
+    const company = gs.merc_companies.get(id).?;
+    try std.testing.expect(!mercCompanyReadyOn(company, 4));
+    try std.testing.expect(mercCompanyReadyOn(company, 5));
+    try validateMercCompanyReadyDays(&gs);
+    gs.merc_companies.getPtr(id).?.ready_day = 3;
+    try validateMercCompanyReadyDays(&gs);
+    gs.merc_companies.getPtr(id).?.ready_day = 2;
+    try std.testing.expectError(error.CorruptSave, validateMercCompanyReadyDays(&gs));
 }

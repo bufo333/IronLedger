@@ -821,8 +821,7 @@ and the TUI:
 - `mercCompanyDetail(id)` (read-only lines: identity, base (the base HQ's
   world), location and ready day — "ready" or its date — lifecycle, treasury (the base HQ's funds), fieldable BV of
   crewed units tagged `(under strength)` below the band's line, hull roster
-  with each hull still travelling to the base tagged `(en route, arrives …)`
-  and each unit's crew and its state — `fit`, `wounded`, `unavailable` or
+  with each unit's crew and its state — `fit`, `wounded`, `unavailable` or
   `no crew` — linked rival standing)
 - `artilleryFormationRows` (typed `ArtilleryFormationRow` list: `.id`, `.text`
   with quality, hull id, placement, crew and readiness, `.hull`, the

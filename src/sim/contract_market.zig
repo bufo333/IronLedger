@@ -36,6 +36,7 @@ const commands = @import("commands.zig");
 const commander = @import("../domain/commander.zig");
 const black_market = @import("black_market.zig");
 const conventional_market = @import("conventional_market.zig");
+const rivals = @import("rivals.zig");
 
 /// Employer payment multiplier by faction, basis points (data/tables/factions.zon).
 pub fn employerMultBp(faction_key: []const u8) types.Bp {
@@ -476,6 +477,12 @@ fn positionTerms(gs: *GameState, rng: *rng_mod.Rng, spec: PositionSpec) ?contrac
 /// Monthly board refresh at the HQ (ARCH §9.8): hull listings
 /// persist until bought or aged out (other buyers exist) and new hulls
 /// arrive to fill the lot; staples are restocked; rare slots re-roll.
+/// Boards refresh in order, every draw on `.market`: every player HQ's,
+/// every active contract world's, then each undissolved merc company's base
+/// HQ's (`rivals.mercCompanyBaseHq`) in company-id order, through the same
+/// `refreshBoard` (docs/p5d-conflict-world-design.md R6b-D3). A dissolved
+/// company has no board. `CorruptSave` for an undissolved company with no
+/// base HQ (rule 1).
 pub fn refreshListings(gs: *GameState) !void {
     const day = gs.clock.day_index;
     // Age out: expired hulls vanish; all part lines are regenerated.
@@ -502,6 +509,12 @@ pub fn refreshListings(gs: *GameState) !void {
     // Every contract world has a thin board of its own.
     var cit = gs.contracts.iterator();
     while (cit.next()) |entry| if (entry.value_ptr.status == .active) try refreshContractWorld(gs, entry.value_ptr);
+    // The merc companies' boards draw after every player board, so the
+    // player's boards draw as they would without them.
+    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
+        if (company.dissolved_day != 0) continue;
+        try refreshBoard(gs, rivals.mercCompanyBaseHq(gs, id) orelse return error.CorruptSave);
+    }
 }
 
 /// The contract world's hull board (ARCH §9.8 "buy a local
@@ -1678,18 +1691,63 @@ fn buyDispersedListingAtHq(gs: *GameState, index: usize, listing: market.Listing
     return .{ .unit = uid };
 }
 
-/// Whether a listing belongs to the selected buyer's market board. HQ listings
-/// without an owner belong to the outfit seat's board.
+/// An HQ's market board as the board rule reads it (`listingOnHqBoard`):
+/// the HQ, the world it stands on, its outfit, and whether it is its
+/// outfit's seat (`GameState.seatOf`). A board resolves from a stored HQ
+/// (`hqBoard`) or, for an HQ a pass has staged but not committed, from its
+/// planned values.
+pub const Board = struct {
+    hq: types.HqId,
+    world_key: []const u8,
+    outfit: types.Outfit,
+    seat: bool,
+};
+
+/// The board of stored HQ `hq_id`, or null when no HQ has that id. Pure.
+pub fn hqBoard(gs: *const GameState, hq_id: types.HqId) ?Board {
+    const hq = gs.hqs.getPtr(hq_id) orelse return null;
+    return .{ .hq = hq_id, .world_key = hq.planet_key, .outfit = hq.outfit, .seat = gs.seatOf(hq.outfit) == hq_id };
+}
+
+/// Single owner of the HQ board rule (ARCH §9.8; rule 20), one rule for
+/// every buyer HQ, the player's and a merc company's base alike
+/// (docs/p5d-conflict-world-design.md R6b-D3): on `day`, `board` shows its
+/// own HQ's listings; a world-less listing that is not a dispersed
+/// black-market offer (faction surplus, liquidation) only when it is its
+/// outfit's seat; and a dispersed black-market listing only on its own
+/// world, when the black-market buyer gate of its outfit admits it
+/// (`black_market.buyerEligible`, `.player` or `.merc_company`). A
+/// contract-world listing is never on an HQ board. Pure.
+pub fn listingOnHqBoard(gs: *const GameState, listing: market.Listing, board: Board, day: u32) bool {
+    if (listing.company != .none) return false;
+    if (listing.hq != .none) return listing.hq == board.hq;
+    if (!listing.black_market or listing.planet_key.len == 0) return board.seat;
+    const buyer: black_market.BuyerKind = switch (board.outfit) {
+        .player => .player,
+        .merc_company => .merc_company,
+    };
+    return black_market.buyerEligible(gs, listing, buyer, day) and std.mem.eql(u8, board.world_key, listing.planet_key);
+}
+
+/// Whether a listing stands on a merc company's board: its HQ is another
+/// outfit's. Such a listing never reaches a player surface or purchase
+/// (docs/p5d-conflict-world-design.md R6b-D3); every player read and buy
+/// that walks listings without a board filter skips it. Pure.
+pub fn listingOnNpcBoard(gs: *const GameState, listing: market.Listing) bool {
+    const hq = gs.hqs.getPtr(listing.hq) orelse return false;
+    return !hq.ownedByPlayer();
+}
+
+/// Whether a listing belongs to the selected buyer's market board: an HQ's
+/// by the board rule (`listingOnHqBoard`) on the campaign day. An HQ id no
+/// HQ holds reads as a player board on no world: its own listings, and
+/// world-less ones only when it is the seat.
 pub fn listingOnBoard(gs: *const GameState, listing: market.Listing, buyer: types.Site) bool {
     switch (buyer) {
         .outfit => return false,
         .hq => |hq| {
-            if (listing.company != .none) return false;
-            if (listing.hq != .none) return listing.hq == hq;
-            if (!listing.black_market or listing.planet_key.len == 0) return hq == gs.seat();
-            const board_hq = gs.hqs.getPtr(hq) orelse return false;
-            return black_market.buyerEligible(gs, listing, .player, gs.clock.day_index) and
-                std.mem.eql(u8, board_hq.planet_key, listing.planet_key);
+            const board = hqBoard(gs, hq) orelse Board{ .hq = hq, .world_key = "", .outfit = .player, .seat = hq == gs.seat() };
+            return listingOnHqBoard(gs, listing, board, gs.clock.day_index);
         },
         .company => |company| {
             var deployment: ?*const contract.Contract = null;
@@ -2004,18 +2062,30 @@ pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
     return .{};
 }
 
-/// Buy a hull listing for a specific company.
+/// The days a hull bought off a board on `board_world` takes to reach a
+/// company whose home HQ stands on `home_world` (ARCH §9.8): the freight
+/// route's `logistics.deliveryDays`, 0 on the same world. The player's buy
+/// for a company (`buyHullFor`) and every merc company's buy
+/// (docs/p5d-conflict-world-design.md R6b-D3) read it. Pure.
+pub fn hullDeliveryDays(board_world: *const planet.Planet, home_world: *const planet.Planet) u32 {
+    return logistics.deliveryDays(board_world, home_world);
+}
+
+/// Buy a hull listing for a specific company. A listing on a merc
+/// company's board (`listingOnNpcBoard`) is `NoSuchListing`, with nothing
+/// consumed (rule 13).
 pub fn buyHullFor(gs: *GameState, listing: usize, company: types.ForceId, lance: types.ForceId) !BuyResult {
     const dest = gs.force(company) orelse return error.UnknownForce;
     if (dest.echelon != .company) return error.NotACompany;
     if (listing >= gs.market_listings.items.len) return error.NoSuchListing;
     const l = gs.market_listings.items[listing];
     if (l.kind != .unit or l.company != .none) return error.NoSuchListing;
+    if (listingOnNpcBoard(gs, l)) return error.NoSuchListing;
     const board_hq: types.HqId = if (l.hq != .none) l.hq else gs.seat();
     const home = gs.homeHqFor(company);
     const from = if (gs.hqs.getPtr(board_hq)) |h| planet.find(h.planet_key) else null;
     const to = if (gs.hqs.getPtr(home)) |h| planet.find(h.planet_key) else null;
-    const days: u32 = if (from != null and to != null) logistics.deliveryDays(from.?, to.?) else 0;
+    const days: u32 = if (from != null and to != null) hullDeliveryDays(from.?, to.?) else 0;
     const lance_ok = if (gs.force(lance)) |lf| (gs.companyOf(lance) == company and (lf.echelon != .lance or lf.units.items.len < force_mod.lance_size)) else false;
     const raise_log = if (days == 0)
         try gs.prepareLog(.market, .{ .company = company }, "[raise] {s} #{d} joins {s}", .{ l.item_key, gs.next_unit_id, dest.name })
@@ -3105,4 +3175,146 @@ test "a deployed company buys dispersed black-market hulls with local funds and 
         for (gs.market_listings.items) |current| try std.testing.expect(current.id != listing_id);
     }
     try std.testing.expect(fraud and sale);
+}
+
+/// A created campaign with one company on an active contract, so its
+/// refresh posts a contract world's board, and its first merc company
+/// dissolved.
+fn boardCampaignForTest(gs: *GameState) !void {
+    _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
+    const accepted = (try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } })).contract;
+    gs.contracts.getPtr(accepted).?.status = .active;
+    gs.merc_companies.values()[0].dissolved_day = 1;
+}
+
+test "every undissolved merc company's base HQ gets the player's board after every player and contract-world board, which draw as without it, and a dissolved company's gets none" {
+    // docs/p5d-conflict-world-design.md R6b-D3, R6b-D5. Two campaigns from
+    // one seed: one refreshes its merc boards, the other, its companies
+    // all dissolved for the refresh, only the player's and the contract
+    // world's.
+    const part_mod = @import("../domain/part.zig");
+    var with = GameState.init(std.testing.allocator, .{ .seed = 7301 });
+    defer with.deinit();
+    var without = GameState.init(std.testing.allocator, .{ .seed = 7301 });
+    defer without.deinit();
+    try boardCampaignForTest(&with);
+    try boardCampaignForTest(&without);
+    with.market_listings.clearRetainingCapacity();
+    without.market_listings.clearRetainingCapacity();
+    try refreshListings(&with);
+    const dissolved_days = try std.testing.allocator.alloc(u32, without.merc_companies.count());
+    defer std.testing.allocator.free(dissolved_days);
+    for (without.merc_companies.values(), dissolved_days) |*c, *day| {
+        day.* = c.dissolved_day;
+        c.dissolved_day = 1;
+    }
+    try refreshListings(&without);
+    for (without.merc_companies.values(), dissolved_days) |*c, day| c.dissolved_day = day;
+
+    // The player's and the contract world's boards are identical.
+    var player_side: std.ArrayListUnmanaged(market.Listing) = .empty;
+    defer player_side.deinit(std.testing.allocator);
+    var contract_world = false;
+    for (with.market_listings.items) |l| {
+        if (listingOnNpcBoard(&with, l)) continue;
+        try player_side.append(std.testing.allocator, l);
+        contract_world = contract_world or l.company != .none;
+    }
+    try std.testing.expect(contract_world);
+    try std.testing.expectEqualDeep(without.market_listings.items, player_side.items);
+    // The merc boards come after them.
+    var seen_npc = false;
+    for (with.market_listings.items) |l| {
+        if (listingOnNpcBoard(&with, l)) seen_npc = true else try std.testing.expect(!seen_npc);
+    }
+
+    // Each undissolved company's board holds the lot its base gives: every
+    // staple line, the support trucks and at most `2 + warehouse` hulls; the
+    // dissolved company's holds nothing.
+    var staples: usize = 0;
+    for (market.staple_keys) |key| staples += @intFromBool(part_mod.find(key) != null);
+    var npc_hulls: usize = 0;
+    for (with.merc_companies.values()) |c| {
+        const hq_id = rivals.mercCompanyBaseHq(&with, c.id).?;
+        const hq = with.hqs.getPtr(hq_id).?;
+        var parts: usize = 0;
+        var trucks: usize = 0;
+        var hulls: usize = 0;
+        for (with.market_listings.items) |l| {
+            if (l.hq != hq_id) continue;
+            if (l.kind == .part and l.staple) parts += 1;
+            if (l.kind == .unit and l.staple) trucks += 1;
+            if (l.kind == .unit and !l.staple and !l.black_market and chassis_mod.find(l.item_key).?.kind != .aerospace) hulls += 1;
+        }
+        if (c.dissolved_day != 0) {
+            try std.testing.expectEqual(@as(usize, 0), parts + trucks + hulls);
+            continue;
+        }
+        try std.testing.expectEqual(hq_mod.HqTier.regional, hq.tier);
+        try std.testing.expectEqual(staples, parts);
+        try std.testing.expectEqual(@as(usize, 4), trucks);
+        try std.testing.expect(hulls <= 2 + @as(usize, hq.effectiveFacilityLevel(.warehouse)));
+        npc_hulls += hulls;
+    }
+    try std.testing.expect(npc_hulls > 0);
+}
+
+test "the board rule reads a merc company's base HQ as its outfit's seat with the merc buyer gate, and a staged base HQ sees world-less listings only" {
+    // docs/p5d-conflict-world-design.md R6b-D3: one rule for every buyer
+    // HQ; the player's own results are pinned by the market and
+    // black-market tests above.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7302 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    const day = gs.clock.day_index;
+    const company = for (gs.merc_companies.values()) |c| {
+        if (!std.mem.eql(u8, c.faction_key, "PER")) break c.id;
+    } else return error.TestUnexpectedResult;
+    const base_hq = rivals.mercCompanyBaseHq(&gs, company).?;
+    const board = hqBoard(&gs, base_hq).?;
+    try std.testing.expect(board.seat);
+    try std.testing.expectEqual(types.Outfit{ .merc_company = company }, board.outfit);
+    const seat_board = hqBoard(&gs, gs.seat()).?;
+    try std.testing.expect(seat_board.seat);
+
+    const world_less: market.Listing = .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hull_instance_id = @enumFromInt(1) };
+    const own: market.Listing = .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hq = base_hq };
+    const players: market.Listing = .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hq = gs.seat() };
+    const dispersed: market.Listing = .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .black_market = true, .planet_key = board.world_key, .hull_instance_id = @enumFromInt(2) };
+    // The seat reading: a world-less listing at its seat, its own HQ's
+    // listings only, never the player's.
+    try std.testing.expect(listingOnHqBoard(&gs, world_less, board, day));
+    try std.testing.expect(listingOnHqBoard(&gs, own, board, day));
+    try std.testing.expect(!listingOnHqBoard(&gs, players, board, day));
+    try std.testing.expect(!listingOnHqBoard(&gs, own, seat_board, day));
+    try std.testing.expect(!listingOnBoard(&gs, own, .{ .hq = gs.seat() }));
+    // Another HQ of its outfit is no seat: no world-less listing there.
+    var second = board;
+    second.hq = @enumFromInt(4_000_000);
+    second.seat = false;
+    try std.testing.expect(!listingOnHqBoard(&gs, world_less, second, day));
+    // The merc buyer gate: a dispersed listing on its own world, never on
+    // a PER world, and never one on another world.
+    try std.testing.expect(listingOnHqBoard(&gs, dispersed, board, day));
+    var elsewhere = dispersed;
+    elsewhere.planet_key = for (planet.catalog) |*p| {
+        if (!std.mem.eql(u8, p.key, board.world_key) and !std.mem.eql(u8, p.faction, "PER")) break p.key;
+    } else unreachable;
+    try std.testing.expect(!listingOnHqBoard(&gs, elsewhere, board, day));
+    const per_world = for (planet.catalog) |*p| {
+        if (std.mem.eql(u8, p.faction, "PER")) break p.key;
+    } else unreachable;
+    var on_per = board;
+    on_per.world_key = per_world;
+    var per_listing = dispersed;
+    per_listing.planet_key = per_world;
+    try std.testing.expect(!listingOnHqBoard(&gs, per_listing, on_per, day));
+    // A base HQ a pass has only staged, under an id no HQ holds: world-less
+    // listings, and no stored HQ's.
+    const staged: Board = .{ .hq = @enumFromInt(gs.next_hq_id), .world_key = board.world_key, .outfit = .{ .merc_company = @enumFromInt(gs.next_merc_company_id) }, .seat = true };
+    try std.testing.expect(hqBoard(&gs, staged.hq) == null);
+    try std.testing.expect(listingOnHqBoard(&gs, world_less, staged, day));
+    try std.testing.expect(!listingOnHqBoard(&gs, own, staged, day));
+    try std.testing.expect(!listingOnHqBoard(&gs, players, staged, day));
 }

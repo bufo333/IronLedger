@@ -117,29 +117,28 @@ printf '%s\n' \
   'day 7 force' \
   'recall co:61' \
   'day 28 force' \
-  'accept 22 61' \
+  'accept 26 61' \
   'day 28 force' \
   'offers' \
-  'accept 37 71' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
-  'battle 22' \
-  'battle 22 pursue' \
-  'battle 22 reserve' \
-  'commit 22 4 secure_objective' \
-  'task 22 4 63 reserve' \
-  'battle 22 engage' \
+  'battle 26' \
+  'battle 26 pursue' \
+  'battle 26 reserve' \
+  'commit 26 4 secure_objective' \
+  'task 26 4 63 reserve' \
+  'battle 26 engage' \
   'sell 195' \
-  'battle 22 reserve' \
-  'battle 22 call recon' \
-  'battle 22 call air' \
-  'battle 22 call recon' \
-  'battle 22' \
-  'battle 22 roe hold' \
-  'battle 22 on' \
-  'battle 22 consolidate' \
-  'battle 22 withdraw' \
+  'battle 26 reserve' \
+  'battle 26 call recon' \
+  'battle 26 call air' \
+  'battle 26 call recon' \
+  'battle 26' \
+  'battle 26 roe hold' \
+  'battle 26 on' \
+  'battle 26 consolidate' \
+  'battle 26 withdraw' \
   'conflicts' \
   'save' \
   'quit' > "$work/input"
@@ -244,7 +243,7 @@ check '#1 sold'
 # `battle`: an order not legal at the pause and any other command under the
 # battle lock are refused; the AAR names each phase and its order.
 check 'an engagement waits on your orders'
-check 'battle 22 engage'
+check 'battle 26 engage'
 check 'refused: that order cannot be given at this point of the battle'
 check 'engage: contact fought — the battle pauses for orders'
 check 'refused: a battle is being fought'
@@ -256,7 +255,7 @@ check 'AAR\]   contact — engage: margin'
 # the raid's committed depot strike; air cover without a fighter, recon a
 # second time, and a lever before contact are refused; the AAR names each
 # lever.
-check 'battle 22 reserve  *commit the reserve'
+check 'battle 26 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
 check 'refused: the intervention gate is not met'
@@ -316,11 +315,9 @@ check 'usage: conflicts'
 [ "$(echo "$out" | grep -c -- 'no news within reach.')" = 2 ] || { echo "MISSING: news and news 3 on day 0"; echo "$out" | tail -40; exit 1; }
 [ "$(echo "$out" | grep -c -- 'usage: news \[count\]')" = 3 ] || { echo "MISSING: three news usage refusals"; echo "$out" | tail -40; exit 1; }
 # P5d.1f: every offer says why it exists, which side it serves, when the
-# company must be on station and when it closes; holding the raid on one
-# side of a conflict refuses the other side's relief to another company.
-check '#26 why Fatima Abara (Governor of Alexandria) strikes at Connaught for an ally the Free Worlds League threatens.  ·  aggressor side  ·  on station d128 (34 days)  ·  closes d122'
+# company must be on station and when it closes.
+check '#24 why Fatima Abara (Governor of Alexandria) strikes at Connaught for an ally the Free Worlds League threatens.  ·  aggressor side  ·  on station d128 (34 days)  ·  closes d122'
 check 'closes the 1st'
-check 'refused: the outfit already holds a position on the other side of that conflict'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
 # store is saved with a raid on its board, that raid's close day is moved
@@ -354,4 +351,43 @@ run_repl "$closed_db" "$work/closed-input" "$work/closed-output"
 out=$(cat "$work/closed-output")
 check 'loaded campaign \[1\]'
 check 'refused: that position has closed — no company of its board can reach the world in time'
+# P5d.1f: holding one side of a conflict refuses the other side to another
+# company. A third campaign in its own private store holds a company on each
+# of two HQs and is saved on a day both sides of one conflict are posted, a
+# side on each board; the company of the first board takes its side and the
+# other company is refused the other.
+sides_db="$work/sides.db"
+printf '%s\n' \
+  'start LC quartermaster Erik Kalmar' \
+  'newco Alpha' \
+  'found connaught Forward Base' \
+  'newco Bravo' \
+  'day 120 force' \
+  'save' \
+  'quit' > "$work/sides-setup"
+run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"
+sides=$(python3 - "$sides_db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+(cid,) = db.execute("SELECT cid FROM meta WHERE key = 'day_index'").fetchone()
+home = dict(db.execute("SELECT supplying_hq, id FROM force WHERE cid = ? AND echelon = 'company' AND id NOT IN (SELECT force_id FROM merc_company_force WHERE cid = ?)", (cid, cid)).fetchall())
+offers = db.execute("SELECT id, offer_hq, conflict_id, side FROM contract WHERE cid = ? AND is_offer = 1 AND conflict_id IS NOT NULL ORDER BY ord", (cid,)).fetchall()
+for taken in offers:
+    for refused in offers:
+        if taken[2] == refused[2] and taken[3] != refused[3] and taken[1] != refused[1] and taken[1] in home and refused[1] in home:
+            print(taken[0], home[taken[1]], refused[0], home[refused[1]])
+            sys.exit(0)
+sys.exit("no conflict with a side on each company's board")
+PY
+) || { echo "MISSING: both sides of a conflict on the two companies' boards"; exit 1; }
+set -- $sides
+printf '%s\n' \
+  'load 1' \
+  "accept $1 $2" \
+  "accept $3 $4" \
+  'quit' > "$work/sides-input"
+run_repl "$sides_db" "$work/sides-input" "$work/sides-output"
+out=$(cat "$work/sides-output")
+check 'under contract:'
+check 'refused: the outfit already holds a position on the other side of that conflict'
 echo "REPL SMOKE OK"

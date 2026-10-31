@@ -745,8 +745,10 @@ test "another outfit's units, forces, people and HQ are untouched and unseen whi
 
 /// Twin campaigns on one seed with the production merc companies' crews
 /// (docs/p5d-conflict-world-design.md R5b): twin A as seeded, twin B with
-/// every merc company's person struck off and its seats emptied, so its
-/// first month start hires them afresh. Both found a company of the
+/// every merc company's crew struck off and its seats emptied, so its first
+/// month start hires them afresh. Its admins keep their base HQ posts: a
+/// base HQ's staffing sets the levels its monthly board draws on `.market`
+/// by (R6b-D3). Both found a company of the
 /// player's (deployed on a raid whose engagements fall due when
 /// `deployed`) and play `days` days across weekly passes, paydays and a
 /// month start. As the player's systems see them
@@ -794,12 +796,14 @@ fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&seen_a, &seen_b, &difference) orelse "");
 }
 
-/// Strike every merc company's person off, admins included, empty its
-/// units' seats and refresh every HQ's staffing, counters as they stand.
+/// Strike every merc company's crew off, its admins posted to its base HQ
+/// kept, empty its units' seats and refresh every HQ's staffing, counters
+/// as they stand.
 fn stripNpcCrewsForTest(gs: *GameState) void {
     var i: usize = 0;
     while (i < gs.people.count()) {
-        if (gs.people.values()[i].ownedByPlayer()) i += 1 else gs.people.orderedRemoveAt(i);
+        const p = gs.people.values()[i];
+        if (p.ownedByPlayer() or p.posted_hq != .none) i += 1 else gs.people.orderedRemoveAt(i);
     }
     for (gs.units.values()) |*u| if (!u.ownedByPlayer()) {
         u.pilot = .none;

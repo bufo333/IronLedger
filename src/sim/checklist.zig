@@ -331,7 +331,7 @@ pub fn advanceStop(gs: *GameState, watch: ?*const DayWatch) ?Stop {
     if (w.courier_lands or deliveredOrders(gs) > w.delivered_orders) return .{ .reason = .arrival };
     for (w.structural) |k| if (!structuralJobQueued(gs, k)) return .{ .reason = .bay_job };
     for (w.projects) |k| if (!projectQueued(gs, k)) return .{ .reason = .project };
-    for (gs.market_listings.items) |*l| if (rareHullListed(l, day, w.next_listing_id)) return .{ .reason = .listing };
+    for (gs.market_listings.items) |*l| if (rareHullListed(gs, l, day, w.next_listing_id)) return .{ .reason = .listing };
     for (gs.contract_offers.items) |*o| if (@intFromEnum(o.id) >= w.next_contract_id) return .{ .reason = .positions_posted };
     for (w.people) |was| if (gs.person(was.id)) |p| if (personnelEvent(was.status, p.status)) return .{ .reason = .personnel };
     return null;
@@ -386,10 +386,13 @@ fn deliveredOrders(gs: *const GameState) usize {
     return n;
 }
 
-/// A rare or very rare hull visible on an HQ board as of `day` that was
-/// not there before the tick: listed by it, or released to the board today.
-fn rareHullListed(l: *const @import("../econ/market.zig").Listing, day: u32, first_new_id: u32) bool {
+/// A rare or very rare hull visible on a player HQ's board as of `day` that
+/// was not there before the tick: listed by it, or released to the board
+/// today. A merc company's board never stops the player
+/// (`contract_market.listingOnNpcBoard`).
+fn rareHullListed(gs: *const GameState, l: *const @import("../econ/market.zig").Listing, day: u32, first_new_id: u32) bool {
     if (l.kind != .unit or l.staple or l.black_market or l.company != .none or l.hq == .none) return false;
+    if (@import("contract_market.zig").listingOnNpcBoard(gs, l.*)) return false;
     if (@intFromEnum(l.rarity) < @intFromEnum(types.Rarity.rare)) return false;
     if (l.available_after > day) return false;
     return @intFromEnum(l.id) >= first_new_id or l.available_after == day;
@@ -1546,6 +1549,27 @@ test "advanceStop: a construction project that lands stops between contracts" {
         }
     };
     try std.testing.expectEqual(@as(?StopReason, .project), try ownerAgreesWithCommand(8116, S.building));
+}
+
+test "advanceStop: a rare hull new to a merc company's board never stops the player" {
+    // docs/p5d-conflict-world-design.md R6b-D3 (player isolation).
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8117 });
+    defer gs.deinit();
+    try atHome(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const watch = try watchDay(arena.allocator(), &gs);
+    const npc_hq = @import("rivals.zig").mercCompanyBaseHq(&gs, gs.merc_companies.keys()[0]).?;
+    try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(gs.next_listing_id), .kind = .unit, .item_key = "AS7-D", .rarity = .very_rare, .price = 1, .hq = npc_hq, .listed_day = gs.clock.day_index, .expires_day = 400 });
+    gs.next_listing_id += 1;
+    try std.testing.expectEqual(@as(?Stop, null), advanceStop(&gs, &watch));
+    // The same hull new to the player's seat board stops.
+    var twin = gs.market_listings.items[gs.market_listings.items.len - 1];
+    twin.id = @enumFromInt(gs.next_listing_id);
+    twin.hq = gs.seat();
+    try gs.market_listings.append(gs.allocator(), twin);
+    gs.next_listing_id += 1;
+    try std.testing.expectEqual(@as(?StopReason, .listing), reasonOf(advanceStop(&gs, &watch)));
 }
 
 test "advanceStop: a rare hull new to an HQ board stops; a common one or one already listed does not" {

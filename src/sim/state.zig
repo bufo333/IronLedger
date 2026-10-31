@@ -251,9 +251,9 @@ pub const GameState = struct {
     /// transaction. Its predecessor is released only after its replacement is
     /// complete, so live collection pointers never outlast their allocator.
     lifecycle_arena: ?*LifecycleArena = null,
-    /// Reclaimable owner for the faction-roster and merc-arrival maps
-    /// installed by black-market monthly work. It is replaced only after its
-    /// successor maps are fully prepared.
+    /// Reclaimable owner for the faction-roster map installed by
+    /// black-market monthly work. It is replaced only after its successor
+    /// map is fully prepared.
     faction_roster_lifecycle_arena: ?*LifecycleArena = null,
     rng: rng_mod.Rng,
     clock: clock_mod.Clock,
@@ -383,15 +383,6 @@ pub const GameState = struct {
     /// producers added in P3e.4/P3e.5 (rule 20).
     faction_rosters: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(types.HullInstanceId)) = .empty,
 
-    /// Hulls a merc company has bought off its base world and that are still
-    /// travelling there: hull id → arrival day, in insertion order. Each key
-    /// is the hull of a unit of its active owner; the company owns the hull
-    /// but cannot field it before that day (`npc_base.hullFieldable`;
-    /// docs/p5d-conflict-world-design.md §L1). Written only by the merc
-    /// lifecycle stage and the NPC black-market draw, each of which installs
-    /// a whole new map.
-    merc_hull_arrivals: std.AutoArrayHashMapUnmanaged(types.HullInstanceId, u32) = .empty,
-
     /// Persistent world personages (docs/p5d-conflict-world-design.md §B).
     /// With a commander, exactly one ruler per hiring world and one leader per
     /// leader-bearing faction; without one, none (`personages.validate`).
@@ -489,8 +480,7 @@ pub const GameState = struct {
         self.destroyLifecycleArena(prior);
     }
 
-    /// Install a prepared faction-roster and merc-arrival map owner after
-    /// assigning its maps.
+    /// Install a prepared faction-roster map owner after assigning its map.
     pub fn replaceFactionRosterLifecycleArena(self: *GameState, lifecycle: *LifecycleArena) void {
         const prior = self.faction_roster_lifecycle_arena;
         self.faction_roster_lifecycle_arena = lifecycle;
@@ -682,12 +672,15 @@ pub const GameState = struct {
         return null;
     }
 
-    /// The HQ that supplies a force: its company's assignment, else the
-    /// outfit's seat (`seat`).
+    /// The HQ that supplies a force: its company's assignment, else the seat
+    /// of the company's outfit (`seatOf`), which for a merc company is its
+    /// base HQ. A force that names no company falls back to the player's
+    /// seat.
     pub fn homeHqFor(self: *GameState, force_id: types.ForceId) types.HqId {
         const co = self.companyOf(force_id);
         if (self.forces.getPtr(co)) |f| {
             if (f.supplying_hq != .none and self.hqs.getPtr(f.supplying_hq) != null) return f.supplying_hq;
+            return self.seatOf(f.outfit);
         }
         return self.seat();
     }
@@ -808,12 +801,18 @@ pub const GameState = struct {
         };
     }
 
-    /// The outfit's seat: the player's first HQ (lowest insertion order;
-    /// `Hq.ownedByPlayer`), or `.none` while the player holds none. Every
-    /// rule that reads a seat-level attribute calls this; use
+    /// The player's seat (`seatOf(.player)`). Every rule that reads a
+    /// seat-level attribute of the player's outfit calls this; use
     /// `seatPlanetKey` for the seat's world.
     pub fn seat(self: *const GameState) types.HqId {
-        for (self.hqs.values()) |*h| if (h.ownedByPlayer()) return h.id;
+        return self.seatOf(.player);
+    }
+
+    /// `outfit`'s seat: its first HQ (lowest insertion order), or `.none`
+    /// while it holds none. A merc company's seat is its base HQ
+    /// (`rivals.mercCompanyBaseHq`; docs/p5d-conflict-world-design.md R6b-D3).
+    pub fn seatOf(self: *const GameState, outfit: types.Outfit) types.HqId {
+        for (self.hqs.values()) |*h| if (std.meta.eql(h.outfit, outfit)) return h.id;
         return .none;
     }
 
@@ -1554,7 +1553,6 @@ pub const GameState = struct {
         .{ "next_artillery_offer_id", .persisted },
         .{ "next_hull_instance_id", .persisted },
         .{ "faction_rosters", .persisted },
-        .{ "merc_hull_arrivals", .persisted },
         .{ "world_states", .persisted },
         .{ "personages", .persisted },
         .{ "personage_relations", .persisted },

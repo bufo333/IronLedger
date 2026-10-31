@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 83, the current store and campaign format. Schema
+-- Matches schema_version 84, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81 or v82 store reaches 83 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82 or v83 store reaches 84 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -12,10 +12,11 @@
 -- v79 → v80 adds `merc_company_person`, v80 → v81 hires every undissolved
 -- merc company's crews into `person` and `merc_company_person` and changes
 -- no table, v81 → v82 adds `merc_company_hq`, v82 → v83 founds every merc
--- company's base HQ and staffs it and rebuilds `merc_company`; see each at
--- its table). Older and newer formats are refused before persistent
--- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 83.
+-- company's base HQ and staffs it and rebuilds `merc_company`, v83 → v84
+-- drops `merc_hull_arrival`; see each at its table). Older and newer
+-- formats are refused before persistent mutation under
+-- docs/engineering-contract.md rule 51; only empty stores initialize
+-- schema 84.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -84,7 +85,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 83 (a v71–v82 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 84 (a v71–v83 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -701,7 +702,11 @@ CREATE TABLE rating_snapshot (
 
 ---------------------------------------------------------------- markets
 
--- A listing on an HQ's board; persists until bought or aged out.
+-- A listing on an HQ's board; persists until bought or aged out. From v84
+-- an undissolved merc company's base HQ has a board too
+-- (docs/p5d-conflict-world-design.md R6b-D3); the load refuses a listing on
+-- any other merc company HQ, and a contract-world or dispersed listing on
+-- one, as CorruptSave.
 CREATE TABLE listing (
     cid             INTEGER NOT NULL,
     ord             INTEGER NOT NULL,
@@ -1337,12 +1342,13 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 -- Seeded at campaign creation and founded as replacements. Its base and
 -- cash are not stored here (v83): its base is its one HQ (merc_company_hq),
 -- its cash that HQ's `hq.funds`.
--- npc_base.validate also refuses a ready_day before founded_day.
+-- rivals.validateMercCompanyReadyDays also refuses a ready_day before
+-- founded_day.
 --
 -- Migration v75 → v76: v75 has no home_planet_key or ready_day. The table is
 -- rebuilt create–copy–drop–rename in stored order (merc_company_roster's
 -- foreign key names the rebuilt table); each company's home_planet_key is
--- npc_base.compatibilityBase of its faction (its capital, but Star's End for
+-- the compatibility base of its faction (its capital, but Star's End for
 -- PER, whose capital Galatea is an LC world), its ready_day its founded_day;
 -- a faction_key with no compatibility base is CorruptStore.
 -- Migration v82 → v83 (`migrateV82ToV83`; docs/p5d-conflict-world-design.md
@@ -1382,25 +1388,18 @@ CREATE TABLE merc_company (
 );
 CREATE INDEX IF NOT EXISTS ix_merc_company_cid ON merc_company(cid);
 
--- merc_hull_arrival: merc hulls bought off their company's base world and
--- still travelling there (docs/p5d-conflict-world-design.md §L1; v76), in
--- insertion order. The company owns each but cannot field it before
--- arrive_day. npc_base.validate also refuses a hull no active merc company
--- owns and holds on its roster.
+-- Schemas v76 to v83 also held merc_hull_arrival (cid, ord, hull_instance_id,
+-- arrive_day): merc hulls bought off their company's base world and still
+-- travelling there. Every merc company buy is the player's zero-day delivery
+-- to its base (docs/p5d-conflict-world-design.md R6b-D3), so v84 has no such
+-- table.
 --
--- Migration v75 → v76: a v75 purchase was fieldable at once, so the table is
--- created empty.
-CREATE TABLE merc_hull_arrival (
-    cid              INTEGER NOT NULL,
-    ord              INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- insertion order
-    hull_instance_id INTEGER NOT NULL CHECK (typeof(hull_instance_id)='integer' AND hull_instance_id BETWEEN 1 AND 4294967295), -- -> hull_instance.id
-    arrive_day       INTEGER NOT NULL CHECK (typeof(arrive_day)='integer' AND arrive_day BETWEEN 0 AND 4294967295), -- day_index it reaches the base
-    PRIMARY KEY (cid, hull_instance_id),
-    UNIQUE (cid, ord),
-    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY (cid, hull_instance_id) REFERENCES hull_instance(cid, id) DEFERRABLE INITIALLY DEFERRED
-);
-CREATE INDEX IF NOT EXISTS ix_merc_hull_arrival_cid ON merc_hull_arrival(cid);
+-- Migration v83 → v84 (`migrateV83ToV84`; R6b-D7): the source check refuses
+-- an arrival row not stored as integers in range, out of its campaign's
+-- 0, 1, 2, … order, or naming a hull no undissolved merc company owns as
+-- the hull of one of its units, as CorruptStore; then merc_hull_arrival and
+-- ix_merc_hull_arrival_cid are dropped, each hull they named fieldable from
+-- the migration.
 
 -- merc_company_unit / merc_company_force: the owner of every unit and force
 -- a merc company owns (ARCHITECTURE.md §5 "Ownership",

@@ -20,7 +20,6 @@ const roster_gen = @import("../gen/roster_gen.zig");
 const logo = @import("../domain/logo.zig");
 const merc_lifecycle = @import("merc_lifecycle.zig");
 const merc_identity = @import("merc_identity.zig");
-const npc_base = @import("npc_base.zig");
 const toe = @import("toe.zig");
 const rivals = @import("rivals.zig");
 const hq_mod = @import("../domain/hq.zig");
@@ -180,7 +179,7 @@ pub fn seedFactionRosters(gs: *GameState) !void {
 /// pool draws, so the stream-consumption order is fixed for any given seed:
 /// company 0 identity, company 0 logo, company 0 band, company 0 pool hull
 /// 0..N-1, company 1 identity, … After every company, a second pass draws
-/// each company's base world in company-id order (`npc_base.drawBase`,
+/// each company's base world in company-id order (`rivals.drawMercCompanyBase`,
 /// .rivals; docs/p5d-conflict-world-design.md §L1), so identities, bands and
 /// pools do not depend on it. Each company's base HQ stands there
 /// (`rivals.prepareMercCompanyBaseHq`, R6b-D1), under the next HQ ids in
@@ -340,7 +339,7 @@ pub fn seedMercCompanies(gs: *GameState) !void {
     if (gs.next_hq_id > std.math.maxInt(u32) - count) return error.HqIdExhausted;
     var base_hqs: [max_merc_companies]hq_mod.Hq = undefined;
     for (built_companies[0..count], base_hqs[0..count], 0..) |mc, *hq, ci| {
-        const base = npc_base.drawBase(&rng_copy, mc.faction_key) orelse return error.CorruptSave;
+        const base = rivals.drawMercCompanyBase(&rng_copy, mc.faction_key) orelse return error.CorruptSave;
         const band = merc_band.find(mc.band_key).?;
         hq.* = try rivals.prepareMercCompanyBaseHq(alloc, mc.id, band, base, band.capital_cbills);
         hq.id = @enumFromInt(gs.next_hq_id + @as(u32, @intCast(ci)));
@@ -817,7 +816,7 @@ test "seedMercCompanies bases every company on a world of its own faction, Perip
             try seedMercCompanies(&gs);
             var out: Bases = undefined;
             for (gs.merc_companies.values(), &out) |company, *key| {
-                const world = try npc_base.companyBase(&gs, company.id);
+                const world = try rivals.mercCompanyBaseWorld(&gs, company.id);
                 try std.testing.expectEqualStrings(company.faction_key, world.faction);
                 try std.testing.expectEqual(@as(u32, 0), company.ready_day);
                 if (std.mem.eql(u8, company.faction_key, "PER")) periphery.* = true;

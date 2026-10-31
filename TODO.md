@@ -208,9 +208,16 @@ A package has one primary invariant or subsystem outcome.
   arrival are unchanged; schema v83 with a chained v71–v82 → v83 migration
   founding each base HQ from the stored base and cash, keeping each stored
   ready day, and staffing its desks from the retained seed.
-- [ ] P5d R6b.2 NPC board and delivery: reach is its board and arrival the
-  player's delivery; `npc_base.zig`, `merc_hull_arrivals` and
-  `npc_market_reach_ly` go. Needs R6b.1.
+- [x] P5d R6b.2 NPC board and delivery: every undissolved merc company's
+  base HQ gets the player's monthly board after every player and
+  contract-world board, and its buys and paid black-market draws take only
+  what the player's board rule gives that HQ, the seat its own base; every
+  NPC buy is the player's zero-day delivery to its base, so the hull fights
+  the day it is bought; a dissolved company's board is struck; no NPC board
+  listing reaches a player surface or `buy_hull_for`; `npc_base.zig`,
+  `merc_hull_arrivals` and `npc_market_reach_ly` are gone; schema v84 with a
+  chained v71–v83 → v84 migration dropping every hull arrival, each such hull
+  fieldable from the migration.
 - [ ] P5d R7 NPC field repair parity: weekly maintenance and repairs and the
   post-battle repair push run for NPC outfits. Needs R5b and R6b.2.
 - [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at

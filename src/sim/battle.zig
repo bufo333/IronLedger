@@ -32,7 +32,6 @@ const operations_m = @import("operations.zig");
 const operation_mod = @import("../domain/operation.zig");
 const readiness_m = @import("readiness.zig");
 const black_market = @import("black_market.zig");
-const npc_base = @import("npc_base.zig");
 const rivals = @import("rivals.zig");
 const hull_instance_for_pool = @import("../domain/hull_instance.zig");
 const battle_preparation = @import("battle_preparation.zig");
@@ -1603,7 +1602,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 170159849806845551) else @as(u64, 16278743113206492983), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 7045199436961174010) else @as(u64, 14151940714236478887), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -1823,11 +1822,10 @@ fn mercUnitOfHull(gs: *GameState, company: types.MercCompanyId, hull: types.Hull
 /// `opforPool`) and, on the pool path, reserves a faction or PER pool's
 /// lost-field dispersal and draws the fielded hulls into `resolution_alloc`,
 /// all before weather.
-/// Null when the enemy forfeits: its pool is absent or empty, every
+/// Null when the enemy forfeits: its pool is absent or empty, or every
 /// remaining hull of a faction or PER pool was combat-ineffective earlier
-/// on this contract, or every merc hull is still travelling to its
-/// company's base (`npc_base.hullFieldable`). A merc company's damaged unit
-/// is drawn again, as a damaged player hull still fights.
+/// on this contract. A merc company's damaged unit is drawn again, as a
+/// damaged player hull still fights.
 fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator) !?Opposition {
     const resolution = opforPool(gs, c);
     var draw_candidates: []const types.HullInstanceId = &.{};
@@ -1858,21 +1856,13 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
                 }
             }
             const excluded = excl_buf_raw[0..excl_len];
-            // A hull still travelling to its merc company's base is never
-            // fielded (docs/p5d-conflict-world-design.md §L1; only merc
-            // hulls carry an arrival).
-            const day = gs.clock.day_index;
-            const en_route = for (pool_hulls) |hid| {
-                if (!npc_base.hullFieldable(gs, hid, day)) break true;
-            } else false;
-            // Filtered candidates: fieldable pool members not in the exclusion set.
-            if (excluded.len == 0 and !en_route) {
+            // Filtered candidates: pool members not in the exclusion set.
+            if (excluded.len == 0) {
                 draw_candidates = pool_hulls;
             } else {
                 const filt_buf_raw = try gs.scratch().alloc(types.HullInstanceId, pool_hulls.len);
                 var filt_len: usize = 0;
                 for (pool_hulls) |hid| {
-                    if (!npc_base.hullFieldable(gs, hid, day)) continue;
                     var excl = false;
                     for (excluded) |eid| if (eid == hid) {
                         excl = true;
@@ -1886,7 +1876,7 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
                 filtered_candidates = filt_buf_raw;
                 draw_candidates = filt_buf_raw[0..filt_len];
             }
-            if (draw_candidates.len == 0) return null; // every remaining hull combat_ineffective or en route
+            if (draw_candidates.len == 0) return null; // every remaining hull combat_ineffective
             const garrison_probe = c.kind.isGarrisonClass();
             draw_count = opfor.drawSize(draw_candidates.len, c.enemy_lances, garrison_probe);
 
@@ -5375,7 +5365,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // complete campaign (draws, outcomes, records, rosters, reports) fixed.
     const digest = @import("digest.zig");
     const Case = struct { enemy: []const u8, pinned: u64 };
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 13858444780200524290 }, .{ .enemy = "PER", .pinned = 284155613324817181 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 5062584899483976299 }, .{ .enemy = "PER", .pinned = 14251280809471665502 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();
@@ -5994,32 +5984,37 @@ fn expectMercUnitMirror(gs: *GameState) !void {
     };
 }
 
-test "the battle draw never fields a merc hull still travelling to its base, and a pool all en route forfeits" {
-    // docs/p5d-conflict-world-design.md §L1 "not fieldable before".
+test "a merc hull bought off its base HQ's board is drawn into battle the day it is bought" {
+    // docs/p5d-conflict-world-design.md R6b-D3: every NPC buy is the
+    // player's zero-day delivery, so nothing it owns is still travelling.
     const testing = std.testing;
     var gs = GameState.init(testing.allocator, .{ .seed = 4013 });
     defer gs.deinit();
     gs.clock.day_index = 1;
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-    const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000 });
-    const roster = try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(1));
-    const fieldable = roster[0];
-    const arrive_day = gs.clock.day_index + 10;
-    for (roster[1..]) |hull| try gs.merc_hull_arrivals.put(gs.allocator(), hull, arrive_day);
+    const c = try seedMercPoolContractForTest(&gs, co, 1, .{ .length_months = 6, .base_pay_month = 400_000 });
+    const id: types.MercCompanyId = @enumFromInt(1);
+    gs.merc_companies.getPtr(id).?.band_key = "band_3";
+    (try rivals.mercCompanyBase(&gs, id)).funds = 10_000_000;
+    const base_hq = rivals.mercCompanyBaseHq(&gs, id).?;
+    // The company's one hull gone, the hull it buys is all it can field.
+    try rivals.takeMercCompanyHullForTest(&gs, id, (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), id))[0]);
+    const bought: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
+    gs.next_hull_instance_id += 1;
+    try gs.hull_instances.put(gs.allocator(), bought, .{ .id = bought, .base_key = "LCT-1V", .owner = .market });
+    try gs.hull_ownership_history.append(gs.allocator(), .{ .hull_instance_id = bought, .acquisition_type = .initial, .prior_owner_key = "DC" });
+    try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(gs.next_listing_id), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hq = base_hq, .hull_instance_id = bought });
+    gs.next_listing_id += 1;
+
+    var rng = gs.rng;
+    try @import("merc_lifecycle.zig").buyHullsForCompany(&gs, testing.allocator, id, gs.clock.day_index, &rng);
+    gs.rng = rng;
+    try testing.expectEqualSlices(types.HullInstanceId, &.{bought}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), id));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-
-    // Three en route: only the hull at the base can be drawn.
-    const one = (try drawOpposition(&gs, c, arena.allocator())).?;
-    try testing.expectEqualSlices(types.HullInstanceId, &.{fieldable}, one.drawn);
-    // All four en route: the enemy forfeits.
-    try gs.merc_hull_arrivals.put(gs.allocator(), fieldable, arrive_day);
-    try testing.expect(try drawOpposition(&gs, c, arena.allocator()) == null);
-    // On their arrival day every hull can be drawn again.
-    gs.clock.day_index = arrive_day;
-    const all = (try drawOpposition(&gs, c, arena.allocator())).?;
-    try testing.expect(all.drawn.len > 1);
+    const drawn = (try drawOpposition(&gs, c, arena.allocator())).?;
+    try testing.expectEqualSlices(types.HullInstanceId, &.{bought}, drawn.drawn);
 }
 
 test "a held field with no salvage claim strikes the merc company's destroyed hulls off" {

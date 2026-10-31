@@ -311,9 +311,10 @@ cheap, copyable, and impossible to mix up.
   outfit's postings. Another outfit's unit holds no berth and its force no
   commander or supplying HQ; every player record naming an HQ names a
   player HQ, so another outfit's HQ has no project, player posting, berth,
-  link, board, hall, stock policy, bay job, courier, order, artillery or
-  offer. Each merc company holds exactly one HQ, its base (§9.8
-  "Merc-company base and market reach").
+  link, hall, stock policy, bay job, courier, order, artillery or offer. Its
+  only board is the undissolved company's own, which no player surface or
+  purchase reads. Each merc company holds exactly one HQ, its base (§9.8
+  "Merc-company base and board").
   **A merc company's crews are its people** (docs/p5d-conflict-world-design.md
   R5b). Seeding, every founding and every monthly lifecycle pass hire each
   active company's open manning rows of crews (`unit.crewRoleFor`), techs,
@@ -1361,7 +1362,7 @@ An empty or unknown `planet_key` is unreachable by any buyer. On the first day
 of each month, `runNpcBlackMarketDraw` (called from `tick.runMarkets` after
 `faction_surplus.runMonthly`) evaluates each NPC buyer with its own
 `BuyerKind`, so pirates consume only PER-world listings and mercs consume only
-non-PER listings within their base's market reach (below). A merc company pays the listing price, debited in the same
+non-PER listings on their base HQ's board, their own world (below). A merc company pays the listing price, debited in the same
 commit as the hull transfer, and takes only a hull it still needs and can
 afford, so the draw never spends it below zero; pirates pay nothing.
 `rivals.mercCompanyNeedsHull` owns that need test for both the draw and the
@@ -1375,7 +1376,7 @@ governed by [contract rule 51](docs/engineering-contract.md#51-save-format-suppo
 **Merc-company OpFor eligibility (P5d R5b).** A world merc company may be
 selected as the OpFor for a new arc contract only while it is active and not
 under strength: the crewed meks it can field today — units operational by
-the player's crewed test, none still travelling to its base (below) — reach
+the player's crewed test (below) — reach
 its band's line (`rivals.mercCompanyBelowLine`, the strength half of
 `mercCompanyEligibleAsOpFor`; docs/p5d-conflict-world-design.md §L1, §L8,
 R5b). The predicate is derived, not persisted, and re-evaluated on each
@@ -1416,7 +1417,7 @@ pass, even when it is the pass's only change. A dissolution liquidates and
 spawns one replacement as before, and its line reads `dissolved: bankrupt,
 understrength N months, no commitment`; the direct `liquidateMercCompany` call
 logs `dissolved: liquidated` when the rule does not hold. A company's cash is
-its base HQ's funds (§9.8 "Merc-company base and market reach"). Nothing yet
+its base HQ's funds (§9.8 "Merc-company base and board"). Nothing yet
 takes it below zero (its buys and paid draws spend only within cash, and no
 NPC upkeep is charged), so no company dissolves in ordinary play until NPC
 costs arrive (decision C2). `understrength_since` persists in `merc_company` from
@@ -1447,13 +1448,14 @@ meks. A replacement company is founded at the first, lowest band
 `band_key` persists in the `merc_company` table from schema v68, and a save
 naming a band no row has is refused as `CorruptSave`.
 
-**Merc-company base and market reach (P5d.1h, R6b.1).** Every world merc
+**Merc-company base and board (P5d.1h, R6b.1, R6b.2).** Every world merc
 company, dissolved ones included, owns exactly one HQ of its outfit, its
-**base HQ** (`rivals.mercCompanyBaseHq`, the first HQ of its outfit; docs/p5d-conflict-world-design.md
+**base HQ** (`rivals.mercCompanyBaseHq`, the first HQ of its outfit and so
+its outfit's seat, `GameState.seatOf`; docs/p5d-conflict-world-design.md
 §L1, P3, R6b). The base HQ is the only record of where the company is based
 and what it holds: no base world or cash is stored on `MercCompany`. It
 stands on a world of the company's own faction (a
-Periphery company's is a Periphery world), drawn by `npc_base.drawBase` on
+Periphery company's is a Periphery world), drawn by `rivals.drawMercCompanyBase` on
 `.rivals`, industry-weighted like the starter HQ — at seed in a second pass
 after every company's identity, band and pool draws, and for a replacement
 right after its identity, before its founding buy. It is built by one
@@ -1478,41 +1480,50 @@ staffing refresh derives every HQ's `staff_assigned` from the active people
 of the HQ's own outfit posted there, so understaffing degrades an NPC base
 exactly as it does the player's. A dissolved company's people are released,
 so its base HQ ends unstaffed and stays with it, inert, its cash kept
-(R6b-D5). The company's current world (`npc_base.currentWorld`) is derived,
-never stored: the base HQ's world, because no NPC company moves yet.
-`MercCompany.ready_day`, the first day it can muster (`npc_base.readyOn`),
-is 0 for a seeded company and the founding day for a replacement, and never
-before `founded_day`.
+(R6b-D5). The company's current world (`rivals.mercCompanyCurrentWorld`) is
+derived, never stored: the base HQ's world, because no NPC company moves yet.
+`MercCompany.ready_day`, the first day it can muster
+(`rivals.mercCompanyReadyOn`), is 0 for a seeded company and the founding
+day for a replacement, and never before `founded_day`.
 
-Market reach and hull arrival are interim until R6b.2 replaces them with the
-HQ's board and the player's delivery. Every NPC hull purchase — the monthly
-fill-to-target buy and the paid black-market draw — takes only a
-listing `npc_base.listingReachable` admits: a listing with a world (an HQ
-board's, a contract world's, a black-market world) only on or within
-`tuning.generation.npc_market_reach_ly` (60 ly, inclusive) of the base HQ's
-world; a world-less faction-surplus or liquidation listing always, as the
-seller's wholesale offer delivered from the seller's capital
-(`npc_base.listingSource`). The seller is the faction its hull's open
-ownership interval names; a liquidation listing that later buyers in the
-same monthly pass plan against is sold by the liquidating company's faction
-before that interval is committed. A hull bought off the
-base world arrives after the player's hull-delivery days for that route
-(`npc_base.deliveryArrival`, `logistics.deliveryDays`);
-`GameState.merc_hull_arrivals` records it until then. Owned and fieldable
-strength are split: `rivals.mercCompanyHullCounts` stays the owned count the
+Each undissolved company's base HQ has the player's monthly board
+(R6b-D3): `contract_market.refreshListings` refreshes every player HQ's
+board, every active contract world's, then each undissolved company's base
+HQ's in company-id order through the same `refreshBoard`, every draw on
+`.market`, so the player's boards draw as they would without them. An NPC
+base has no hiring hall or comms, so its board carries no black-market
+fence. A company has no board before the first 1st after its founding.
+Every NPC hull purchase — the monthly fill-to-target buy and the paid
+black-market draw — takes only what the one HQ board rule gives its base
+HQ (`contract_market.listingOnHqBoard`, over a resolved
+`contract_market.Board`): its own HQ's listings; a world-less listing
+(faction surplus, liquidation) only at its outfit's seat, its base; a
+dispersed black-market listing only on its own world, when its outfit's
+buyer gate admits it (`black_market.buyerEligible(.merc_company)`, never a
+PER world). A replacement founded in a pass reads the board of its base HQ
+as staged, which holds no listing yet. Every NPC buy is the player's
+delivery from that board's world to the company's home HQ
+(`GameState.homeHqFor`, whose fallback is the force's outfit's seat): the
+same world, so `contract_market.hullDeliveryDays` is 0 and the hull joins
+the company as a `.ready` unit on the buy day; no hull is ever in transit to
+an NPC company and nothing records an arrival. Owned and fieldable strength
+differ only by crew: `rivals.mercCompanyHullCounts` is the owned count the
 procurement need, the understrength record and the dissolution runway read,
-so a hull in transit fills its slot and is not bought twice;
+so a hull waiting for a crew fills its slot and is not bought twice;
 `rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv`,
 `mercCompanyEligibleAsOpFor` and the battle draw (`battle.drawOpposition`)
-admit only hulls `npc_base.hullFieldable` admits, crewed (§5 "Ownership").
-The monthly lifecycle pass drops each arrival whose day has come inside its
-staged commit; liquidation drops the arrivals of the hulls it lists. The
-lifecycle stage and the black-market draw each install a whole new arrival
-map, the lifecycle stage with its staged units, forces, people and HQs maps
+admit only units `rivals.countsTowardStrength` admits, crewed and fit (§5
+"Ownership"). A dissolved company has no board: its liquidation strikes
+every listing on its base HQ's board in the same staged commit, and the
+loader refuses a listing on a dissolved company's HQ. No NPC board listing
+reaches a player surface or purchase (`contract_market.listingOnNpcBoard`):
+the raise candidates, the listing lines, the listing lookups and the
+rare-hull stop skip it, and `buy_hull_for` refuses it as `NoSuchListing`.
+The lifecycle stage installs its staged units, forces, people and HQs maps
 (as its `hull_instances`; a merc company person's names, skills and lists,
 and a merc company HQ's name, facilities, projects and stock, are copied
-into each pass's storage, and a replacement's base HQ is built there), the
-draw beside the faction roster map it replaces.
+into each pass's storage, and a replacement's base HQ is built there), and
+the black-market draw installs the faction roster map it replaces.
 
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
@@ -1824,15 +1835,16 @@ campaign holds is not checked: the start year is not saved.
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
-v78 → v79, v79 → v80, v80 → v81, v81 → v82 and v82 → v83; a v72 store the
-last eleven; a v73 store the last ten; a v74 store the last nine; a v75
-store the last eight; a v76 store the last seven; a v77 store the last six;
-a v78 store the last five; a v79 store the last four; a v80 store the last
-three; a v81 store the last two; a v82 store only v82 → v83. The v80 → v81
-crew reconstruction and the v82 → v83 desk reconstruction load each
-campaign with the current loader, so they run once the chain has reached
-the current format, crews first (`reconstructV81CrewsAll` from v80 or
-older, then `reconstructV83DesksAll`). The whole chain
+v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83 and v83 → v84; a v72
+store the last twelve; a v73 store the last eleven; a v74 store the last
+ten; a v75 store the last nine; a v76 store the last eight; a v77 store the
+last seven; a v78 store the last six; a v79 store the last five; a v80
+store the last four; a v81 store the last three; a v82 store the last two;
+a v83 store only v83 → v84. The v80 → v81 crew reconstruction and the v82 →
+v83 desk reconstruction load each campaign with the current loader, so they
+run once the chain has reached the current format, crews first
+(`reconstructV81CrewsAll` from v80 or older, then `reconstructV83DesksAll`
+from v82 or older). The whole chain
 is one transaction with foreign keys off, ending with an empty `PRAGMA
 foreign_key_check` (else `CorruptStore`), the current schema check and a
 load of every campaign (`requireCampaignsLoad`: a campaign the loader
@@ -1857,9 +1869,11 @@ and their `cid` indexes, `ddl_v79` and `index_ddl_v79` are v78's without
 `merc_company_roster` and its index, `ddl_v80` and `index_ddl_v80` are
 v79's plus `merc_company_person` and its `cid` index, `ddl_v81` and
 `index_ddl_v81` are v80's unchanged, `ddl_v82` and `index_ddl_v82` are
-v81's plus `merc_company_hq` and its `cid` index, and the current `ddl` is
-v82's with `merc_company` in its v83 definition (v76's without `cbills`
-and `home_planet_key`; `ready_day` kept) and `index_ddl` v82's unchanged.
+v81's plus `merc_company_hq` and its `cid` index, `ddl_v83` is v82's with
+`merc_company` in its v83 definition (v76's without `cbills` and
+`home_planet_key`; `ready_day` kept) and `index_ddl_v83` v82's unchanged,
+and the current `ddl` and `index_ddl` are v83's without
+`merc_hull_arrival` and its index.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -1903,7 +1917,7 @@ and `home_planet_key`; `ready_day` kept) and `index_ddl` v82's unchanged.
   campaigns. It rebuilds `merc_company` from the v76 DDL
   (create–copy–drop–rename, rows in stored order, so
   `merc_company_roster`'s foreign key names the rebuilt table): each company's
-  `home_planet_key` is `npc_base.compatibilityBase` of its faction — the
+  `home_planet_key` is `compatibilityBase` of its faction — the
   capital when that world is the faction's own, else the faction's world
   nearest the capital, ties in catalog order (every faction's capital but the
   Periphery's; a `PER` company gets Star's End, since its capital Galatea is
@@ -2003,12 +2017,26 @@ and `home_planet_key`; `ready_day` kept) and `index_ddl` v82's unchanged.
   `merc_company_person` and posting rows, each base HQ's derived staff
   count and `next_person_id` past them. Every other value, id, counter and
   stream is unchanged.
+- **v83 → v84** (`migrateV83ToV84`; docs/p5d-conflict-world-design.md
+  R6b-D7). The source check: every v83 table and column (`ddl_v83`), every
+  v83 index (`index_ddl_v83`), only v83 campaigns, and every
+  `merc_hull_arrival` row one the v83 loader accepts — each value stored as
+  an integer in range, a campaign's ordinals 0, 1, 2, … — naming a hull a
+  merc company owns, undissolved, that is the hull of one of its units. It
+  drops `merc_hull_arrival` with its index and sets every campaign and the
+  store to 84. The reconstruction is the documented compatibility value
+  R6b-D7: each hull an arrival named is fieldable from the migration, as the
+  same buy is under the player's zero-day delivery, so an old save's NPC
+  company may field such a hull up to its remaining transit days early,
+  once. It reads no seed and draws no RNG; every other value, id, counter
+  and stream is unchanged.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v83 — for a campaign with merc companies migrated from before v79, the
+at v84 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
-their crews as v80 → v81 hires them, and from before v83 their base HQs and
-admins as v82 → v83 builds them — and plays on as it would have.
+their crews as v80 → v81 hires them, from before v83 their base HQs and
+admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
+plays on as it would have.
 
 **Unit, force, person and HQ owners** (schemas 78, 80, 82 and 83; §5
 "Ownership"): `merc_company_unit`, `merc_company_force`, from schema 80
@@ -2053,7 +2081,9 @@ Since schema 83 every merc company, dissolved or not, holds exactly one HQ,
 its base, on a world of its own faction, at its band's `base_tier`, with no
 facility kind outside `merc_band.base_facility_kinds` and no stock; its
 facility levels are not checked against the band data, so retuning a band
-never refuses an older save. Each is `CorruptSave`.
+never refuses an older save. Since schema 84 a listing's HQ is a player HQ
+or the base HQ of an undissolved merc company, and a merc company's board
+holds no contract-world or dispersed listing. Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`
@@ -2066,21 +2096,19 @@ through `Lobby.theme` and `Lobby.setTheme` (rule 9), applying a new theme
 only after the store keeps it (rule 44); the music settings keep their
 lenient reads. Themes and what they draw are in docs/tui.md "Rendering".
 
-**Merc-company bases and hull arrivals are saved.** From schema 83 a
+**Merc-company bases and boards are saved.** From schema 83 a
 company's base is its base HQ, saved through the `hq`, `hq_facility` and
 `merc_company_hq` rows every HQ uses, and its admins through `person` and
 `merc_company_person`; `merc_company` holds no base or cash (schemas 76 to
 82 held `home_planet_key` there, and every schema before 83 `cbills`). From
-schema 76 `merc_company` holds each company's `ready_day` (a campaign day),
-and `merc_hull_arrival` one row per
-hull still travelling to its company's base (ordinal, hull id, arrival day;
-`(cid, hull_instance_id)` and `(cid, ord)` unique, a foreign key to
-`hull_instance`). The loader refuses a non-integer or out-of-range day, an
-ordinal other than the row's position and a duplicate hull; the base HQ's
-shape is checked with the owners (`validateOutfits`), and
-`npc_base.validate` refuses a `ready_day` before `founded_day` and an arrival for an unknown hull, a hull no merc
-company owns, one that is the hull of no unit of its owner, or one of a
-dissolved company.
+schema 84 its board is `listing` rows on its base HQ. From schema 76
+`merc_company` holds each company's `ready_day` (a campaign day). Schemas
+76 to 83 also held `merc_hull_arrival`, one row per hull still travelling to
+its company's base; schema 84 has no such table (v83 → v84 above). The
+loader refuses a non-integer or out-of-range day; the base HQ's shape is
+checked with the owners (`validateOutfits`), and
+`rivals.validateMercCompanyReadyDays` refuses a `ready_day` before
+`founded_day`.
 
 **Conflicts are saved** (schema 74): one `conflict` row each (ordinal, id,
 template key, world, aggressor and defender factions and personages,
