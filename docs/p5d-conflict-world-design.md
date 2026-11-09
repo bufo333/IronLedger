@@ -148,8 +148,8 @@ the player's owner.
 | --- | --- | --- | --- |
 | Identity record | Present | `MercCompany` (`src/domain/merc_company.zig` 18–41): `archetype_key`, commander names, `unit_name`, `faction_key`, `side`, `doctrine`, `cbills`, `founded_day`, `dissolved_day`, `logo_key`. **Changed by P5d R6b.1:** `cbills` and `home_planet_key` are gone; the base, cash and base world are the company's base HQ's; `ready_day` stays. R6b.2 adds no field. | R6b.1 (base and treasury) |
 | Operating HQ / base / location | **Absent** | No location, base or facility field on `MercCompany` (18–41). Procurement filters listings by kind, price, `available_after`, black-market eligibility and chassis kind only — no planet or reach test (`src/sim/merc_lifecycle.zig` 396–406). **Changed by P5d R6b.1:** every company owns exactly one base `Hq` of its outfit with its band's facilities, staffed by its own admins. **Changed by P5d R6b.2:** that HQ has the player's monthly board, every NPC buy and draw takes only what the player's board rule gives it, and each is the player's zero-day delivery to it; the 60 ly reach and the hull arrivals are gone. | R6b.1 (base), R6b.2 (board and delivery) |
-| Hull damage state | **Absent** | `HullStatus = enum { active, permanently_destroyed }` (`src/domain/hull_instance.zig` 35). An NPC hull carries no armor or slot condition; `market.HullCondition` (`src/econ/market.zig` 202–207) exists only as a price input. **Changed by P5d R2:** every NPC hull is a `Unit` with the chassis' full slots and the player's condition fields. **Changed by P5d R3:** a merc company's drawn units take battle hits through the player's `battle.applyHits` on their armour and slots; a surviving unit keeps its damage (nothing repairs it before R7) and fields chassis BV × `Unit.conditionPct`. Faction and PER pool hulls carry no damage (P4). | R2 (units), R3 (damage) |
-| Maintenance and repair of damaged hulls | **Absent** | No merc-company reference in `src/sim/maintenance.zig` (outside the grep list). Lost-field wrecks within `enemy_recovery_capacity` (2, `data/tables/tuning.zon` 136) are re-homed to the company roster with `status = .active` at no cost or time (`src/sim/black_market.zig` 227–240); the rest go to dispersed black-market listings (140–143). **Changed by P5d R2:** each re-homed wreck becomes a new pristine unit placed in its company. **Changed by P5d R4:** the merc re-home and dispersal are gone: a merc company that holds the field keeps its destroyed drawn units as `.destroyed` wrecks in their lance seats, its hulls still its own, and nothing repairs them; faction and PER pools keep their re-home and dispersal (P4). | R7 (field), R8 (mechbay) |
+| Hull damage state | **Absent** | `HullStatus = enum { active, permanently_destroyed }` (`src/domain/hull_instance.zig` 35). An NPC hull carries no armor or slot condition; `market.HullCondition` (`src/econ/market.zig` 202–207) exists only as a price input. **Changed by P5d R2:** every NPC hull is a `Unit` with the chassis' full slots and the player's condition fields. **Changed by P5d R3:** a merc company's drawn units take battle hits through the player's `battle.applyHits` on their armour and slots; a surviving unit keeps its damage (nothing repairs it before R7) and fields chassis BV × `Unit.conditionPct`. **Changed by P5d R7:** the player's weekly field repairs and post-battle push work a merc company's damaged non-structure slots and armour, with its own techs, from the stock at its base HQ; structure waits for R8. Faction and PER pool hulls carry no damage (P4). | R2 (units), R3 (damage), R7 (field repair) |
+| Maintenance and repair of damaged hulls | **Absent** | No merc-company reference in `src/sim/maintenance.zig` (outside the grep list). Lost-field wrecks within `enemy_recovery_capacity` (2, `data/tables/tuning.zon` 136) are re-homed to the company roster with `status = .active` at no cost or time (`src/sim/black_market.zig` 227–240); the rest go to dispersed black-market listings (140–143). **Changed by P5d R2:** each re-homed wreck becomes a new pristine unit placed in its company. **Changed by P5d R4:** the merc re-home and dispersal are gone: a merc company that holds the field keeps its destroyed drawn units as `.destroyed` wrecks in their lance seats, its hulls still its own, and nothing repairs them; faction and PER pools keep their re-home and dispersal (P4). **Changed by P5d R7:** the player's weekly maintenance, weekly field repairs and post-battle push run for every undissolved merc company in its own scope (`maintenance.Scope`): its techs and astechs, the stock at its base HQ, its base HQ's funds at the full rate, `.rivals` for its rolls, no log line; the push order comes from its doctrine (`rivals.mercCompanyRepairOrder`). Wrecks and structure (depot work) wait for R8. | R7 (field, landed), R8 (mechbay) |
 | Parts procurement | **Absent** | `selectNpcProcurement` skips `listing.kind != .unit` (`merc_lifecycle.zig` 398); the NPC black-market draw also takes only `.unit` listings (`black_market.zig` 369). | R9 |
 | Market purchase / loss replacement | Present (fill-to-target only) | Monthly `runMercLifecycle` (`merc_lifecycle.zig` 237–307), called last in `tick.runMarkets` (`src/sim/tick.zig` 565), buys toward a mek target of `merc_company_hulls_each` (8, `tuning.zon` 506), substitutes vehicles inside that line target, then a bounded aerospace reserve (`selectNpcProcurement` 389–436). Price is debited (`stageBuy`, 585). **Changed by P5d.4b:** the mek and line target is the company's band `merc_band.lineTarget` (16), and vehicles substitute only in bands below `band_4` (§L8). | R9 |
 | Upgrade | **Absent** | The selector returns `null` once targets are met (393); no path sells or swaps a weaker hull for a better one. | R13 |
@@ -161,9 +161,10 @@ the player's owner.
 | Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. **Changed by P5d R5b:** the meks counted are units operational by the player's crewed test (`readiness.unitOperational`: in the line, pilot fit today); eligibility is active and not under strength (`rivals.mercCompanyBelowLine`), and the solvency half is gone; procurement need still counts hulls. | R2, R5b |
 | Air | Partial | A reserve of `merc_company_air_reserve_lances` (1) × `force.lance_size` (4, `src/domain/force.zig` 191) aerospace hulls is bought automatically once the line is full (`merc_lifecycle.zig` 392–393). Not earned; whether NPC aerospace takes part in battles is unverified. | R13 |
 | Artillery | **Absent and refused** | Loading refuses any artillery-catalogue hull in a merc-company roster (`src/sim/artillery.zig` 345–347, 381). **Changed by P5d R2:** the refusal covers a merc company's units through the unit walk. | P5d.4l (D29) |
-| Design intent vs code | Mismatch noted | `docs/p2-conventional-combat-design.md` §NPC Policy (95–109) says NPC "combat, loss, repair, salvage, and persistence call the same P2 rule owners as the player" and assigns the 16-mek target to the later NPC economy increment. The code above has no NPC repair owner. ROADMAP P5d.4 records the owner-approved target: 12 companies, 16 active mechs, 50M C-bills. | R1–R13 |
+| Design intent vs code | Mismatch noted | `docs/p2-conventional-combat-design.md` §NPC Policy (95–109) says NPC "combat, loss, repair, salvage, and persistence call the same P2 rule owners as the player" and assigns the 16-mek target to the later NPC economy increment. The code above has no NPC repair owner. **Changed by P5d R7:** NPC field repair calls the player's maintenance and repair owners; mechbay repair waits for R8. ROADMAP P5d.4 records the owner-approved target: 12 companies, 16 active mechs, 50M C-bills. | R1–R13 |
 
-Reusable player-side owners (not yet used for NPCs):
+Reusable player-side owners (not yet used for NPCs at this baseline; R7
+runs the maintenance owners for NPC outfits):
 `maintenance.slotHours`, `maintenance.slotLabour(part_key, wrecked)`,
 `maintenance.maintenanceHoursFor(kind, tons, quality, exotic)` and
 `maintenance.weeklyConsumables` (`src/sim/maintenance.zig` 38, 42, 137, 80);
@@ -1009,8 +1010,8 @@ actual power (`src/domain/skulls.zig`).
 **§L9 No durable passive decay** (policy invariant, restated over units).
 Nothing degrades an NPC company's units with the passage of time alone: no
 armour, slot or quality loss without a battle, sale or named event, and the
-player's own weekly maintenance is the only routine wear once R7 runs it for
-NPC outfits. A company that can afford recovery recovers: at its base HQ,
+player's own weekly maintenance, which R7 runs for NPC outfits, is the only
+routine wear. A company that can afford recovery recovers: at its base HQ,
 with treasury and reachable supply, its repair backlog shrinks through the
 player's field and mechbay owners and its units climb back to its band
 target. **Proof obligation (R13):** a fixed-seed run damages a solvent
@@ -1105,7 +1106,7 @@ John before approval.
 | **R6a** HQ ownership | `Hq` carries an `Outfit`; every HQ walk is player-scoped through one predicate and the seat is the player's first HQ; commands and queries read an NPC HQ id as unknown; persisted at v82; no production path creates an NPC HQ | R2 | HQ isolation twin over a weekly, payday and monthly pass and a deployed engagement; seat with a foreign HQ first; query isolation; command refusals consume nothing; round trip, load refusals and the v81 → v82 migration |
 | **R6b.1** NPC base HQ (landed) | The base is an `Hq` in the outfit with P3's facilities at its band's levels (R6b-D1), staffed by the company's own admins (R6b-D2); cash moves from `cbills` to its treasury with no NPC ledger row (R6b-D4); a dissolved company keeps its base, inert (R6b-D5); `home_planet_key` goes and `ready_day` stays; schema v83 (R6b-D6). Interim reach (60 ly from the base HQ's world) and arrival are unchanged | R6a, P3 | asymmetric two-base purchase test (rule 71) |
 | **R6b.2** NPC board and delivery (landed) | Reach is the base HQ's board and arrival the player's delivery (R6b-D3); `npc_base.zig`, `merc_hull_arrivals` and `npc_market_reach_ly` go; a dissolved company has no board; no NPC board listing reaches a player surface; schema v84 drops the arrivals (R6b-D7) | R6b.1 | asymmetric two-base purchase test (rule 71), restated for the board |
-| **R7** field repair parity | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5b, R6b.2 | repair cost equals the player's for the same slot |
+| **R7** field repair parity (landed) | Weekly maintenance and repairs and the post-battle repair push run for NPC outfits (their techs, company or HQ stock, treasury); the push order comes from doctrine | R5b, R6b.2 | repair cost equals the player's for the same slot |
 | **R8** mechbay parity | NPC structural repair, rebuild and fabrication at its base HQ by `hq_ops` once home; a write-off follows `beyondEconomicalRepair` | R7 | bay limits apply to NPC jobs |
 | **R9** procurement parity | NPC meks and parts bought by `buyListing` / `orderPart` at its HQ or company site, chosen by band policy and `spareDemand` / `componentDemand`; `selectNpcProcurement`, `stageBuy` and the merc draw path go | R6b.2, R8 | refusal consumes nothing; shared market |
 | **R10** sale parity | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9 | sale price equals `unitSaleValue` |
@@ -1548,6 +1549,27 @@ whose design depends on a different choice is re-planned.
   player's in-transit form (a `unit_transfers` row due on its arrival day),
   which needs NPC support in the transfer-arrival tick reachable only by
   migrated saves.
+- **R7-D1 to R7-D5 — NPC field repair. John's choices (2026-10-31, the R7
+  plan):** every recommendation.
+  - *R7-D1 — NPC companies pay.* Weekly consumables and repair labour at
+    the player's prices come out of the base HQ's funds, with no ledger row
+    (R6b-D4) and no commander multiplier. *Alternative:* hours only, with no
+    cash until R12.
+  - *R7-D2 — doctrine → push order.* `aggressive` and `opportunist` →
+    heaviest first; `cautious` and `honorable` → worst-hit first;
+    `attritional` → spread (`rivals.mercCompanyRepairOrder`).
+    *Alternative:* every company spreads.
+  - *R7-D3 — astechs in existing saves.* No schema step: a v84 campaign's
+    companies hire their astechs at the next 1st, at the short-team rate
+    until then. *Alternative:* a v84 → v85 migration hiring them from the
+    retained seed.
+  - *R7-D4 — what the player sees.* A quiet log: no `[maintenance]`,
+    `[repair]`, `[roster]` or `[medbay]` line for an NPC outfit; the company
+    sheet's unit condition shows the result. *Alternative:* the player's
+    lines tagged with the company.
+  - *R7-D5 — no stock until R9.* NPC repair sites hold nothing until R9
+    buys parts, so R7 restores damaged slots and quality but not destroyed
+    slots or armour. *Alternative:* R9 ahead of R8.
 
 ## Implementation choices (planner-owned; not decisions for John)
 
@@ -1612,9 +1634,10 @@ Each increment plan may refine these under the contract:
   absence of any `cbills` write in `black_market.zig`; 4a starts with a
   regression test, and if another owner already charges it, 4a reduces to the
   target check only.
-- **Design-doc mismatch.** `docs/p2-conventional-combat-design.md` §NPC Policy
-  claims NPC repair through P2 owners that do not yet run for NPC companies;
-  R7 updates that section when NPC field repair lands.
+- **Design-doc mismatch (closed by R7).** `docs/p2-conventional-combat-design.md`
+  §NPC Policy claimed NPC repair through P2 owners that did not run for NPC
+  companies; R7 made the field-repair claim true and names mechbay repair as
+  R8's.
 
 ## Non-goals
 

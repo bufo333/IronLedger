@@ -5472,7 +5472,7 @@ test "readiness counts wounded, permanent injuries, banked XP and depot hulls; m
         first_mek = e.value_ptr.id;
         first_pilot = e.value_ptr.pilot;
     };
-    _ = try @import("medical.zig").inflict(&gs, first_pilot, .combat, 2, "test");
+    _ = try @import("medical.zig").inflict(&gs, first_pilot, .combat, 2, "test", .medical);
     try gs.person(first_pilot).?.injuries.append(gs.allocator(), .{ .location = .head, .severity = 3, .incurred_day = 0, .permanent = true, .healed = true });
     for (gs.unit(first_mek).?.slots.items) |*sl| if (sl.class == .structure) {
         sl.condition = .damaged;

@@ -1005,13 +1005,18 @@ fn indexOfListing(listings: []const market.Listing, id: types.ListingId) usize {
 // ---- NPC crews (docs/p5d-conflict-world-design.md R5b) ----------------------
 
 /// Whether a merc company hires `role` to its manning table
-/// (docs/p5d-conflict-world-design.md R5b-D4): its crews
-/// (`unit.crewRoleFor`), its techs, and its doctors and medics. Astechs wait
-/// for the rules that read them (R7, R12); admins are hired to its base
-/// HQ's desks, not its manning table (`prepareHiring`, R6b-D2).
+/// (docs/p5d-conflict-world-design.md R5b-D4, R7): its crews
+/// (`unit.crewRoleFor`), its techs and the astechs whose teams set their
+/// hours (`maintenance.techWeeklyHoursAvailable`), and its doctors and
+/// medics. Admins are hired to its base HQ's desks, not its manning table
+/// (`prepareHiring`, R6b-D2).
 pub fn npcHiresRole(role: person_mod.Role) bool {
-    return role.isCombat() or role.isTech() or role == .doctor or role == .medic;
+    return role.isCombat() or role.isTech() or role == .astech or role == .doctor or role == .medic;
 }
+
+/// Which manning-table roles a hiring pass fills (`npcHiresRole` for every
+/// live pass).
+pub const RoleSet = *const fn (role: person_mod.Role) bool;
 
 /// The campaign's units, forces and HQs as they stand once a pending commit
 /// lands: `units` and `forces` less `removed_units`, plus `new_forces` and
@@ -1067,18 +1072,19 @@ pub fn prepareCrews(
 }
 
 /// Which companies a hiring pass releases, crews and staffs, each list in
-/// the order the pass takes it.
+/// the order the pass takes it, and the manning roles its crews fill.
 pub const Hiring = struct {
     released: []const types.MercCompanyId = &.{},
     crews: []const types.MercCompanyId = &.{},
     desks: []const types.MercCompanyId = &.{},
+    crew_roles: RoleSet = npcHiresRole,
 };
 
 /// Single owner of NPC hiring (docs/p5d-conflict-world-design.md R5b,
 /// R5b-D2, R5b-D4, R5b-D5, R6b-D2): on the holdings `pending` leaves,
 /// release every person on the books of each company of `hiring.released`;
 /// then for each company of `hiring.crews`, in that order, hire its open
-/// manning rows of the roles it hires (`npcHiresRole`) by the player's
+/// manning rows of the roles `hiring.crew_roles` names by the player's
 /// owners (`personnel.manningNeeds` / `manningHave`, which count the
 /// wounded, so only the dead and departed are replaced) and seat its units
 /// by the player's auto-assign rule (`crew.autoAssignOrdinary`); then for
@@ -1113,7 +1119,7 @@ pub fn prepareHiring(
         p.status = .released;
         try releases.append(scratch, p.id);
     };
-    for (hiring.crews) |id| try hireAndSeat(&view, scratch, persist, rng, id);
+    for (hiring.crews) |id| try hireAndSeat(&view, scratch, persist, rng, id, hiring.crew_roles);
     for (hiring.desks) |id| try hireDesks(&view, scratch, persist, rng, id);
 
     var seats: std.ArrayListUnmanaged(PreparedCrews.Seat) = .empty;
@@ -1211,12 +1217,12 @@ fn listWithRoom(comptime T: type, alloc: std.mem.Allocator, items: []const T, ro
     return list;
 }
 
-/// Hire merc company `id`'s open rows on `view` and seat its units
-/// (`prepareCrews`). Records are allocated in `persist`.
-fn hireAndSeat(view: *GameState, scratch: std.mem.Allocator, persist: std.mem.Allocator, rng: *rng_mod.Rng, id: types.MercCompanyId) !void {
+/// Hire merc company `id`'s open rows of the roles `roles` names on `view`
+/// and seat its units (`prepareHiring`). Records are allocated in `persist`.
+fn hireAndSeat(view: *GameState, scratch: std.mem.Allocator, persist: std.mem.Allocator, rng: *rng_mod.Rng, id: types.MercCompanyId, roles: RoleSet) !void {
     const company = rivals.mercCompanyForce(view, id) orelse return error.CorruptSave;
     for (personnel.manningNeeds(view, company)) |row| {
-        if (!npcHiresRole(row.role)) continue;
+        if (!roles(row.role)) continue;
         var have = personnel.manningHave(view, company, row.role);
         while (have < row.need) : (have += 1) {
             if (view.next_person_id == 0 or view.next_person_id == std.math.maxInt(u32)) return error.PersonIdExhausted;
@@ -3325,7 +3331,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 2842533280153149557), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 4870636192756147760), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew
@@ -3360,17 +3366,25 @@ fn expectCrewedForTest(gs: *GameState, id: types.MercCompanyId) !void {
     for (base.facilities.items) |f| try std.testing.expectEqual(f.level, base.effectiveFacilityLevel(f.kind));
 }
 
-test "every seeded merc company is crewed: each unit in its line by a fit crew of its role, its crew, tech and medical rows filled, no astech hired, and its base HQ's desks staffed by its own admins" {
+test "every seeded merc company is crewed: each unit in its line by a fit crew of its role, its crew, tech, astech and medical rows filled, its techs at the full-team rate, and its base HQ's desks staffed by its own admins" {
     const commands = @import("commands.zig");
+    const maintenance = @import("maintenance.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 5101 });
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     var eligible: usize = 0;
+    var astechs: usize = 0;
     for (gs.merc_companies.keys()) |id| {
         try expectCrewedForTest(&gs, id);
         eligible += @intFromBool(rivals.mercCompanyEligibleAsOpFor(&gs, id));
+        astechs += personnel.manningHave(&gs, rivals.mercCompanyForce(&gs, id).?, .astech);
     }
     try std.testing.expect(eligible > 0);
+    try std.testing.expect(astechs > 0);
+    // A full astech team gives every NPC tech their whole week.
+    for (gs.people.values()) |*p| if (!p.ownedByPlayer() and p.role.isTech()) {
+        try std.testing.expectEqual(@as(u32, p.weekly_hours), maintenance.techWeeklyHoursAvailable(&gs, p));
+    };
     // Seeded crews are walk-ins on the seed day, with no signing bonus or
     // payroll: the outfit's treasury and ledger hold nothing of theirs.
     for (gs.people.values()) |p| if (!p.ownedByPlayer()) try std.testing.expectEqual(@as(u32, 0), p.recruited_day);
@@ -3405,6 +3419,34 @@ test "a dead NPC admin's desk stands empty until the next monthly pass hires a r
     try std.testing.expectEqual(admin.role, replacement.role);
     try std.testing.expectEqual(base, replacement.posted_hq);
     try std.testing.expectEqual(types.Outfit{ .merc_company = id }, replacement.outfit);
+    try expectCrewedForTest(&gs, id);
+}
+
+test "a dead NPC astech is replaced by the next monthly pass, and the company's tech hours come back with them" {
+    // docs/p5d-conflict-world-design.md R7: astechs are a manning role every
+    // live crew pass hires.
+    const commands = @import("commands.zig");
+    const maintenance = @import("maintenance.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 5106 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    gs.market_listings.clearRetainingCapacity();
+    const id = gs.merc_companies.keys()[0];
+    const company = rivals.mercCompanyForce(&gs, id).?;
+    const need = personnel.manningHave(&gs, company, .astech);
+    try std.testing.expect(need > 0);
+    const tech = for (gs.people.values()) |*p| {
+        if (rivals.ownedByMercCompany(p.outfit, id) and p.role.isTech()) break p.id;
+    } else return error.TestUnexpectedResult;
+    const full = maintenance.techWeeklyHoursAvailable(&gs, gs.person(tech).?);
+    for (gs.people.values()) |p| if (rivals.ownedByMercCompany(p.outfit, id) and p.role == .astech) {
+        _ = try personnel.depart(&gs, p.id, .kia, 0, "");
+    };
+    try std.testing.expectEqual(@as(u32, 0), personnel.manningHave(&gs, company, .astech));
+    try std.testing.expect(maintenance.techWeeklyHoursAvailable(&gs, gs.person(tech).?) < full);
+    try runMercLifecycle(&gs);
+    try std.testing.expectEqual(need, personnel.manningHave(&gs, company, .astech));
+    try std.testing.expectEqual(full, maintenance.techWeeklyHoursAvailable(&gs, gs.person(tech).?));
     try expectCrewedForTest(&gs, id);
 }
 

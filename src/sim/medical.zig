@@ -38,8 +38,11 @@ pub const WoundCause = enum { combat, accident };
 /// Where a wound lands (MekHQ `InjuryUtil` hit locations,
 /// collapsed to 2d6): head and internal on the extremes, limbs in the
 /// middle. Accidents in the bay break arms, legs and ribs, not skulls.
-pub fn rollLocation(gs: *GameState, cause: WoundCause) person_mod.InjuryLocation {
-    const roll = gs.rng.roll2d6(.medical);
+/// Rolled on `stream`, the caller's (`.medical` for battle wounds and the
+/// player's accidents, `.rivals` for an NPC maintenance accident,
+/// docs/p5d-conflict-world-design.md R7).
+pub fn rollLocation(gs: *GameState, cause: WoundCause, stream: rng_mod.Stream) person_mod.InjuryLocation {
+    const roll = gs.rng.roll2d6(stream);
     const combat: person_mod.InjuryLocation = switch (roll) {
         2 => .head,
         3, 4 => .internal,
@@ -60,17 +63,18 @@ pub fn rollLocation(gs: *GameState, cause: WoundCause) person_mod.InjuryLocation
 }
 
 /// Wound someone: record a new injury of `severity` (1 light, 2 serious,
-/// 3 crippling) at a rolled location. A crippling head or internal wound is
-/// permanent on 2d6 ≤ `tuning.medical.permanent_target` (`.medical` stream).
+/// 3 crippling) at a location rolled on `stream` (`rollLocation`). A
+/// crippling head or internal wound is permanent on 2d6 ≤
+/// `tuning.medical.permanent_target`, on the same stream.
 /// Returns the wound for the caller's record, or `null` if the person was not
 /// found or was already KIA. Healing starts when the medbay admits them. A
 /// merc company's person is admitted at once and earns no award and no log
 /// line, which are the player's.
-pub fn inflict(gs: *GameState, person_id: types.PersonId, cause: WoundCause, severity: u8, why: []const u8) !?battle_report.CrewOutcome.Wound {
+pub fn inflict(gs: *GameState, person_id: types.PersonId, cause: WoundCause, severity: u8, why: []const u8, stream: rng_mod.Stream) !?battle_report.CrewOutcome.Wound {
     const p = gs.person(person_id) orelse return null;
     if (p.status == .kia) return null;
-    const location = rollLocation(gs, cause);
-    const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(.medical) <= tuning.medical.permanent_target;
+    const location = rollLocation(gs, cause, stream);
+    const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(stream) <= tuning.medical.permanent_target;
     try p.injuries.append(gs.allocator(), .{
         .location = location,
         .severity = @min(severity, 3),
@@ -733,7 +737,7 @@ test "inflict returns the wound that was appended to the person's injuries" {
     defer gs.deinit();
     _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
     const id = try gs.hirePerson("Lori", "Kalmar", .mekwarrior);
-    const wound = (try inflict(&gs, id, .combat, 2, "test")).?;
+    const wound = (try inflict(&gs, id, .combat, 2, "test", .medical)).?;
     const p = gs.person(id).?;
     // The returned wound describes the injury that was appended.
     try std.testing.expectEqual(@as(usize, 1), p.injuries.items.len);
@@ -749,8 +753,8 @@ test "injuries land by location, heal on their own days, and permanent ones scar
     _ = try gs.hirePerson("Ivan", "Petrov", .doctor);
     try gs.addStock(.{ .hq = gs.seat() }, "medical_supplies", 10);
 
-    _ = try inflict(&gs, id, .combat, 1, "test");
-    _ = try inflict(&gs, id, .accident, 3, "test");
+    _ = try inflict(&gs, id, .combat, 1, "test", .medical);
+    _ = try inflict(&gs, id, .accident, 3, "test", .medical);
     const p = gs.person(id).?;
     try std.testing.expectEqual(person_mod.Status.wounded, p.status);
     try std.testing.expectEqual(@as(u32, 2), p.openInjuries());

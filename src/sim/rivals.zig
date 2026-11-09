@@ -166,6 +166,30 @@ pub fn mercCompanyFunds(gs: *const GameState, id: types.MercCompanyId) error{Cor
     return (try mercCompanyBase(gs, id)).funds;
 }
 
+/// Charge merc company `id` `amount` (≥ 0) for its field work: one debit
+/// of its base HQ's `funds` at the full rate, with no ledger row and no
+/// commander multiplier, which are the player's
+/// (docs/p5d-conflict-world-design.md R6b-D4, R7-D1). The funds may go
+/// below zero, as a player HQ's may. `CorruptSave` when the company holds no
+/// HQ, before any change.
+pub fn chargeMercCompanyFunds(gs: *GameState, id: types.MercCompanyId, amount: types.CBills) error{CorruptSave}!void {
+    std.debug.assert(amount >= 0);
+    (try mercCompanyBase(gs, id)).funds -= amount;
+}
+
+/// The order a merc company's techs take the damage in the night after a
+/// fight, from its doctrine (docs/p5d-conflict-world-design.md R7-D2): the
+/// aggressive and the opportunist get their heaviest guns back first, the
+/// cautious and the honorable save the hull nearest loss, and the
+/// attritional keep the whole line in shape. Pure.
+pub fn mercCompanyRepairOrder(doctrine: merc_company_mod.RivalDoctrine) types.RepairOrder {
+    return switch (doctrine) {
+        .aggressive, .opportunist => .heaviest_first,
+        .cautious, .honorable => .worst_first,
+        .attritional => .spread,
+    };
+}
+
 /// The base HQ merc company `id` of `band` is founded with
 /// (docs/p5d-conflict-world-design.md P3, P7, R6b-D1): on `world`, at the
 /// band's `base_tier` with `merc_band.baseFacilities`, named `"<world>
@@ -1461,4 +1485,29 @@ test "a merc company stands on its base HQ's world, is ready from its ready day,
     try validateMercCompanyReadyDays(&gs);
     gs.merc_companies.getPtr(id).?.ready_day = 2;
     try std.testing.expectError(error.CorruptSave, validateMercCompanyReadyDays(&gs));
+}
+
+test "each doctrine picks its repair order, and a company's field-work charge debits its base HQ's funds and nothing else" {
+    const Case = struct { doctrine: merc_company_mod.RivalDoctrine, order: types.RepairOrder };
+    const cases = [_]Case{
+        .{ .doctrine = .aggressive, .order = .heaviest_first },
+        .{ .doctrine = .cautious, .order = .worst_first },
+        .{ .doctrine = .attritional, .order = .spread },
+        .{ .doctrine = .opportunist, .order = .heaviest_first },
+        .{ .doctrine = .honorable, .order = .worst_first },
+    };
+    for (cases) |case| try std.testing.expectEqual(case.order, mercCompanyRepairOrder(case.doctrine));
+
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 47 });
+    defer gs.deinit();
+    const id: types.MercCompanyId = @enumFromInt(1);
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .faction_key = "LC", .band_key = "band_1_2" });
+    try std.testing.expectError(error.CorruptSave, chargeMercCompanyFunds(&gs, id, 100));
+    _ = try giveMercCompanyBaseForTest(&gs, id, "skye", 1_000);
+    const ledger = gs.ledger.transactions.items.len;
+    const outfit_funds = gs.funds;
+    try chargeMercCompanyFunds(&gs, id, 1_500);
+    try std.testing.expectEqual(@as(types.CBills, -500), try mercCompanyFunds(&gs, id));
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(outfit_funds, gs.funds);
 }

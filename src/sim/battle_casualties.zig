@@ -32,10 +32,10 @@ pub fn apply(gs: *GameState, id: types.PersonId, severity: u8, has_mash: bool) !
         if (p.ownedByPlayer()) gs.stats.people_kia += 1;
         result.outcome.fate = .kia;
     } else if (severity >= tb.cookoff_severity) {
-        result.outcome.wound = try medical.inflict(gs, id, .combat, wound_severity, "battle");
+        result.outcome.wound = try medical.inflict(gs, id, .combat, wound_severity, "battle", .medical);
     } else if (severity >= tb.slot_hit_severity) {
         const need: u8 = if (has_mash) tb.wound_target_mash else tb.wound_target;
-        if (gs.rng.roll2d6(.battle) >= need) result.outcome.wound = try medical.inflict(gs, id, .combat, wound_severity, "battle");
+        if (gs.rng.roll2d6(.battle) >= need) result.outcome.wound = try medical.inflict(gs, id, .combat, wound_severity, "battle", .medical);
     }
     if (result.outcome.wound != null) {
         result.wounded = 1;

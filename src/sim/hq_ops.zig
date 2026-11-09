@@ -947,7 +947,7 @@ fn completeJob(gs: *GameState, job: *state_mod.BayJob) !bool {
                 if (injure_tech_ptr) |it| if (it.status == .active) {
                     const severity: u8 = if (acc_days <= tuning.maintenance.injury_days_serious) 1 else if (acc_days <= tuning.maintenance.injury_days_crippling) 2 else 3;
                     // inflict: location, permanent check, append injury.
-                    const location = @import("medical.zig").rollLocation(gs, .accident);
+                    const location = @import("medical.zig").rollLocation(gs, .accident, .medical);
                     const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(.medical) <= tuning.medical.permanent_target;
                     it.injuries.appendAssumeCapacity(.{
                         .location = location,

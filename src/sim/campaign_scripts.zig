@@ -645,10 +645,11 @@ test "campaign styles diverge in ending and hull loss" {
 /// another outfit's state (ARCHITECTURE.md §5 "Ownership"): its people,
 /// units and forces the player's alone, and what NPC policy alone moves set
 /// aside: the `.rivals` stream it draws on (docs/p5d-conflict-world-design.md
-/// "Implementation choices"), the person counter its hires advance, and the
-/// rival records whose company link reads NPC strength. Every other field,
-/// every other stream included, is the campaign's own. Lists live in
-/// `alloc`; the projection is only read.
+/// "Implementation choices"), the person counter its hires advance, the
+/// rival records whose company link reads NPC strength, and each merc
+/// company base HQ's funds, which its own spending and field work move
+/// (R6b-D4, R7-D1). Every other field, every other stream included, is the
+/// campaign's own. Lists live in `alloc`; the projection is only read.
 pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameState {
     var view = gs.*;
     view.people = .empty;
@@ -657,6 +658,10 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
     for (gs.units.keys(), gs.units.values()) |id, u| if (u.ownedByPlayer()) try view.units.put(alloc, id, u);
     view.forces = .empty;
     for (gs.forces.keys(), gs.forces.values()) |id, f| if (f.ownedByPlayer()) try view.forces.put(alloc, id, f);
+    view.hqs = try gs.hqs.clone(alloc);
+    for (view.hqs.values()) |*h| if (!h.ownedByPlayer()) {
+        h.funds = 0;
+    };
     view.rng.prngs[@intFromEnum(rng_mod.Stream.rivals)] = rng_mod.Rng.fresh(0, .rivals);
     view.next_person_id = 0;
     view.rivals = .empty;
@@ -671,12 +676,15 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 /// player rule acts on A's foreign entities: its pilot and tech keep their
 /// seats on the mothballed unit, the units, lance, company funds and stores
 /// come out as they went in, and so does the base HQ but for the funds and
-/// staff NPC policy moves (nothing billed, repaired, maintained, posted,
-/// built or drawn from, no board or hall at the HQ); the base comes out
-/// fully staffed by its own admins and byte-identical to twin B's, so no
-/// player rule moved its funds or staff either; the miserable veteran is
-/// still on the books (no turnover) and the trainee's program unchanged.
-/// NPC policy may heal its wounded. As the player's systems see them
+/// staff NPC policy moves (nothing billed by a player rule, repaired or
+/// maintained (the mothballed unit and the wreck take no field work),
+/// posted, built or drawn from, no board or hall at the HQ); the base comes
+/// out fully staffed by its own admins and byte-identical to twin B's but
+/// for its funds, which the company's own field work moves and A's extra
+/// people may change (docs/p5d-conflict-world-design.md R7), so no player
+/// rule moved its staff or stock either; the miserable veteran is still on the
+/// books (no turnover) and the trainee's program unchanged. NPC policy may
+/// heal its wounded. As the player's systems see them
 /// (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
@@ -723,7 +731,9 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     try std.testing.expectEqual(base.staffRequired().total(), base.staff_assigned);
     var base_a = std.hash.Wyhash.init(0);
     var base_b = std.hash.Wyhash.init(0);
-    digest.update(&base_a, base.*);
+    var base_without_funds = base.*;
+    base_without_funds.funds = b.hqs.getPtr(fx.hq).?.funds;
+    digest.update(&base_a, base_without_funds);
     digest.update(&base_b, b.hqs.getPtr(fx.hq).?.*);
     try std.testing.expectEqual(base_b.final(), base_a.final());
     fx.remove(a);

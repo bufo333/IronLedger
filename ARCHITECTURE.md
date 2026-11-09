@@ -276,7 +276,7 @@ cheap, copyable, and impossible to mix up.
   `Force.ownedByPlayer`, `Person.ownedByPlayer` and `Hq.ownedByPlayer`:
   every player rule, query, checklist, rating, payroll, morale, retention,
   turnover, training, rest, medical, award, rank, share, staffing,
-  maintenance, repair, carry-bill, supply, transfer, artillery crewing,
+  carry-bill, supply, transfer, artillery crewing,
   starter and contract walk skips an entity it rejects, and so does every HQ
   walk of the player's: board, hall and artillery-market refresh, upkeep,
   staffing, bay and construction passes, keep-stocked and resupply sources,
@@ -290,7 +290,19 @@ cheap, copyable, and impossible to mix up.
   `personnel.vacateSeats`) act on the company or person they are given, in
   that company's or person's own outfit, and the daily healing walk
   (`medical.runDailyHealing`) heals every outfit's wounded, each in its own
-  company's beds and outfit's cover. Beyond those,
+  company's beds and outfit's cover. The weekly maintenance and field-repair
+  walks and the post-battle repair push work one outfit's units at a time
+  (`maintenance.Scope`, docs/p5d-conflict-world-design.md R7): the player's
+  first, then each undissolved merc company's in id order, each by its own
+  techs and astechs from the stock at its own repair site
+  (`sites.siteForForce`, a merc company's base HQ) and paid by its own payer.
+  The player's scope rolls on `.maintenance`, bills the ledger by company at
+  the commander's repair multiplier, writes its log lines and queues depot
+  jobs; a merc company's rolls on `.rivals`, debits its base HQ's funds at the
+  full rate with no ledger row (`rivals.chargeMercCompanyFunds`), writes no
+  line and queues no depot work (R8). A tech accident wounds and replaces
+  within the tech's own outfit (`maintenance.replaceTechReferences`). Beyond
+  those,
   persistence save and load, the digest, campaign backup and restore,
   prepared storage copies, `GameState.deinit` and integrity validation see
   every owner. `commands.execute` refuses a payload
@@ -318,8 +330,8 @@ cheap, copyable, and impossible to mix up.
   **A merc company's crews are its people** (docs/p5d-conflict-world-design.md
   R5b). Seeding, every founding and every monthly lifecycle pass hire each
   active company's open manning rows of crews (`unit.crewRoleFor`), techs,
-  doctors and medics (`merc_lifecycle.npcHiresRole`; no astechs, and admins
-  only to its base HQ's desks, R6b-D2) through the player's owners (`personnel.manningNeeds` / `manningHave`,
+  astechs, doctors and medics (`merc_lifecycle.npcHiresRole`; admins only to
+  its base HQ's desks, R6b-D2) through the player's owners (`personnel.manningNeeds` / `manningHave`,
   which count the wounded, so only the dead and departed are replaced) and
   seat them by the player's auto-assign rule (`crew.autoAssignOrdinary`), all
   on the company's own outfit (`merc_lifecycle.prepareCrews`, inside the
@@ -347,8 +359,13 @@ cheap, copyable, and impossible to mix up.
   placed by the player's rule (`toe.placementDestination`): a mek or vehicle
   in the first line lance with a free seat, anything else in the company's
   pool. A battle damages a drawn unit's armour and slots as it does the
-  player's (§7 "The phased engagement"), and nothing repairs an NPC unit, so
-  the damage stays: the unit fights on at its condition. A liquidation still
+  player's (§7 "The phased engagement"), and the unit fights on at its
+  condition until its company's own techs fix it: the player's weekly field
+  repairs and, the night after the fight, the player's repair push in the
+  order its doctrine picks (`rivals.mercCompanyRepairOrder`) work its
+  damaged non-structure slots by hours and its destroyed ones and armour from
+  the stock at its base HQ (above). Structure is depot work, the player's
+  alone (mechbay parity is R8), so a cored unit keeps that damage. A liquidation still
   lists a damaged unit's hull at the pristine listing condition, and the paid
   draw and the lifecycle buy count it as a whole hull. Whoever holds the
   field keeps the wrecks: a drawn unit destroyed on a field the company
@@ -1607,6 +1624,11 @@ healing multiplier), or field without. Beds go out in one pass over the wounded 
 soonest discharge, with one count per home HQ's beds (`medical.homeBedCapacity`)
 and one per deployed company's field beds; a patient waits only when their
 own HQ's beds are full. Leave sends the exhausted to R&R at double recovery.
+
+Tech time, field repairs and accidents apply to every outfit, each by its
+own techs and astechs, its own stock and its own funds (§5 "Ownership",
+`maintenance.Scope`): a merc company's checks and accidents roll on
+`.rivals` and write no line, and its swaps stay within its own company.
 
 **The end-turn checklist.** Ending a turn first runs `turnWarnings`:
 decisions near deadline, open pilot/tech slots, understaffed HQs, hungry or

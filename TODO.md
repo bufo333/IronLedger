@@ -218,8 +218,15 @@ A package has one primary invariant or subsystem outcome.
   `merc_hull_arrivals` and `npc_market_reach_ly` are gone; schema v84 with a
   chained v71–v83 → v84 migration dropping every hull arrival, each such hull
   fieldable from the migration.
-- [ ] P5d R7 NPC field repair parity: weekly maintenance and repairs and the
-  post-battle repair push run for NPC outfits. Needs R5b and R6b.2.
+- [x] P5d R7 NPC field repair parity: the player's weekly maintenance and
+  field repairs run for every undissolved merc company after the player's,
+  in company id order, and its drawn line gets the player's repair push the
+  night after a merc-contract fight in the order its doctrine picks; each
+  works the company's own units by its own techs and astechs, from the stock
+  at its base HQ, paid from its base HQ's funds at the player's prices with
+  no ledger row; NPC rolls and accidents are on `.rivals` and write no log
+  line; depot work stays the player's (R8); every live crew pass hires
+  astechs, and the frozen v81 crew reconstruction does not; no schema step.
 - [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at
   the base HQ by the player's bay owners. Needs R7.
 - [ ] P5d R9 NPC procurement parity: meks and parts bought through the

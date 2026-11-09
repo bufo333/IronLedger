@@ -133,6 +133,24 @@ def wait_for(text, timeout=6.0, tail=30000):
         drain(0.2)
     return False
 
+def advance_days(n, timeout=60.0):
+    """`:day n`, then drain until the advance has finished, and return the
+    text drawn since the command. The client reads no key and draws nothing
+    while it advances, so a quiet pause is not the end of one: it is done
+    when the status line every finished advance writes (`day N · <date>`)
+    names a day later than the wide header's (`day N  ·  outfit`) before."""
+    before = int(re.findall(r"day (\d+)  ·  outfit", plain())[-1])
+    mark = len(out)
+    send(":"); send(f"day {n}\r")
+    end = time.time() + timeout
+    while True:
+        since = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark:]).decode("utf-8", "replace")
+        if any(int(d) > before for d in re.findall(r"day (\d+) · (?!year )", since)):
+            return since
+        if time.time() >= end:
+            raise AssertionError(f"day {n} from day {before} did not finish within {timeout:g}s: " + plain()[-3000:])
+        drain(0.2)
+
 assert wait_for("MERCENARY COMMAND CONSOLE", timeout=20), "welcome screen missing: " + plain()[-2000:]   # a cold runner takes a while to first paint
 send("s", 0.8)
 assert "SETTINGS" in plain()[-30000:], plain()[-2000:]
@@ -514,19 +532,17 @@ if has_ops:
 else:
     send("\x1b", 0.5)            # close any modal that opened
 for _ in range(8):
-    send(":"); send("day 30\r", 2.5)
-    if "BATTLE ORDERS" in plain()[-20000:]:
+    after = advance_days(30)
+    if "BATTLE ORDERS" in after:
         break
     send("\x1b", 0.5)
-assert "contact ahead: battle orders" in plain()[-2000:], plain()[-3000:]
+assert "contact ahead: battle orders" in after, plain()[-3000:]
 send("\x1b[C", 1.0)
-assert "ROE → cautious" in plain()[-2000:], plain()[-3000:]
+assert wait_for("ROE → cautious", tail=2000), plain()[-3000:]
 send("k", 0.5)                 # the cursor wraps: up from the ROE is confirm
 send("\r", 1.0)
 assert wait_for("battle orders given", tail=2000), plain()[-3000:]
-mark = len(out)
-send(":"); send("day 30\r", 2.5)
-after = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark:]).decode("utf-8", "replace")
+after = advance_days(30)
 assert "contact ahead" not in after and "BATTLE ORDERS" not in after, after[-3000:]
 
 

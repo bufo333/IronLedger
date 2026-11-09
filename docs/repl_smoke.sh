@@ -19,6 +19,31 @@ else
   fi
   rm -f "$db"
 fi
+# run_repl STORE INPUT OUTPUT: a watchdog kills a hung REPL (macOS has no
+# `timeout`); the exit status is checked either way. The watchdog's sleep
+# is its own child, killed with it, so none outlives the run.
+run_repl() {
+  "$exe" --repl --store "$1" < "$2" > "$3" 2>&1 &
+  repl=$!
+  (
+    sleep "${SMOKE_TIMEOUT_S:-300}" &
+    nap=$!
+    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    wait "$nap" && kill -9 "$repl" 2>/dev/null
+  ) &
+  watchdog=$!
+  status=0
+  wait "$repl" || status=$?
+  kill "$watchdog" 2>/dev/null || true
+  wait "$watchdog" 2>/dev/null || true
+  if [ "$status" -ne 0 ]; then
+    echo "REPL exited with status $status (killed after ${SMOKE_TIMEOUT_S:-300}s if 137)"
+    tail -40 "$3"
+    exit 1
+  fi
+}
+# The opening, through the last hire. A probe run of it alone, in its own
+# private store, prints the ids those hires get, which the main run uses.
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
@@ -45,7 +70,24 @@ printf '%s\n' \
   'autoadmit off' \
   'hire mekwarrior Grayson Carlyle' \
   'hire vehicle_crew Ace Pilot' \
-  'hire tech_mechanic Local Mech' \
+  'hire tech_mechanic Local Mech' > "$work/opening"
+printf '%s\n' 'quit' | cat "$work/opening" - > "$work/probe-input"
+run_repl "$work/probe.db" "$work/probe-input" "$work/probe-output"
+# hired_id NAME: the id the probe's one `hired #N: NAME (` line gives.
+hired_id() {
+  ids=$(grep -o "hired #[0-9][0-9]*: $1 (" "$work/probe-output" | cut -d'#' -f2 | cut -d: -f1)
+  case "$ids" in
+    '' | *[!0-9]*)
+      echo "MISSING: one hired id for $1 in the probe run" >&2
+      tail -40 "$work/probe-output" >&2
+      exit 1 ;;
+  esac
+  echo "$ids"
+}
+crew_id=$(hired_id 'Ace Pilot') || exit 1
+tech_id=$(hired_id 'Local Mech') || exit 1
+cp "$work/opening" "$work/input"
+printf '%s\n' \
   'fabricate comp_arm 1' \
   'strip 195' \
   'roe co:61 cautious' \
@@ -61,14 +103,14 @@ printf '%s\n' \
   'artillery' \
   'artillery 1' \
   'attacharty 1 co:61' \
-  'seat 1 commander 986' \
+  "seat 1 commander $crew_id" \
   'detacharty 1' \
   'seat 1 gunner clear' \
   'artytech 1 1' \
-  'artytech 1 987' \
+  "artytech 1 $tech_id" \
   'artytech 1 clear' \
   'reloadarty 1 badname' \
-  'artytech 1 987' \
+  "artytech 1 $tech_id" \
   'reloadarty 1 long_tom' \
   'artytech 1 clear' \
   'repairarty badid' \
@@ -141,33 +183,13 @@ printf '%s\n' \
   'battle 26 withdraw' \
   'conflicts' \
   'save' \
-  'quit' > "$work/input"
-# run_repl STORE INPUT OUTPUT: a watchdog kills a hung REPL (macOS has no
-# `timeout`); the exit status is checked either way. The watchdog's sleep
-# is its own child, killed with it, so none outlives the run.
-run_repl() {
-  "$exe" --repl --store "$1" < "$2" > "$3" 2>&1 &
-  repl=$!
-  (
-    sleep "${SMOKE_TIMEOUT_S:-300}" &
-    nap=$!
-    trap 'kill "$nap" 2>/dev/null; exit 0' TERM
-    wait "$nap" && kill -9 "$repl" 2>/dev/null
-  ) &
-  watchdog=$!
-  status=0
-  wait "$repl" || status=$?
-  kill "$watchdog" 2>/dev/null || true
-  wait "$watchdog" 2>/dev/null || true
-  if [ "$status" -ne 0 ]; then
-    echo "REPL exited with status $status (killed after ${SMOKE_TIMEOUT_S:-300}s if 137)"
-    tail -40 "$3"
-    exit 1
-  fi
-}
+  'quit' >> "$work/input"
 run_repl "$db" "$work/input" "$work/output"
 out=$(cat "$work/output")
 check() { echo "$out" | grep -q -- "$1" || { echo "MISSING: $1"; echo "$out" | tail -40; exit 1; }; }
+# The main run hired the people the probe named.
+check "hired #$crew_id: Ace Pilot ("
+check "hired #$tech_id: Local Mech ("
 check 'no air wing slot'
 check 'that HQ has no free company slot'
 check 'role .*have  need'

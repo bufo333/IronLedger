@@ -27,6 +27,78 @@ const artillery_crew = @import("artillery_crew.zig");
 const artillery_service = @import("artillery_service.zig");
 const personnel = @import("personnel.zig");
 const treasury = @import("treasury.zig");
+const rivals = @import("rivals.zig");
+const medical = @import("medical.zig");
+
+/// Whose field work a pass does (ARCHITECTURE.md §5 "Ownership";
+/// docs/p5d-conflict-world-design.md R7, §L principle 3): the units of one
+/// outfit, worked by that outfit's own techs from the stock at its own
+/// repair sites. The player's scope rolls on `.maintenance` (an accident's
+/// days and wound on `.medical`), bills the outfit ledger by company at the
+/// commander's `costMultBp(.repair)`, writes its log lines and queues depot
+/// jobs. A merc company's rolls everything on `.rivals`, pays from its base
+/// HQ's funds at the full rate (`rivals.chargeMercCompanyFunds`), writes no
+/// line and queues no depot work (R7-D1, R7-D4; depot work is R8).
+pub const Scope = struct {
+    outfit: types.Outfit,
+
+    pub const player: Scope = .{ .outfit = .player };
+
+    pub fn of(outfit: types.Outfit) Scope {
+        return .{ .outfit = outfit };
+    }
+
+    pub fn isPlayer(self: Scope) bool {
+        return self.outfit == .player;
+    }
+
+    pub fn owns(self: Scope, outfit: types.Outfit) bool {
+        return std.meta.eql(self.outfit, outfit);
+    }
+
+    /// The stream a check, a broken part and an accident check roll on.
+    pub fn stream(self: Scope) rng_mod.Stream {
+        return if (self.isPlayer()) .maintenance else .rivals;
+    }
+
+    /// The stream an accident's days and wound roll on.
+    pub fn woundStream(self: Scope) rng_mod.Stream {
+        return if (self.isPlayer()) .medical else .rivals;
+    }
+};
+
+/// One weekly pass's bill, gathered hull by hull and paid once by its
+/// scope's payer (`Scope`).
+const Bill = struct {
+    scope: Scope,
+    /// The player's per-company buckets (ARCH §11); empty for a merc company.
+    by_company: []treasury.CompanyAmount = &.{},
+    total: types.CBills = 0,
+
+    /// The payer made ready before the pass changes any hull (rule 17): the
+    /// player's buckets built and every ledger row reserved, so the posting
+    /// cannot fail; a merc company's base HQ found (`CorruptSave` without
+    /// one).
+    fn init(gs: *GameState, alloc: std.mem.Allocator, scope: Scope) !Bill {
+        if (!scope.isPlayer()) {
+            _ = try rivals.mercCompanyBase(gs, scope.outfit.merc_company);
+            return .{ .scope = scope };
+        }
+        const by_company = try treasury.companyBuckets(alloc, gs);
+        try gs.reserveLedger(by_company.len + 1);
+        return .{ .scope = scope, .by_company = by_company };
+    }
+
+    fn add(self: *Bill, gs: *GameState, force: types.ForceId, amount: types.CBills) void {
+        self.total += amount;
+        treasury.addToBucket(self.by_company, gs.companyOf(force), amount);
+    }
+
+    fn pay(self: Bill, gs: *GameState, note: []const u8) !void {
+        if (!self.scope.isPlayer()) return rivals.chargeMercCompanyFunds(gs, self.scope.outfit.merc_company, self.total);
+        try treasury.postAttributedCharge(gs, .maintenance, note, commander_mod.costMultBp(gs.commander, .repair), self.total, self.by_company);
+    }
+};
 
 /// Hours a field repair costs the hull's tech (tuning.maintenance).
 const hours_damaged_slot = tuning.maintenance.hours_damaged_slot;
@@ -43,10 +115,14 @@ pub fn slotLabour(part_key: []const u8, wrecked: bool) types.CBills {
     return @divTrunc(part_mod.cost(part_key), if (wrecked) tuning.maintenance.labour_destroyed_divisor else tuning.maintenance.labour_damaged_divisor);
 }
 
-/// Bill repair labour and materials to the books they belong to, scaled
-/// by the commander's bonus.
-fn postRepairLabour(gs: *GameState, labour: types.CBills, books: treasury.Attribution) !void {
+/// Bill the push's repair labour and materials to `company`'s payer
+/// (`Scope`): the player's books it belongs to, scaled by the commander's
+/// bonus, or a merc company's base HQ funds at the full rate.
+fn payRepairLabour(gs: *GameState, company: types.ForceId, labour: types.CBills) !void {
     if (labour <= 0) return;
+    const scope = Scope.of(gs.forceOutfit(company));
+    if (!scope.isPlayer()) return rivals.chargeMercCompanyFunds(gs, scope.outfit.merc_company, labour);
+    const books = treasury.attributionFor(gs, company);
     try gs.postTransaction(.{
         .day = gs.clock.day_index,
         .amount = -types.applyBp(labour, commander_mod.costMultBp(gs.commander, .repair)),
@@ -243,22 +319,24 @@ pub fn findFreeTech(gs: *GameState, role: person_mod.Role, company: types.ForceI
 pub fn runWeeklyMaintenance(gs: *GameState) !void {
     var book: HourBook = .{ .alloc = gs.scratch() };
     defer book.map.deinit(book.alloc);
-    try runWeeklyMaintenanceWithBook(gs, &book);
+    try runWeeklyMaintenanceWithBook(gs, &book, .player);
 }
 
-fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
-    var upkeep_cost: types.CBills = 0;
-    // Consumables bill to each hull's company (ARCH §11). The rows are
-    // reserved before the loop rolls and drifts any hull (rule 17).
+/// `scope`'s weekly maintenance: each of its outfit's hulls that takes field
+/// work rolls once on its stream (`Scope`).
+fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook, scope: Scope) !void {
+    // Consumables bill to each hull's company (ARCH §11), or the merc
+    // company's base. The payer is ready before the loop rolls and drifts
+    // any hull (rule 17).
     var split_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer split_arena.deinit();
-    const by_company = try treasury.companyBuckets(split_arena.allocator(), gs);
-    try gs.reserveLedger(by_company.len + 1);
+    var bill = try Bill.init(gs, split_arena.allocator(), scope);
+    const stream = scope.stream();
 
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or !u.takesFieldWork()) continue;
+        if (!scope.owns(u.outfit) or !u.takesFieldWork()) continue;
         if (u.kind == .infantry) continue; // platoons maintain their own kit
 
         // What this hull asks of this tech: quality, design and skill.
@@ -277,7 +355,7 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
         const afield = !posture.isCompanyHome(gs, gs.companyOf(u.force));
         const tn = maintenanceTarget(u.quality, afield, covered);
 
-        const raw = gs.rng.roll2d6(.maintenance);
+        const raw = gs.rng.roll2d6(stream);
         const total: i32 = @as(i32, raw) + person_mod.skillRollBonus(skill);
 
         const before_q = u.quality;
@@ -295,7 +373,7 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
                         gear += 1;
                     };
                     if (gear > 0) {
-                        var pick = gs.rng.random(.maintenance).uintLessThan(u32, gear);
+                        var pick = gs.rng.random(stream).uintLessThan(u32, gear);
                         for (u.slots.items) |*slot| {
                             if (slot.class == .structure) continue;
                             if (pick == 0) {
@@ -319,7 +397,7 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
             },
         }
         // Quality drift is news: the letter on the resale ticket moved.
-        if (u.quality != before_q) try gs.log(.construction, .{ .company = gs.companyOf(u.force) }, "[maintenance] {s} #{d} quality {s} {s} → {s}{s}", .{
+        if (scope.isPlayer() and u.quality != before_q) try gs.log(.construction, .{ .company = gs.companyOf(u.force) }, "[maintenance] {s} #{d} quality {s} {s} → {s}{s}", .{
             u.chassis_key, @intFromEnum(u.id), if (@intFromEnum(u.quality) < @intFromEnum(before_q)) "slips" else "lifts", @tagName(before_q), @tagName(u.quality), if (!covered) " (nobody turning wrenches)" else "",
         });
 
@@ -327,53 +405,78 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook) !void {
         // working a hull, and then only one bad week in twelve hurts the
         // tech (≈0.23% per hull-week; a 32-hull company sees one every
         // three months or so; tuning.maintenance.accident_*).
-        if (covered and raw == 2 and gs.rng.roll2d6(.maintenance) <= tuning.maintenance.accident_target) try injureTech(gs, tech_id, tuning.maintenance.accident_days_base + gs.rng.roll2d6(.medical), "maintenance accident");
+        if (covered and raw == 2 and gs.rng.roll2d6(stream) <= tuning.maintenance.accident_target) try injureTech(gs, tech_id, tuning.maintenance.accident_days_base + gs.rng.roll2d6(scope.woundStream()), "maintenance accident");
 
         if (covered) {
             u.last_maintenance_day = gs.clock.day_index;
-            const consumables = weeklyConsumables(u);
-            upkeep_cost += consumables;
-            treasury.addToBucket(by_company, gs.companyOf(u.force), consumables);
+            bill.add(gs, u.force, weeklyConsumables(u));
         }
     }
 
-    try treasury.postAttributedCharge(gs, .maintenance, "weekly maintenance consumables", commander_mod.costMultBp(gs.commander, .repair), upkeep_cost, by_company);
+    try bill.pay(gs, "weekly maintenance consumables");
 }
 
 /// One weekly orchestration owner carries ordinary spending and the combined
 /// service reservation into artillery preparation. Artillery commits only after
 /// its entire population and automatic repairs have prepared successfully.
+/// Then each undissolved merc company, in id order, gets its weekly
+/// maintenance and repairs in its own scope with fresh hour books
+/// (docs/p5d-conflict-world-design.md R7), after the player's, so the
+/// player's phase sees the campaign exactly as it would with no NPC pass. A
+/// dissolved company has no people and no live units.
 pub fn runWeeklyService(gs: *GameState) !void {
     var service_book: HourBook = .{ .alloc = gs.scratch() };
     defer service_book.map.deinit(service_book.alloc);
     var repair_book: HourBook = .{ .alloc = gs.scratch() };
     defer repair_book.map.deinit(repair_book.alloc);
-    try runWeeklyMaintenanceWithBook(gs, &service_book);
-    try runWeeklyRepairsWithBook(gs, &repair_book);
+    try runWeeklyMaintenanceWithBook(gs, &service_book, .player);
+    try runWeeklyRepairsWithBook(gs, &repair_book, .player);
     try artillery_service.runWeekly(gs, &service_book, &repair_book);
+
+    const ids = try gs.scratch().dupe(types.MercCompanyId, gs.merc_companies.keys());
+    defer gs.scratch().free(ids);
+    std.mem.sort(types.MercCompanyId, ids, {}, struct {
+        fn lt(_: void, a: types.MercCompanyId, b: types.MercCompanyId) bool {
+            return @intFromEnum(a) < @intFromEnum(b);
+        }
+    }.lt);
+    for (ids) |id| {
+        if (gs.merc_companies.get(id).?.dissolved_day != 0) continue;
+        const scope = Scope.of(.{ .merc_company = id });
+        var npc_service: HourBook = .{ .alloc = gs.scratch() };
+        defer npc_service.map.deinit(npc_service.alloc);
+        var npc_repairs: HourBook = .{ .alloc = gs.scratch() };
+        defer npc_repairs.map.deinit(npc_repairs.alloc);
+        try runWeeklyMaintenanceWithBook(gs, &npc_service, scope);
+        try runWeeklyRepairsWithBook(gs, &npc_repairs, scope);
+    }
 }
 
 /// A tech goes down: wounded for `days`, and every hull they covered gets a
-/// free tech swapped in if one exists — logged either way, surfaced in the
-/// end-turn checklist as an open slot otherwise.
+/// free tech of their own company swapped in if one exists, surfaced in the
+/// end-turn checklist as an open slot otherwise. A player's tech's swaps
+/// are logged; a merc company's are quiet (`injureTechPrepared`).
 pub fn injureTech(gs: *GameState, tech_id: types.PersonId, days: u32, cause: []const u8) !void {
     try artillery_service.injureTechAtomic(gs, tech_id, days, cause);
 }
 
 /// Accident effects on an isolated prepared service view; caller owns commit.
+/// The wound rolls on the tech's outfit's wound stream (`Scope.woundStream`),
+/// and only a player's tech's swaps write the `[roster]` line (R7-D4).
 pub fn injureTechPrepared(gs: *GameState, tech_id: types.PersonId, days: u32, cause: []const u8) !void {
     const t = gs.person(tech_id) orelse return;
     if (t.status != .active) return;
+    const scope = Scope.of(t.outfit);
     // The accident's size sets the wound: a short spell is a
     // light injury, a long one serious, the worst crippling.
     const severity: u8 = if (days <= tuning.maintenance.injury_days_serious) 1 else if (days <= tuning.maintenance.injury_days_crippling) 2 else 3;
-    _ = try @import("medical.zig").inflict(gs, tech_id, .accident, severity, cause);
+    _ = try medical.inflict(gs, tech_id, .accident, severity, cause, scope.woundStream());
     const company = gs.companyOf(t.assigned_force);
 
     const ids = try replacementOrder(gs.scratch(), gs, tech_id);
     defer gs.scratch().free(ids);
     const result = replaceTechReferences(gs, tech_id, ids);
-    if (result.swapped + result.open > 0) {
+    if (scope.isPlayer() and result.swapped + result.open > 0) {
         try gs.log(.medical, .{ .company = company }, "[roster] {d} hull(s) reassigned to free techs, {d} left without a tech", .{ result.swapped, result.open });
     }
 }
@@ -396,13 +499,16 @@ pub fn replacementOrder(alloc: std.mem.Allocator, gs: *GameState, tech_id: types
 
 /// Allocation-free replacement across both populations, using the same actual
 /// local qualification and combined spare-capacity owners as weekly service.
+/// Only units of the tech's own outfit (the player's for an unknown id) are
+/// walked, and `findFreeTech` searches that outfit alone.
 pub fn replaceTechReferences(gs: *GameState, tech_id: types.PersonId, ids: []const types.ArtilleryFormationId) ReplacementCount {
     var swapped: u32 = 0;
     var open: u32 = 0;
+    const outfit: types.Outfit = if (gs.person(tech_id)) |t| t.outfit else .player;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or u.tech != tech_id) continue;
+        if (!std.meta.eql(u.outfit, outfit) or u.tech != tech_id) continue;
         const role = unit_mod.techRoleFor(u.kind) orelse continue;
         const hours = hullHours(gs, u);
         if (findFreeTech(gs, role, gs.companyOf(u.force), hours)) |replacement| {
@@ -434,33 +540,36 @@ pub fn replaceTechReferences(gs: *GameState, tech_id: types.PersonId, ids: []con
 pub fn runWeeklyRepairs(gs: *GameState) !void {
     var book: HourBook = .{ .alloc = gs.scratch() };
     defer book.map.deinit(book.alloc);
-    try runWeeklyRepairsWithBook(gs, &book);
+    try runWeeklyRepairsWithBook(gs, &book, .player);
 }
 
-fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook) !void {
+/// `scope`'s weekly repairs: field work on each of its outfit's hulls by the
+/// hull's own tech, with stock at the hull's own site; depot work is the
+/// player's alone (`Scope`).
+fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook, scope: Scope) !void {
     var depot_ok = false;
-    var hqit = gs.hqs.iterator();
-    while (hqit.next()) |entry| {
-        if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.supportsStructuralRepair()) depot_ok = true;
+    if (scope.isPlayer()) {
+        var hqit = gs.hqs.iterator();
+        while (hqit.next()) |entry| {
+            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.supportsStructuralRepair()) depot_ok = true;
+        }
     }
-    // Labour bills to each hull's company (ARCH §11). Reserve its rows
-    // before the repair loop mutates any slot or armor (rule 17): the
-    // posting can then never fail.
+    // Labour bills to each hull's company (ARCH §11), or the merc company's
+    // base. The payer is ready before the repair loop mutates any slot or
+    // armor (rule 17): the payment can then never fail.
     var split_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer split_arena.deinit();
-    const by_company = try treasury.companyBuckets(split_arena.allocator(), gs);
-    try gs.reserveLedger(by_company.len + 1);
+    var bill = try Bill.init(gs, split_arena.allocator(), scope);
 
-    var labor_cost: types.CBills = 0;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or !u.takesFieldWork()) continue;
+        if (!scope.owns(u.outfit) or !u.takesFieldWork()) continue;
         const tech = activeTech(gs, u) orelse continue; // no tech, no repairs
         const base_load = techWeeklyLoadHours(gs, tech.id);
         const at_home = posture.isCompanyHome(gs, gs.companyOf(u.force)); // not merely off contract: a company returning or idling afield is away too
         const site = sites.siteForForce(gs, u.force);
-        const labor_before = labor_cost;
+        var labor_cost: types.CBills = 0;
 
         for (u.slots.items) |*slot| {
             const tier = unit_mod.repairTier(slot.class, slot.condition) orelse continue;
@@ -483,6 +592,7 @@ fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook) !void {
                 },
                 // Structural work is a bay job: queued once per
                 // hull, components taken from the warehouse up front.
+                // Only the player has a depot (`depot_ok`).
                 .depot => if (at_home and depot_ok and !hq_ops.hasJobForUnit(gs, u.id)) {
                     // A job that cannot start yet (no bay, missing components,
                     // a write-off) waits: the depot backlog and the parts demand
@@ -505,17 +615,18 @@ fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook) !void {
                 labor_cost += tuning.maintenance.armor_patch_labour;
             }
         }
-        treasury.addToBucket(by_company, gs.companyOf(u.force), labor_cost - labor_before);
+        bill.add(gs, u.force, labor_cost);
     }
 
-    try treasury.postAttributedCharge(gs, .maintenance, "repair labor & materials", commander_mod.costMultBp(gs.commander, .repair), labor_cost, by_company);
+    try bill.pay(gs, "repair labor & materials");
 }
 
 // ── The field repair push ────────────────────────────────────────────
 //
 // The night after a fight the company's techs pool a share of their spare
 // hours and work through the damage with the field armour and spares, in
-// the order the commander chose. `repairPlan` is pure: the inbox row and
+// the order the commander chose, or a merc company's doctrine picks
+// (`rivals.mercCompanyRepairOrder`). `repairPlan` is pure: the inbox row and
 // the command both call it on live stores, so the plan offered and the
 // plan carried out cannot differ. Field work only: structure stays depot
 // work and wrecks still go home. MekHQ counterpart: the Repair Bay tab,
@@ -706,14 +817,16 @@ pub fn repairWorthAsking(alloc: std.mem.Allocator, needs: []const RepairNeed, bu
     return false;
 }
 
-/// The company's damaged hulls with field work to do: not wrecked, not on
-/// the bench, and short of armour or carrying a broken non-structure slot.
+/// The company's damaged hulls with field work to do: of the company's
+/// outfit (`GameState.forceOutfit`), not wrecked, not on the bench, and
+/// short of armour or carrying a broken non-structure slot.
 pub fn repairNeeds(gs: *GameState, alloc: std.mem.Allocator, company: types.ForceId) ![]RepairNeed {
+    const scope = Scope.of(gs.forceOutfit(company));
     var out: std.ArrayListUnmanaged(RepairNeed) = .empty;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
+        if (!scope.owns(u.outfit) or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
         var jobs: std.ArrayListUnmanaged(SlotJob) = .empty;
         for (u.slots.items, 0..) |slot, i| {
             const tier = unit_mod.repairTier(slot.class, slot.condition) orelse continue;
@@ -735,16 +848,18 @@ pub fn repairNeeds(gs: *GameState, alloc: std.mem.Allocator, company: types.Forc
 }
 
 /// The night's budget: `push_hours_bp` of the spare weekly hours of every
-/// fit tech on the company's hulls, pooled, plus `push_workshop_hours`
-/// when a ready Logistics lance brings its workshop; the field armour; the
-/// spares on hand for the parts the damage wants.
+/// fit tech on the company's hulls (of its outfit), pooled, plus
+/// `push_workshop_hours` when a ready Logistics lance brings its workshop;
+/// the armour and the spares on hand at the company's site for the parts the
+/// damage wants.
 pub fn repairBudget(gs: *GameState, alloc: std.mem.Allocator, company: types.ForceId, needs: []const RepairNeed) !RepairBudget {
+    const scope = Scope.of(gs.forceOutfit(company));
     var seen: std.AutoHashMapUnmanaged(types.PersonId, void) = .empty;
     var spare_hours: u32 = 0;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
+        if (!scope.owns(u.outfit) or gs.companyOf(u.force) != company or !u.takesFieldWork()) continue;
         const tech = activeTech(gs, u) orelse continue;
         if ((try seen.getOrPut(alloc, tech.id)).found_existing) continue;
         spare_hours += techWeeklyHoursAvailable(gs, tech) -| techWeeklyLoadHours(gs, tech.id);
@@ -774,9 +889,13 @@ pub fn planFor(gs: *GameState, alloc: std.mem.Allocator, company: types.ForceId,
 }
 
 /// Carry out the night's work in `order`: slots put right, spares
-/// and armour taken from the field stores, labour billed. Returns the plan
-/// it carried out, for the log, in `alloc` (a caller's scratch arena).
+/// and armour taken from the company's site, labour billed to its payer
+/// (`payRepairLabour`). Returns the plan it carried out, for the log, in
+/// `alloc` (a caller's scratch arena). `CorruptSave` for a merc company
+/// with no base HQ, before any change.
 pub fn repairPush(gs: *GameState, alloc: std.mem.Allocator, company: types.ForceId, order: types.RepairOrder) !RepairPlan {
+    const outfit = gs.forceOutfit(company);
+    if (outfit == .merc_company) _ = try rivals.mercCompanyBase(gs, outfit.merc_company);
     const plan = try planFor(gs, alloc, company, order);
     const site = sites.siteForForce(gs, company);
     var labour: types.CBills = 0;
@@ -795,8 +914,22 @@ pub fn repairPush(gs: *GameState, alloc: std.mem.Allocator, company: types.Force
             labour += tuning.maintenance.armor_patch_labour * @as(types.CBills, h.patches);
         }
     }
-    try postRepairLabour(gs, labour, treasury.attributionFor(gs, company));
+    try payRepairLabour(gs, company, labour);
     return plan;
+}
+
+/// Merc company `id`'s push the night after a fight
+/// (docs/p5d-conflict-world-design.md R7): `repairPush` on its company force
+/// in the order its doctrine picks (`rivals.mercCompanyRepairOrder`), with
+/// no decision, no workshop unless its own Logistics lance brings one, and no
+/// log line (R7-D4). `CorruptSave` for an id with no record, company force
+/// or base HQ, before any change.
+pub fn mercCompanyRepairPush(gs: *GameState, id: types.MercCompanyId) !void {
+    const company = gs.merc_companies.get(id) orelse return error.CorruptSave;
+    const force = rivals.mercCompanyForce(gs, id) orelse return error.CorruptSave;
+    var arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer arena.deinit();
+    _ = try repairPush(gs, arena.allocator(), force, rivals.mercCompanyRepairOrder(company.doctrine));
 }
 
 /// "Atlas 12%→57% +1 slot · Locust 30%→45% · 2 hulls still short of full
@@ -1339,4 +1472,412 @@ test "ordinary and artillery maintenance share every quality location and covera
             }
         }
     }
+}
+
+/// Merc company `id`, built by hand: a base HQ holding `funds`, its
+/// skeleton, and one crewed unit per key of `chassis`
+/// (`rivals.giveMercCompanyHullsForTest`), each worked by a tech of its own
+/// at regular skill, into `units` in that order. For tests.
+fn mercCompanyForTest(gs: *GameState, chassis: []const []const u8, funds: types.CBills, units: []types.UnitId) !types.MercCompanyId {
+    const a = gs.allocator();
+    const id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(a, id, .{ .id = id, .unit_name = "Test Company", .faction_key = "DC" });
+    _ = try rivals.giveMercCompanyBaseForTest(gs, id, "luthien", funds);
+    try rivals.giveMercCompanyHullsForTest(gs, id, &.{});
+    const company = rivals.mercCompanyForce(gs, id).?;
+    for (chassis, units) |key, *uid| {
+        const hid: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
+        gs.next_hull_instance_id += 1;
+        try gs.hull_instances.put(a, hid, .{ .id = hid, .base_key = key, .owner = .{ .merc_company = id } });
+        try rivals.giveMercCompanyHullsForTest(gs, id, &.{hid});
+        uid.* = for (gs.units.values()) |u| {
+            if (u.hull_instance_id == hid) break u.id;
+        } else return error.TestUnexpectedResult;
+        const tech = try gs.hirePerson("Npc", "Tech", unit_mod.techRoleFor(gs.unit(uid.*).?.kind).?);
+        gs.person(tech).?.outfit = .{ .merc_company = id };
+        gs.person(tech).?.assigned_force = company;
+        gs.unit(uid.*).?.tech = tech;
+    }
+    return id;
+}
+
+/// Damage `u`'s first weapon and destroy its second, with a spare for the
+/// second and a ton of armour at the hull's site, and take its armour to
+/// 70%. For tests.
+fn damageForTest(gs: *GameState, u: *unit_mod.Unit) !void {
+    const site = sites.siteForForce(gs, u.force);
+    var weapons: u32 = 0;
+    for (u.slots.items) |*slot| if (slot.class == .weapon) {
+        slot.condition = if (weapons == 0) .damaged else .destroyed;
+        if (weapons == 1) try gs.addStock(site, slot.part_key, 1);
+        weapons += 1;
+        if (weapons == 2) break;
+    };
+    if (weapons < 2) return error.TestUnexpectedResult;
+    u.armor_pct = 70;
+    try gs.addStock(site, "armor", 1);
+}
+
+test "a merc company's unit costs its base HQ exactly what the player's identical unit costs the ledger, slot for slot and hour for hour, weekly and in the push" {
+    for ([_]bool{ false, true }) |push| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 7701 });
+        defer gs.deinit();
+        // No commander: the player's repair multiplier is the full rate.
+        try std.testing.expectEqual(types.full_bp, commander_mod.costMultBp(gs.commander, .repair));
+        const co = try gs.createForce("Alpha", .company, .none);
+        const mine = try gs.addUnit("SHD-2H");
+        try toe.assignUnit(&gs, mine, co, .none);
+        const tech = try gs.hirePerson("Player", "Tech", .tech_mek);
+        gs.person(tech).?.assigned_force = co;
+        try crew.assignSlot(&gs, mine, .tech, tech);
+        var theirs: [1]types.UnitId = undefined;
+        const id = try mercCompanyForTest(&gs, &.{"SHD-2H"}, 1_000_000, &theirs);
+        const force = rivals.mercCompanyForce(&gs, id).?;
+        try std.testing.expect(!std.meta.eql(sites.siteForForce(&gs, co), sites.siteForForce(&gs, force)));
+        for ([_]types.UnitId{ mine, theirs[0] }) |uid| {
+            try damageForTest(&gs, gs.unit(uid).?);
+            // Hours enough for every job, so the destroyed slot takes its spare.
+            gs.person(gs.unit(uid).?.tech).?.weekly_hours = 200;
+        }
+        try std.testing.expectEqual(techWeeklyHoursAvailable(&gs, gs.person(tech).?), techWeeklyHoursAvailable(&gs, gs.person(gs.unit(theirs[0]).?.tech).?));
+
+        const ledger_before = gs.ledger.balance();
+        const funds_before = try rivals.mercCompanyFunds(&gs, id);
+        if (push) {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            const ours = try repairPush(&gs, arena.allocator(), co, .worst_first);
+            const plan = try repairPush(&gs, arena.allocator(), force, .worst_first);
+            try std.testing.expect(ours.hours > 0);
+            try std.testing.expectEqual(ours.hours, plan.hours);
+            try std.testing.expectEqual(ours.armor_tons, plan.armor_tons);
+        } else {
+            var book: HourBook = .{ .alloc = gs.scratch() };
+            defer book.map.deinit(book.alloc);
+            var npc_book: HourBook = .{ .alloc = gs.scratch() };
+            defer npc_book.map.deinit(npc_book.alloc);
+            try runWeeklyRepairsWithBook(&gs, &book, .player);
+            try runWeeklyRepairsWithBook(&gs, &npc_book, Scope.of(.{ .merc_company = id }));
+            try std.testing.expectEqual(book.map.get(tech).?, npc_book.map.get(gs.unit(theirs[0]).?.tech).?);
+        }
+        const charged = ledger_before - gs.ledger.balance();
+        try std.testing.expect(charged > 0);
+        try std.testing.expectEqual(charged, funds_before - try rivals.mercCompanyFunds(&gs, id));
+        const a = gs.unit(mine).?;
+        const b = gs.unit(theirs[0]).?;
+        try std.testing.expectEqual(a.armor_pct, b.armor_pct);
+        for (a.slots.items, b.slots.items) |x, y| try std.testing.expectEqual(x.condition, y.condition);
+        for (a.slots.items) |slot| if (slot.class == .weapon) try std.testing.expectEqual(unit_mod.PartCondition.ok, slot.condition);
+    }
+}
+
+test "a merc company's covered unit is maintained on .rivals and paid from its base, an uncovered one rolls the uncovered target, and a parked one gets nothing" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7702 });
+    defer gs.deinit();
+    var units: [3]types.UnitId = undefined;
+    const id = try mercCompanyForTest(&gs, &.{ "SHD-2H", "SHD-2H", "SHD-2H" }, 1_000_000, &units);
+    gs.person(gs.unit(units[1]).?.tech).?.weekly_hours = 0;
+    gs.unit(units[2]).?.status = .mothballed;
+    gs.clock.day_index = 7;
+
+    var expected = gs.rng;
+    var quality: [2]types.Quality = undefined;
+    for (units[0..2], &quality, 0..) |uid, *q, i| {
+        const covered = i == 0;
+        const u = gs.unit(uid).?;
+        const raw = expected.roll2d6(.rivals);
+        try std.testing.expect(raw != 2); // no broken part, no accident draw
+        const target = maintenanceTarget(u.quality, false, covered);
+        const level = @intFromEnum(u.quality);
+        q.* = switch (qualityDrift(@as(i32, raw) + person_mod.skillRollBonus(if (covered) 4 else 7), target)) {
+            .drop => @enumFromInt(level -| 1),
+            .hold => u.quality,
+            .rise => @enumFromInt(@min(@intFromEnum(types.Quality.f), level + 1)),
+        };
+    }
+    const parked_quality = gs.unit(units[2]).?.quality;
+    const before = gs.rng;
+    const ledger = gs.ledger.transactions.items.len;
+    const logs = gs.event_log.items.len;
+    const funds = try rivals.mercCompanyFunds(&gs, id);
+
+    try runWeeklyService(&gs);
+    for (units[0..2], quality) |uid, q| try std.testing.expectEqual(q, gs.unit(uid).?.quality);
+    try std.testing.expectEqual(@as(?u32, 7), gs.unit(units[0]).?.last_maintenance_day);
+    try std.testing.expectEqual(@as(?u32, null), gs.unit(units[1]).?.last_maintenance_day);
+    try std.testing.expectEqual(@as(?u32, null), gs.unit(units[2]).?.last_maintenance_day);
+    try std.testing.expectEqual(parked_quality, gs.unit(units[2]).?.quality);
+    try std.testing.expectEqual(funds - weeklyConsumables(gs.unit(units[0]).?), try rivals.mercCompanyFunds(&gs, id));
+    for (std.enums.values(rng_mod.Stream)) |stream| {
+        const want = if (stream == .rivals) expected else before;
+        try std.testing.expectEqual(want.encode(stream), gs.rng.encode(stream));
+    }
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(logs, gs.event_log.items.len);
+}
+
+test "a weekly service with damaged, crewed NPC units leaves the player's streams, ledger, log and units exactly as a twin with none" {
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7703 }), GameState.init(std.testing.allocator, .{ .seed = 7703 }) };
+    defer for (&twins) |*g| g.deinit();
+    var mine: [2]types.UnitId = undefined;
+    for (&twins, 0..) |*g, i| {
+        const co = try g.createForce("Alpha", .company, .none);
+        for (&mine) |*uid| {
+            uid.* = try g.addUnit("SHD-2H");
+            try toe.assignUnit(g, uid.*, co, .none);
+            const tech = try g.hirePerson("Player", "Tech", .tech_mek);
+            g.person(tech).?.assigned_force = co;
+            try crew.assignSlot(g, uid.*, .tech, tech);
+            try damageForTest(g, g.unit(uid.*).?);
+        }
+        if (i == 0) {
+            var theirs: [4]types.UnitId = undefined;
+            _ = try mercCompanyForTest(g, &.{ "SHD-2H", "LCT-1V", "AS7-D", "SHD-2H" }, 1_000_000, &theirs);
+            for (theirs) |uid| try damageForTest(g, g.unit(uid).?);
+        }
+        g.clock.day_index = 7;
+    }
+    const npc_before = twins[0].rng.encode(.rivals);
+    for (&twins) |*g| try runWeeklyService(g);
+    const a = &twins[0];
+    const b = &twins[1];
+    try std.testing.expect(!std.mem.eql(u8, &npc_before, &a.rng.encode(.rivals)));
+    for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(b.rng.encode(stream), a.rng.encode(stream));
+    try std.testing.expectEqual(b.ledger.transactions.items.len, a.ledger.transactions.items.len);
+    for (a.ledger.transactions.items, b.ledger.transactions.items) |x, y| {
+        try std.testing.expectEqual(y.amount, x.amount);
+        try std.testing.expectEqualStrings(y.note, x.note);
+    }
+    try std.testing.expectEqual(b.event_log.items.len, a.event_log.items.len);
+    for (a.event_log.items, b.event_log.items) |x, y| try std.testing.expectEqualStrings(y.text, x.text);
+    for (mine) |uid| {
+        const x = a.unit(uid).?;
+        const y = b.unit(uid).?;
+        try std.testing.expectEqual(y.quality, x.quality);
+        try std.testing.expectEqual(y.armor_pct, x.armor_pct);
+        try std.testing.expectEqual(y.last_maintenance_day, x.last_maintenance_day);
+        for (x.slots.items, y.slots.items) |s, t| try std.testing.expectEqual(t.condition, s.condition);
+    }
+}
+
+test "each merc company repairs from its own base's stock alone, never the player's or another company's, and queues no depot work" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7704 });
+    defer gs.deinit();
+    var a_units: [2]types.UnitId = undefined;
+    const a_id = try mercCompanyForTest(&gs, &.{ "SHD-2H", "SHD-2H" }, 1_000_000, &a_units);
+    var b_units: [1]types.UnitId = undefined;
+    const b_id = try mercCompanyForTest(&gs, &.{"SHD-2H"}, 1_000_000, &b_units);
+    // A's first hull and B's hull each have a damaged and a destroyed weapon
+    // at 70% armour; only A's base holds the spare and the armour.
+    try damageForTest(&gs, gs.unit(a_units[0]).?);
+    try damageForTest(&gs, gs.unit(b_units[0]).?);
+    const b_site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, b_id).? };
+    const b_stock = gs.stockMap(b_site).?;
+    for (b_stock.values()) |*count| count.* = 0;
+    // A's second hull has a damaged centre torso: depot work.
+    const depot = gs.unit(a_units[1]).?;
+    for (depot.slots.items) |*slot| if (slot.class == .structure) {
+        slot.condition = .damaged;
+        break;
+    };
+    const depot_status = depot.status;
+    // The player's stores hold the same spare and armour.
+    const spare_key = for (gs.unit(b_units[0]).?.slots.items) |slot| {
+        if (slot.condition == .destroyed) break slot.part_key;
+    } else return error.TestUnexpectedResult;
+    const player_site = gs.defaultSite();
+    try gs.addStock(player_site, spare_key, 1);
+    try gs.addStock(player_site, "armor", 1);
+    gs.clock.day_index = 7;
+
+    try runWeeklyService(&gs);
+    const a_site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, a_id).? };
+    const a_hull = gs.unit(a_units[0]).?;
+    for (a_hull.slots.items) |slot| if (slot.class == .weapon) try std.testing.expectEqual(unit_mod.PartCondition.ok, slot.condition);
+    try std.testing.expectEqual(70 + tuning.maintenance.armor_patch_pct, a_hull.armor_pct);
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(a_site, spare_key));
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(a_site, "armor"));
+    // B's damaged weapon wanted only hours; its wreck and armour wait.
+    const b_hull = gs.unit(b_units[0]).?;
+    var weapons: u32 = 0;
+    for (b_hull.slots.items) |slot| if (slot.class == .weapon and weapons < 2) {
+        try std.testing.expectEqual(if (weapons == 0) unit_mod.PartCondition.ok else .destroyed, slot.condition);
+        weapons += 1;
+    };
+    try std.testing.expectEqual(@as(u8, 70), b_hull.armor_pct);
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(player_site, spare_key));
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(player_site, "armor"));
+    // Depot work stays undone, unqueued and not written off.
+    try std.testing.expectEqual(@as(usize, 0), gs.bay_jobs.items.len);
+    try std.testing.expectEqual(depot_status, gs.unit(a_units[1]).?.status);
+    try std.testing.expect(gs.unit(a_units[1]).?.needsDepot());
+}
+
+test "a merc company's push works the damage in the order its doctrine picks, from its own base's stock and funds, with no decision, ledger row or log line" {
+    const merc_company_mod = @import("../domain/merc_company.zig");
+    var plans: [std.enums.values(merc_company_mod.RivalDoctrine).len]types.UnitId = undefined;
+    for (std.enums.values(merc_company_mod.RivalDoctrine), &plans) |doctrine, *first| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 7705 });
+        defer gs.deinit();
+        var units: [3]types.UnitId = undefined;
+        const id = try mercCompanyForTest(&gs, &.{ "AS7-D", "LCT-1V", "SHD-2H" }, 1_000_000, &units);
+        gs.merc_companies.getPtr(id).?.doctrine = doctrine;
+        for (units, [_]u8{ 10, 5, 55 }) |uid, armor| gs.unit(uid).?.armor_pct = armor;
+        const site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, id).? };
+        // Four tons of plating, hours to spare: the armour runs out.
+        try gs.addStock(site, "armor", 4);
+        var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer arena.deinit();
+        const order = rivals.mercCompanyRepairOrder(doctrine);
+        const plan = try planFor(&gs, arena.allocator(), rivals.mercCompanyForce(&gs, id).?, order);
+        try std.testing.expectEqual(@as(u32, 4), plan.armor_tons);
+        first.* = plan.hulls[0].unit;
+        const funds = try rivals.mercCompanyFunds(&gs, id);
+        const queued = gs.event_queue.next_id;
+        const ledger = gs.ledger.transactions.items.len;
+        const logs = gs.event_log.items.len;
+
+        try mercCompanyRepairPush(&gs, id);
+        for (plan.hulls) |h| try std.testing.expectEqual(h.armor_after, gs.unit(h.unit).?.armor_pct);
+        try std.testing.expectEqual(@as(u32, 0), gs.stockCount(site, "armor"));
+        try std.testing.expectEqual(funds - 4 * tuning.maintenance.armor_patch_labour, try rivals.mercCompanyFunds(&gs, id));
+        try std.testing.expectEqual(queued, gs.event_queue.next_id);
+        try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+        try std.testing.expectEqual(logs, gs.event_log.items.len);
+    }
+    // Heaviest first starts on the Atlas, worst-hit first and spread on the
+    // Locust: each doctrine's order is the one carried out.
+    for (std.enums.values(merc_company_mod.RivalDoctrine), plans) |doctrine, first| {
+        const atlas = rivals.mercCompanyRepairOrder(doctrine) == .heaviest_first;
+        try std.testing.expectEqual(atlas, first == plans[@intFromEnum(merc_company_mod.RivalDoctrine.aggressive)]);
+    }
+}
+
+test "an NPC tech's accident wounds them on .rivals, writes no line, and hands their hull only to a free tech of their own company" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 7706 });
+    defer gs.deinit();
+    // A free player tech with every hour to spare, and a player hull of
+    // their own: neither is the NPC accident's to touch.
+    const co = try gs.createForce("Alpha", .company, .none);
+    const mine = try gs.addUnit("SHD-2H");
+    try toe.assignUnit(&gs, mine, co, .none);
+    const player_tech = try gs.hirePerson("Player", "Free", .tech_mek);
+    gs.person(player_tech).?.assigned_force = co;
+    try crew.assignSlot(&gs, mine, .tech, player_tech);
+    var units: [1]types.UnitId = undefined;
+    const id = try mercCompanyForTest(&gs, &.{"SHD-2H"}, 1_000_000, &units);
+    const hurt = gs.unit(units[0]).?.tech;
+    const free = try gs.hirePerson("Npc", "Free", .tech_mek);
+    gs.person(free).?.outfit = .{ .merc_company = id };
+    gs.person(free).?.assigned_force = rivals.mercCompanyForce(&gs, id).?;
+
+    // The wound's location is the accident's one draw: an accident never
+    // lands on the head or innards, so no permanence roll follows.
+    var probe = GameState.init(std.testing.allocator, .{ .seed = 7706 });
+    defer probe.deinit();
+    probe.rng = gs.rng;
+    const location = medical.rollLocation(&probe, .accident, .rivals);
+    const before = gs.rng;
+    const logs = gs.event_log.items.len;
+    try injureTech(&gs, hurt, 10, "maintenance accident");
+    const p = gs.person(hurt).?;
+    try std.testing.expectEqual(person_mod.Status.wounded, p.status);
+    try std.testing.expectEqual(@as(usize, 1), p.injuries.items.len);
+    try std.testing.expectEqual(location, p.injuries.items[0].location);
+    for (std.enums.values(rng_mod.Stream)) |stream| {
+        const want = if (stream == .rivals) probe.rng else before;
+        try std.testing.expectEqual(want.encode(stream), gs.rng.encode(stream));
+    }
+    try std.testing.expectEqual(logs, gs.event_log.items.len);
+    try std.testing.expectEqual(free, gs.unit(units[0]).?.tech);
+    try std.testing.expectEqual(player_tech, gs.unit(mine).?.tech);
+    try std.testing.expectEqual(co, gs.person(player_tech).?.assigned_force);
+    try std.testing.expectEqual(person_mod.Status.active, gs.person(player_tech).?.status);
+}
+
+test "an NPC tech's atomic accident leaves the campaign unchanged at every allocation failure" {
+    const digest = @import("digest.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = 7707 });
+    var units: [2]types.UnitId = undefined;
+    _ = try mercCompanyForTest(&gs, &.{ "SHD-2H", "SHD-2H" }, 1_000_000, &units);
+    const hurt = gs.unit(units[0]).?.tech;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = injureTech(&gs, hurt, 10, "maintenance accident");
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expectEqual(person_mod.Status.wounded, gs.person(hurt).?.status);
+            // The other company tech, the only free one, takes the hull.
+            try std.testing.expectEqual(gs.unit(units[1]).?.tech, gs.unit(units[0]).?.tech);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+}
+
+/// One merc company, built by hand, on the eve of a weekly service: six
+/// crewed units, each worked by its own tech, each with a damaged and a
+/// destroyed weapon at 70% armour and a spare and a ton of armour at its
+/// base. No player company and no commander. For tests.
+fn npcServiceEveForTest(gs: *GameState) !types.MercCompanyId {
+    for (0..types.days_per_week - 1) |_| gs.clock.advance();
+    var units: [6]types.UnitId = undefined;
+    const id = try mercCompanyForTest(gs, &(.{"SHD-2H"} ** 6), 1_000_000, &units);
+    for (units) |uid| try damageForTest(gs, gs.unit(uid).?);
+    return id;
+}
+
+fn npcTechWounded(gs: *GameState) bool {
+    for (gs.people.values()) |p| if (!p.ownedByPlayer() and p.role == .tech_mek and p.status == .wounded) return true;
+    return false;
+}
+
+test "advance_day over an NPC weekly service with maintenance, repairs and an accident leaves the campaign unchanged at every allocation failure" {
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    // The first seed whose service week puts an NPC tech in the medbay.
+    const seed: u64 = for (7710..7710 + 4096) |candidate| {
+        var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+        defer probe.deinit();
+        _ = try npcServiceEveForTest(&probe);
+        _ = try commands.execute(&probe, .advance_day);
+        if (npcTechWounded(&probe)) break candidate;
+    } else return error.TestUnexpectedResult;
+
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+    const id = try npcServiceEveForTest(&gs);
+    const funds = try rivals.mercCompanyFunds(&gs, id);
+    const streams = gs.rng;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expectEqual(@as(u32, types.days_per_week), gs.clock.day_index);
+            try std.testing.expect(npcTechWounded(&gs));
+            try std.testing.expect(try rivals.mercCompanyFunds(&gs, id) < funds);
+            // The NPC accident's days and wound rolled on `.rivals`.
+            try std.testing.expectEqual(streams.encode(.medical), gs.rng.encode(.medical));
+            try std.testing.expectEqual(streams.encode(.maintenance), gs.rng.encode(.maintenance));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
 }

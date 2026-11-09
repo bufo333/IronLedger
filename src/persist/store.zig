@@ -819,9 +819,17 @@ const max_emblem_bytes: usize = 2048 * 2048;
 /// seed (`rng.Rng.init(seed)`), a documented compatibility seed: the
 /// campaign's own streams are untouched. Hires are dated the campaign's
 /// day. Commits the crews to `gs` and returns them, their lists in
-/// `scratch`.
+/// `scratch`. Its roles are schema v81's (`v81HiresRole`).
 fn crewV81(gs: *GameState, scratch: std.mem.Allocator) !merc_lifecycle.PreparedCrews {
     return hireUndissolvedFromSeed(gs, scratch, .crews);
+}
+
+/// The manning roles schema v81's crew reconstruction fills, frozen as
+/// v81 defined them (rule 51; docs/p5d-conflict-world-design.md R5b-D4): a
+/// merc company's crews, techs, doctors and medics, and no astechs, which a
+/// v84 campaign's companies hire at its next month start (R7-D3).
+fn v81HiresRole(role: person_mod.Role) bool {
+    return role.isCombat() or role.isTech() or role == .doctor or role == .medic;
 }
 
 /// Schema v83's desk reconstruction of a v82 campaign (rule 51;
@@ -850,7 +858,7 @@ fn hireUndissolvedFromSeed(gs: *GameState, scratch: std.mem.Allocator, comptime 
     }.lt);
     var compatibility = rng_mod.Rng.init(gs.rng.seed);
     const hiring: merc_lifecycle.Hiring = switch (what) {
-        .crews => .{ .crews = companies.items },
+        .crews => .{ .crews = companies.items, .crew_roles = v81HiresRole },
         .desks => .{ .desks = companies.items },
     };
     const hires = try merc_lifecycle.prepareHiring(gs, scratch, gs.allocator(), .{ .units = &gs.units, .forces = &gs.forces }, &compatibility, hiring);
@@ -7988,8 +7996,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 8004288332217978550), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 10941687674002866557), hash_before);
+    try std.testing.expectEqual(@as(u64, 17189209710603838259), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 1397227987412175001), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -8417,8 +8425,8 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // service requires available, physically local technicians and local pool
     // teams (docs/p2-artillery-operations-design.md,
     // Condition, maintenance, repairs and shared hours).
-    try std.testing.expectEqual(@as(u64, 8004288332217978550), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 10941687674002866557), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 17189209710603838259), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 1397227987412175001), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -16135,7 +16143,7 @@ test "a v80 store reaches v84 with every undissolved merc company crewed from th
         }
         try std.testing.expect(people > 0);
         const force = rivals.mercCompanyForce(&gs, company.id).?;
-        for (personnel.manningNeeds(&gs, force)) |row| if (merc_lifecycle.npcHiresRole(row.role)) {
+        for (personnel.manningNeeds(&gs, force)) |row| if (v81HiresRole(row.role)) {
             try std.testing.expect(personnel.manningHave(&gs, force, row.role) >= row.need);
         };
         for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, company.id) and u.standsInLine()) {
@@ -16145,6 +16153,41 @@ test "a v80 store reaches v84 with every undissolved merc company crewed from th
         };
     }
     try std.testing.expect(dissolved > 0);
+}
+
+test "schema v81's crew reconstruction fills only its frozen roles and hires no astech" {
+    const rivals = @import("../sim/rivals.zig");
+    const personnel = @import("../sim/personnel.zig");
+    const commands = @import("../sim/commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 81106 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    // A v80 campaign's companies hold no crew: strike every NPC person off
+    // but the admins posted to their base HQs, and empty their seats.
+    var i: usize = 0;
+    while (i < gs.people.count()) {
+        const p = gs.people.values()[i];
+        if (p.ownedByPlayer() or p.posted_hq != .none) i += 1 else gs.people.orderedRemoveAt(i);
+    }
+    for (gs.units.values()) |*u| if (!u.ownedByPlayer()) {
+        u.pilot = .none;
+        u.tech = .none;
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    _ = try crewV81(&gs, arena.allocator());
+    var astech_rows: u32 = 0;
+    for (gs.merc_companies.values()) |company| if (company.dissolved_day == 0) {
+        const force = rivals.mercCompanyForce(&gs, company.id).?;
+        for (personnel.manningNeeds(&gs, force)) |row| {
+            const have = personnel.manningHave(&gs, force, row.role);
+            if (row.role == .astech) {
+                astech_rows += row.need;
+                try std.testing.expectEqual(@as(u32, 0), have);
+            } else if (v81HiresRole(row.role)) try std.testing.expect(have >= row.need);
+        }
+    };
+    try std.testing.expect(astech_rows > 0);
 }
 
 test "a malformed or mixed-version v80 store, and stores outside v71..v84, are refused unchanged" {

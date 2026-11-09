@@ -927,7 +927,7 @@ fn mishapOnTheSortie(gs: *GameState, company: types.ForceId) !bool {
             pick -= 1;
             continue;
         }
-        _ = try @import("medical.zig").inflict(gs, p.id, .combat, tuning.battle.wound_serious_severity, "hurt on a night sortie to recover the downed");
+        _ = try @import("medical.zig").inflict(gs, p.id, .combat, tuning.battle.wound_serious_severity, "hurt on a night sortie to recover the downed", .medical);
         return true;
     }
     return false;
@@ -2429,9 +2429,9 @@ const Aftertrail = struct {
 /// Records the finished engagement and what follows from it, in order: the
 /// rendered AAR on the campaign log, the report, hulls left to the enemy,
 /// the contract's objectives, the committed operation's contact-pause
-/// levers and its resolution, the decisions the fight raises, the hull
-/// combat records, the carrier's history and a lost field's enemy wreck
-/// dispersal.
+/// levers and its resolution, the decisions the fight raises, a merc
+/// opponent's repair push, the hull combat records, the carrier's history
+/// and a lost field's enemy wreck dispersal.
 fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_report.BattleReport, t: Aftertrail) !void {
     const outcome = report.outcome;
     const held_field = report.held_field;
@@ -2530,6 +2530,9 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
     // changes the outcome. Last, so a salvage answer's spares and armour
     // are in the stores before the techs reach for them.
     try @import("contract_events.zig").queueFieldRepair(gs, c, report.id);
+    // A merc company's drawn line gets its own techs' push the same night,
+    // after the player's (docs/p5d-conflict-world-design.md R7).
+    if (t.opposition.drawn_units.len > 0) try @import("maintenance.zig").mercCompanyRepairPush(gs, t.opposition.resolution.pool.owner.merc_company);
 
     // Write one HullCombatRecord per engaged owned unit that has a linked hull
     // instance (P3c.2), one per drawn merc unit, and one per drawn faction or
@@ -5558,7 +5561,9 @@ test "pool draw stages hull BV before weather and remains deterministic" {
 
 /// A pool-path engagement on a fresh campaign: a faction roster of four
 /// hulls with a lance of them drawn, or a merc company's eight units with
-/// all of them drawn (`seedMercPoolContractForTest`).
+/// all of them drawn (`seedMercPoolContractForTest`), each worked by a tech
+/// of its own, with armour at its base for the night's push
+/// (`mercTechsForTest`).
 fn poolDrawFixture(gs: *GameState, merc: bool) !types.ContractId {
     _ = try founding.createCommander(gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(gs, "Alpha");
@@ -5566,6 +5571,7 @@ fn poolDrawFixture(gs: *GameState, merc: bool) !types.ContractId {
     if (merc) {
         const c = try seedMercPoolContractForTest(gs, co, 8, terms);
         c.enemy_lances = 2;
+        try mercTechsForTest(gs, mercCompanyOfContractForTest(gs, c), 40);
         return c.id;
     }
     _ = try seedOpforHulls(gs, "DC", 4);
@@ -5591,7 +5597,8 @@ test "pool draw allocation failure preserves the complete engagement state" {
     // Rule 69: every allocation of a faction-pool and a merc-pool engagement,
     // in the resolution scratch and the campaign arena, fails with the whole
     // campaign and every id counter unchanged, and a retry fights the
-    // uninterrupted battle. Each merc seed is the first whose fight destroys
+    // uninterrupted battle; a merc pool's sweep crosses the company's own
+    // repair push. Each merc seed is the first whose fight destroys
     // a drawn unit, so the sweep crosses its removal on a field the player
     // holds and its custody as the company's wreck on a field it gives up
     // (cautious orders make a draw a withdrawal).
@@ -5630,6 +5637,12 @@ test "pool draw allocation failure preserves the complete engagement state" {
         defer reference.deinit();
         const id = try fixture.of(&reference, pool);
         try resolveEngagement(&reference, reference.contracts.getPtr(id).?);
+        // The merc company's push worked its damage from its base's armour,
+        // so the sweep crosses it too.
+        if (pool != .faction) {
+            const company = mercCompanyOfContractForTest(&reference, reference.contracts.getPtr(id).?);
+            try std.testing.expect(reference.stockCount(.{ .hq = rivals.mercCompanyBaseHq(&reference, company).? }, "armor") < 40);
+        }
         const expected = digest.stateHash(&reference);
         var index: usize = 0;
         while (true) : (index += 1) {
@@ -5943,6 +5956,28 @@ pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, 
     return gs.contracts.getPtr(cid).?;
 }
 
+/// The merc company `c` is fought against (its first rival's company).
+fn mercCompanyOfContractForTest(gs: *GameState, c: *const contract_mod.Contract) types.MercCompanyId {
+    return gs.rivals.get(c.rival_ids.items[0]).?.merc_company_id;
+}
+
+/// Give each unit of merc company `id` a regular tech of its own, seated as
+/// its tech, and put `armor_tons` of armour at its base HQ. For tests.
+fn mercTechsForTest(gs: *GameState, id: types.MercCompanyId, armor_tons: u32) !void {
+    const company = rivals.mercCompanyForce(gs, id).?;
+    var units: std.ArrayListUnmanaged(types.UnitId) = .empty;
+    defer units.deinit(gs.scratch());
+    for (gs.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, id)) try units.append(gs.scratch(), u.id);
+    for (units.items) |uid| {
+        const role = unit_mod.techRoleFor(gs.unit(uid).?.kind) orelse continue;
+        const tech = try gs.hirePerson("Npc", "Tech", role);
+        gs.person(tech).?.outfit = .{ .merc_company = id };
+        gs.person(tech).?.assigned_force = company;
+        gs.unit(uid).?.tech = tech;
+    }
+    try gs.addStock(.{ .hq = rivals.mercCompanyBaseHq(gs, id).? }, "armor", armor_tons);
+}
+
 /// Resolves the contract's engagement as `resolveEngagement` does, under
 /// the unattended orders, with its finished course's verdict forced.
 pub fn resolveForcedEngagementForTest(gs: *GameState, c: *contract_mod.Contract, verdict: ForcedVerdict) !void {
@@ -6057,6 +6092,62 @@ test "a held field with no salvage claim strikes the merc company's destroyed hu
         try expectMercUnitMirror(&gs);
     }
     try testing.expect(held_wrecks > 0);
+}
+
+test "a merc-contract fight is followed the same night by the drawn company's own push in its doctrine's order, from its base's stock and funds, with no decision, ledger row or log line" {
+    // Twin A's merc techs are fit; twin B's have no hour to give, so B's
+    // company does no work that night. Everything the player sees agrees,
+    // and B's company, given its hours back and pushed heaviest-first (the
+    // aggressive order), comes out exactly as A's did on the night.
+    const testing = std.testing;
+    var twins: [2]GameState = .{ GameState.init(testing.allocator, .{ .seed = 4031 }), GameState.init(testing.allocator, .{ .seed = 4031 }) };
+    defer for (&twins) |*g| g.deinit();
+    var ids: [2]types.MercCompanyId = undefined;
+    var hours: u16 = 0;
+    for (&twins, &ids, 0..) |*g, *id, i| {
+        g.clock.day_index = 1;
+        _ = try founding.createCommander(g, "T", .LC, .line_officer);
+        const co = try @import("starter_company.zig").generateInto(g, "Alpha");
+        const c = try seedMercPoolContractForTest(g, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 0, .battle_loss_pct = 30 });
+        id.* = mercCompanyOfContractForTest(g, c);
+        g.merc_companies.getPtr(id.*).?.doctrine = .aggressive;
+        (try rivals.mercCompanyBase(g, id.*)).funds = 1_000_000;
+        try mercTechsForTest(g, id.*, 40);
+        for (g.people.values()) |*p| if (rivals.ownedByMercCompany(p.outfit, id.*) and p.role.isTech()) {
+            hours = p.weekly_hours;
+            if (i == 1) p.weekly_hours = 0;
+        };
+        try resolveEngagement(g, c);
+    }
+    const a = &twins[0];
+    const b = &twins[1];
+    try testing.expectEqual(b.event_queue.next_id, a.event_queue.next_id);
+    try testing.expectEqual(b.event_log.items.len, a.event_log.items.len);
+    for (a.event_log.items, b.event_log.items) |x, y| try testing.expectEqualStrings(y.text, x.text);
+    try testing.expectEqual(b.ledger.transactions.items.len, a.ledger.transactions.items.len);
+    try testing.expectEqual(b.ledger.balance(), a.ledger.balance());
+    for (std.enums.values(@import("rng.zig").Stream)) |stream| try testing.expectEqual(b.rng.encode(stream), a.rng.encode(stream));
+    const funds = try rivals.mercCompanyFunds(a, ids[0]);
+    try testing.expect(funds < 1_000_000);
+    try testing.expectEqual(@as(types.CBills, 1_000_000), try rivals.mercCompanyFunds(b, ids[1]));
+
+    for (b.people.values()) |*p| if (rivals.ownedByMercCompany(p.outfit, ids[1]) and p.role.isTech()) {
+        p.weekly_hours = hours;
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const plan = try @import("maintenance.zig").repairPush(b, arena.allocator(), rivals.mercCompanyForce(b, ids[1]).?, .heaviest_first);
+    try testing.expect(plan.hours > 0);
+    try testing.expectEqual(funds, try rivals.mercCompanyFunds(b, ids[1]));
+    const site_a: types.Site = .{ .hq = rivals.mercCompanyBaseHq(a, ids[0]).? };
+    const site_b: types.Site = .{ .hq = rivals.mercCompanyBaseHq(b, ids[1]).? };
+    try testing.expect(a.stockCount(site_a, "armor") < 40);
+    try testing.expectEqual(b.stockCount(site_b, "armor"), a.stockCount(site_a, "armor"));
+    for (a.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, ids[0])) {
+        const twin = b.unit(u.id).?;
+        try testing.expectEqual(twin.armor_pct, u.armor_pct);
+        for (u.slots.items, twin.slots.items) |x, y| try testing.expectEqual(y.condition, x.condition);
+    };
 }
 
 test "the merc owner/unit mirror holds after every salvage disposition" {
