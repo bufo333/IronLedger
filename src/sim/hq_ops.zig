@@ -32,6 +32,8 @@ const treasury = @import("treasury.zig");
 const network = @import("network.zig");
 const lift_mod = @import("lift.zig");
 const commands = @import("commands.zig");
+const medical = @import("medical.zig");
+const rivals = @import("rivals.zig");
 
 // ----------------------------------------------------- the back office
 
@@ -324,18 +326,21 @@ pub const ComponentLine = struct {
     short: u32,
 };
 
-/// The components ledger for one HQ's depot: every hull whose home HQ it is
-/// (one company when `company` is given), aggregated by component key in
-/// first-seen order. A hull already in the bay has had its parts taken, so
-/// it is not demand. `coming` counts part orders bound for the HQ and
+/// The components ledger for one HQ's depot: every hull of the HQ's own
+/// outfit whose home HQ it is (one company when `company` is given; the
+/// player's hulls for an HQ that names nothing), aggregated by component key
+/// in first-seen order. A hull already in the bay has had its parts taken,
+/// so it is not demand. `coming` counts part orders bound for the HQ and
 /// fabrication jobs in its bay. Every screen that prints a structural
-/// shortfall prints these lines.
+/// shortfall prints these lines, and a merc company's fabrication reads its
+/// base's (docs/p5d-conflict-world-design.md R8-D2).
 pub fn componentDemand(alloc: std.mem.Allocator, gs: *GameState, hq_id: types.HqId, company: ?types.ForceId) ![]ComponentLine {
+    const outfit: types.Outfit = if (gs.hqs.getPtr(hq_id)) |h| h.outfit else .player;
     var need: std.StringArrayHashMapUnmanaged(u32) = .empty;
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (!u.ownedByPlayer() or depotHqFor(gs, u) != hq_id or hasJobForUnit(gs, u.id)) continue;
+        if (!std.meta.eql(u.outfit, outfit) or depotHqFor(gs, u) != hq_id or hasJobForUnit(gs, u.id)) continue;
         if (company) |c| if (gs.companyOf(u.force) != c) continue;
         for (try depotNeeds(alloc, u)) |n| {
             const g = try need.getOrPut(alloc, n.component);
@@ -364,9 +369,24 @@ pub fn engineCharge(u: *const unit_mod.Unit) types.CBills {
     return unit_mod.engineCost(design.tonnage, design.walk_mp);
 }
 
-/// What bringing this hull back would cost at today's prices:
-/// every destroyed or missing component fabricated, the depot labour, and
-/// the engine. Null for scrap. The hangar sets it against a new hull.
+/// What `outfit`'s bay charges to fabricate `quantity` of component `key`
+/// (ARCHITECTURE.md §9.8's structural-parts guarantee): the catalog cost at
+/// `market.structural_fab_cost_mult_bp`, then the difficulty's `fab_cost_bp`
+/// for the player only; a merc company pays the full rate with no
+/// difficulty scaling (docs/p5d-conflict-world-design.md R8-D1). Null for a
+/// key the catalog lacks. `fabricate` charges it and `rebuildEstimate`
+/// prices every component with it. Pure.
+pub fn fabricationCost(gs: *const GameState, outfit: types.Outfit, key: []const u8, quantity: u32) ?types.CBills {
+    const def = part_mod.find(key) orelse return null;
+    const fabricated = types.applyBp(def.cost * quantity, market_mod.structural_fab_cost_mult_bp);
+    return if (outfit == .player) types.applyBp(fabricated, gs.diff().fab_cost_bp) else fabricated;
+}
+
+/// What bringing this hull back would cost its outfit at today's prices:
+/// every destroyed or missing component fabricated (`fabricationCost`), the
+/// depot labour, and the engine. Null for scrap. The hangar sets it against
+/// a new hull, and a merc company's write-off reads it
+/// (`beyondEconomicalRepair`).
 pub fn rebuildEstimate(gs: *GameState, u: *const unit_mod.Unit) ?types.CBills {
     if (u.wreck == .scrap) return null;
     var total: types.CBills = 0;
@@ -375,10 +395,7 @@ pub fn rebuildEstimate(gs: *GameState, u: *const unit_mod.Unit) ?types.CBills {
         if (s.class == .structure and s.condition != .ok) needed += 1;
     }
     var buf: [max_depot_needs]DepotNeed = undefined;
-    for (depotNeedsBuf(u, &buf)) |n| {
-        const def = part_mod.find(n.component) orelse continue;
-        total += types.applyBp(types.applyBp(def.cost, market_mod.structural_fab_cost_mult_bp), gs.diff().fab_cost_bp);
-    }
+    for (depotNeedsBuf(u, &buf)) |n| total += fabricationCost(gs, u.outfit, n.component, 1) orelse continue;
     total += @divTrunc(u.purchase_price, tuning.hq_ops.depot_labour_divisor) * needed;
     return total + engineCharge(u);
 }
@@ -393,9 +410,13 @@ pub fn beyondEconomicalRepair(gs: *GameState, u: *const unit_mod.Unit) bool {
 
 /// Queue a depot repair: takes the needed structural components from the
 /// HQ's warehouse up front (false = something's missing; see `demand`).
+/// Every outfit's hull is queued by this one rule at its own home HQ: a
+/// merc company's at its base (docs/p5d-conflict-world-design.md R8). Only
+/// the player's hull gets a maintenance-log entry (R8-D5). `NoHq` while the
+/// hull's outfit holds no HQ.
 pub fn queueDepotRepair(gs: *GameState, unit_id: types.UnitId) QueueError!bool {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
-    if (gs.seat() == .none) return error.NoHq;
+    if (gs.seatOf(u.outfit) == .none) return error.NoHq;
     // The hull's own home HQ (its company's supplying HQ) does
     // the work and supplies the components — not the outfit's first HQ.
     const hq_id = gs.homeHqFor(u.force);
@@ -419,7 +440,7 @@ pub fn queueDepotRepair(gs: *GameState, unit_id: types.UnitId) QueueError!bool {
     // after the takeStock loop must not fail with the hull already cored
     // or stock already consumed.
     try gs.bay_jobs.ensureUnusedCapacity(gs.allocator(), 1);
-    const u_logs = u.hull_instance_id != .none;
+    const u_logs = u.ownedByPlayer() and u.hull_instance_id != .none;
     if (u_logs) try gs.maintenance_entries.ensureUnusedCapacity(gs.allocator(), 1);
     const prev_wreck = u.wreck;
     if (needs_coring) u.markWrecked();
@@ -615,15 +636,17 @@ pub const RepairOdds = struct {
 };
 
 /// The best mek tech who could take the job: the hull's own tech, else
-/// the sharpest available one on the books at home.
+/// the sharpest available one of the HQ's own outfit (the hull's for an HQ
+/// that names nothing) on the books at home.
 fn bestTechFor(gs: *GameState, hq_id: types.HqId, u: *const unit_mod.Unit) ?*person_mod.Person {
     if (gs.person(u.tech)) |t| if (t.isAvailable(gs.clock.day_index)) return t;
     const role: person_mod.Role = unit_mod.techRoleFor(u.kind) orelse .tech_mek;
+    const outfit: types.Outfit = if (gs.hqs.getPtr(hq_id)) |h| h.outfit else u.outfit;
     var best: ?*person_mod.Person = null;
     var it = gs.people.iterator();
     while (it.next()) |e| {
         const p = e.value_ptr;
-        if (!p.ownedByPlayer() or p.role != role or !p.isAvailable(gs.clock.day_index)) continue;
+        if (!std.meta.eql(p.outfit, outfit) or p.role != role or !p.isAvailable(gs.clock.day_index)) continue;
         const home = if (p.assigned_force != .none) gs.homeHqFor(p.assigned_force) else hq_id;
         if (home != hq_id) continue;
         const sk = p.skill(role.primarySkill()) orelse 7;
@@ -672,18 +695,21 @@ pub fn repairOddsText(alloc: std.mem.Allocator, gs: *GameState, hq_id: types.HqI
 
 pub const RepairResult = enum { clean, fault, redo, botch };
 
-/// The roll itself, at the end of the bay time (MekHQ: the repair check).
-fn rollRepair(gs: *GameState, hq_id: types.HqId, unit_id: types.UnitId) RepairResult {
+/// The roll itself, at the end of the bay time (MekHQ: the repair check),
+/// on the bay's stream (`maintenance.Scope.stream`).
+fn rollRepair(gs: *GameState, hq_id: types.HqId, unit_id: types.UnitId, stream: rng_mod.Stream) RepairResult {
     const o = repairOdds(gs, hq_id, unit_id);
     const u = gs.unit(unit_id) orelse return .redo;
-    return rollRepairFor(&gs.rng, o.skill, u.quality);
+    return rollRepairFor(&gs.rng, stream, o.skill, u.quality);
 }
 
-/// Shared 2d6 depot outcome table for a qualified skill and actual hull quality.
-/// The caller chooses/stages the maintenance stream; no entity lookup occurs.
-pub fn rollRepairFor(rng: *rng_mod.Rng, skill: u8, quality: types.Quality) RepairResult {
+/// Shared 2d6 depot outcome table for a qualified skill and actual hull
+/// quality, rolled on `stream`, the caller's (`.maintenance` for the
+/// player's bays, `.rivals` for a merc company's,
+/// docs/p5d-conflict-world-design.md R8). No entity lookup occurs.
+pub fn rollRepairFor(rng: *rng_mod.Rng, stream: rng_mod.Stream, skill: u8, quality: types.Quality) RepairResult {
     const t = tuning.hq_ops;
-    const raw = rng.roll2d6(.maintenance);
+    const raw = rng.roll2d6(stream);
     if (raw == 2) return .botch;
     const margin = @as(i32, raw) + person_mod.skillRollBonus(skill) - (t.repair_target_base + quality.maintenanceModifier());
     if (margin >= t.repair_fault_margin) return .clean;
@@ -691,11 +717,12 @@ pub fn rollRepairFor(rng: *rng_mod.Rng, skill: u8, quality: types.Quality) Repai
     return .redo;
 }
 
-/// Apply a fault or botch to the hull; fills `buf` with the log tail and
-/// returns the written slice.  Uses bufPrint so it cannot fail after the
-/// mutation — caller must pre-allocate `buf` with sufficient space (128 bytes
-/// covers every possible outcome; C5 pattern, sites.zig §prepare/commit).
-fn applyRepairResultBuf(gs: *GameState, u: *unit_mod.Unit, result: RepairResult, buf: []u8) []const u8 {
+/// Apply a fault or botch to the hull, a botch's broken part picked on
+/// `stream`; fills `buf` with the log tail and returns the written slice.
+/// Uses bufPrint so it cannot fail after the mutation — caller must
+/// pre-allocate `buf` with sufficient space (128 bytes covers every possible
+/// outcome; C5 pattern, sites.zig §prepare/commit).
+fn applyRepairResultBuf(gs: *GameState, u: *unit_mod.Unit, result: RepairResult, stream: rng_mod.Stream, buf: []u8) []const u8 {
     switch (result) {
         .clean, .redo => return "",
         .fault => {
@@ -710,7 +737,7 @@ fn applyRepairResultBuf(gs: *GameState, u: *unit_mod.Unit, result: RepairResult,
                 gear += 1;
             };
             if (gear == 0) return " — botched, but nothing else to break";
-            var pick = gs.rng.random(.maintenance).uintLessThan(u32, gear);
+            var pick = gs.rng.random(stream).uintLessThan(u32, gear);
             for (u.slots.items) |*sl| {
                 if (sl.class == .structure or sl.condition == .destroyed or sl.condition == .missing) continue;
                 if (pick == 0) {
@@ -745,10 +772,10 @@ pub fn runDaily(gs: *GameState) !void {
         _ = gs.bay_jobs.orderedRemove(i);
     }
 
-    // Start queued jobs, FIFO, while slots are free.
+    // Start queued jobs, FIFO, while slots are free: every HQ's bay, a merc
+    // company's base included, by its own slots (docs/p5d-conflict-world-design.md R8).
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
-        if (!entry.value_ptr.ownedByPlayer()) continue;
         const hq_id = entry.value_ptr.id;
         var free = baySlots(gs, hq_id) -| activeJobs(gs, hq_id);
         for (gs.bay_jobs.items) |*job| {
@@ -806,29 +833,93 @@ pub fn runDaily(gs: *GameState) !void {
     }
 }
 
-/// Returns false when the job stays on the bench (a failed repair roll).
+/// The outfit whose bay `hq_id` is (`maintenance.Scope`): the HQ's own, the
+/// player's for an HQ that names nothing. A bay job's repair check, botch,
+/// accident, payer and lines follow it (docs/p5d-conflict-world-design.md R8).
+pub fn bayScope(gs: *GameState, hq_id: types.HqId) maintenance.Scope {
+    return maintenance.Scope.of(if (gs.hqs.getPtr(hq_id)) |h| h.outfit else .player);
+}
+
+const award_table = @import("../domain/award.zig").table;
+
+/// What a due job's completion allocates and reserves before its first roll
+/// (rule 12, C5q), so the commit after it cannot fail. Because the job is
+/// removed only when it completes, a non-failing commit guarantees the
+/// repair check rolls exactly once.
+const Completion = struct {
+    scope: maintenance.Scope,
+    /// The hull's tech a depot accident would wound, with what wounding them
+    /// needs; null when the job is no depot repair or its hull has no tech.
+    accident: ?BayAccident = null,
+    /// The player's `[bay]` line buffers; empty for a merc company's bay,
+    /// whose work writes no line (docs/p5d-conflict-world-design.md R8-D5).
+    redo_buf: []u8 = &.{},
+    tail_buf: []u8 = &.{},
+    complete_buf: []u8 = &.{},
+};
+
+/// A depot accident's tech and its prepared effects (`commitBayAccident`):
+/// room for the wound, the order their artillery is reassigned in, and for
+/// the player's tech the award room, names and line buffers.
+const BayAccident = struct {
+    tech: *person_mod.Person,
+    replacement_ids: []types.ArtilleryFormationId,
+    full_name: []const u8 = "",
+    ranked_name: []const u8 = "",
+    wound_buf: []u8 = &.{},
+    award_bufs: [][]u8 = &.{},
+    roster_buf: []u8 = &.{},
+};
+
+/// Complete a due bay job in its bay's scope (`bayScope`). Returns false
+/// when the job stays on the bench (a failed repair check).
 fn completeJob(gs: *GameState, job: *state_mod.BayJob) !bool {
-    const today = gs.clock.day_index;
-    // ---- Prepare: reserve all list capacities and pre-allocate log-line
-    // buffers before any RNG draw, so an OOM returns before mutating state
-    // (rule 12, C5q).  Because the job is removed only on `true`, a
-    // non-failing commit tail guarantees rollRepair runs exactly once.
-    //
+    const c = try prepareCompletion(gs, job, bayScope(gs, job.hq));
+    defer if (c.accident) |a| gs.scratch().free(a.replacement_ids);
+    // ---- Commit: roll and mutate — list appends use appendAssumeCapacity,
+    // string formatting uses bufPrint, both cannot fail. ----
+    var date_buf: [10]u8 = undefined;
+    const date = gs.clock.date.text(&date_buf);
+    if ((job.kind == .depot_repair or job.kind == .refit) and !passesBenchCheck(gs, job, c, date)) return false;
+    switch (job.kind) {
+        .artillery_depot_repair => unreachable,
+        .depot_repair => completeDepotRepair(gs, job, c, date),
+        .reactivation => if (gs.unit(job.unit)) |u| {
+            u.status = .ready;
+            u.reactivation_done_day = null;
+            writeBayLine(gs, job.hq, c.complete_buf, "{s} [bay] {s} reactivated from cold storage", .{ date, u.chassis_key });
+        },
+        .fabrication => completeFabrication(gs, job, c, date),
+        .refit => try completeRefit(gs, job, c, date),
+    }
+    try payBayJob(gs, c.scope, job);
+    return true;
+}
+
+/// Prepare `job`'s completion in `scope`: the player's log slots and line
+/// buffers (a merc company's bay writes none), the payer (a ledger row for
+/// the player; for a merc company its base, else `CorruptSave`), a
+/// fabricated part's stock-map room, a refit's slot and stock room, and a
+/// depot accident's effects (`prepareBayAccident`). Changes nothing a digest
+/// sees.
+fn prepareCompletion(gs: *GameState, job: *const state_mod.BayJob, scope: maintenance.Scope) !Completion {
+    const alloc = gs.allocator();
+    const player = scope.isPlayer();
     // Log budget per job kind:
     //   depot_repair: redo(1) or [tail(0-1) + complete(1) + wound(1) +
     //                 awards(0-N) + roster(0-1)] → max 4 + award_table.len
     //   refit:        redo(1) or [tail(0-1) + complete(1)]               → max 2
     //   reactivation: complete(1)                                          → 1
     //   fabrication:  complete(1)                                          → 1
-    const award_table = @import("../domain/award.zig").table;
-    const n_logs: usize = switch (job.kind) {
+    if (player) try gs.reserveLog(switch (job.kind) {
         .artillery_depot_repair => unreachable,
         .depot_repair => 4 + award_table.len,
         .refit => 2,
         .reactivation, .fabrication => 1,
-    };
-    try gs.reserveLog(n_logs);
-    if (job.cost > 0) try gs.reserveLedger(1);
+    });
+    if (job.cost > 0) {
+        if (player) try gs.reserveLedger(1) else _ = try rivals.mercCompanyBase(gs, scope.outfit.merc_company);
+    }
 
     // Fabrication: the stock-map may need a new key slot.
     if (job.kind == .fabrication) {
@@ -862,207 +953,208 @@ fn completeJob(gs: *GameState, job: *state_mod.BayJob) !bool {
         }
     }
 
-    // Depot-repair injure branch: pre-reserve everything inflict + checkAwards
-    // + injureTech need so the commit tail (which inlines those functions) is
-    // allocation-free (rule 17, C5q).  All the log slots are already included
-    // in n_logs above.
-    var replacement_ids: []types.ArtilleryFormationId = &.{};
-    defer gs.scratch().free(replacement_ids);
-    var injure_tech_ptr: ?*person_mod.Person = null;
-    var injure_full_name: []const u8 = "";
-    var injure_ranked_name: []const u8 = "";
-    var injure_wound_buf: []u8 = &.{};
-    var injure_award_bufs: [][]u8 = &.{};
-    var injure_roster_buf: []u8 = &.{};
-    if (job.kind == .depot_repair) blk: {
-        const u = gs.unit(job.unit) orelse break :blk;
-        if (u.tech == .none) break :blk;
-        const t = gs.person(u.tech) orelse break :blk;
-        injure_tech_ptr = t;
-        replacement_ids = try maintenance.replacementOrder(gs.scratch(), gs, t.id);
-        injure_full_name = try t.fullName(gs.allocator());
-        injure_ranked_name = try t.rankedName(gs.allocator());
-        injure_wound_buf = try gs.allocator().alloc(u8, 256);
-        injure_award_bufs = try gs.allocator().alloc([]u8, award_table.len);
-        for (injure_award_bufs) |*buf| buf.* = try gs.allocator().alloc(u8, 256);
-        injure_roster_buf = try gs.allocator().alloc(u8, 256);
-        try t.injuries.ensureUnusedCapacity(gs.allocator(), 1);
-        try t.awards.ensureUnusedCapacity(gs.allocator(), award_table.len);
-    }
-
+    var c: Completion = .{ .scope = scope };
     // Pre-allocate log-line buffers (commit tail uses bufPrint — cannot fail).
     // 256 bytes covers the date prefix, chassis_key, kind tag, and any tail.
-    var repair_result_buf: [128]u8 = undefined; // for applyRepairResultBuf (stack)
-    const needs_repair_log = job.kind == .depot_repair or job.kind == .refit;
-    const redo_buf: []u8 = if (needs_repair_log) try gs.allocator().alloc(u8, 256) else &.{};
-    const tail_line_buf: []u8 = if (needs_repair_log) try gs.allocator().alloc(u8, 256) else &.{};
-    const complete_buf: []u8 = try gs.allocator().alloc(u8, 256);
-
-    // ---- Commit: roll and mutate — list appends use appendAssumeCapacity,
-    // string formatting uses bufPrint, both cannot fail. ----
-    var date_buf: [10]u8 = undefined;
-    const date_str = gs.clock.date.text(&date_buf);
-
-    if (job.kind == .depot_repair or job.kind == .refit) {
-        const result = rollRepair(gs, job.hq, job.unit);
-        if (result == .redo) {
-            const redo = @max(1, types.applyBp(@as(i64, job.duration_days), tuning.hq_ops.repair_redo_bp));
-            job.done_day = today + @as(u32, @intCast(redo));
-            if (gs.unit(job.unit)) |u| {
-                const line = std.fmt.bufPrint(redo_buf, "{s} [bay] {s} {s} failed the check — the work is redone ({d} more day{s})", .{
-                    date_str, u.chassis_key, @tagName(job.kind), redo, if (redo == 1) "" else "s",
-                }) catch unreachable;
-                gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-            }
-            return false;
+    if (player) {
+        if (job.kind == .depot_repair or job.kind == .refit) {
+            c.redo_buf = try alloc.alloc(u8, 256);
+            c.tail_buf = try alloc.alloc(u8, 256);
         }
-        if (gs.unit(job.unit)) |u| {
-            const tail = applyRepairResultBuf(gs, u, result, &repair_result_buf);
-            if (tail.len > 0) {
-                const line = std.fmt.bufPrint(tail_line_buf, "{s} [bay] {s} {s}{s}", .{
-                    date_str, u.chassis_key, @tagName(job.kind), tail,
-                }) catch unreachable;
-                gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-            }
+        c.complete_buf = try alloc.alloc(u8, 256);
+    }
+    if (job.kind == .depot_repair) c.accident = try prepareBayAccident(gs, job, player);
+    return c;
+}
+
+/// A depot repair's accident prepared (`BayAccident`); null when its hull
+/// has no tech. The artillery reassignment order is allocated last, in
+/// `gs.scratch()`, so an earlier failure leaves nothing to free; the caller
+/// frees it.
+fn prepareBayAccident(gs: *GameState, job: *const state_mod.BayJob, player: bool) !?BayAccident {
+    const u = gs.unit(job.unit) orelse return null;
+    if (u.tech == .none) return null;
+    const t = gs.person(u.tech) orelse return null;
+    const alloc = gs.allocator();
+    var a: BayAccident = .{ .tech = t, .replacement_ids = &.{} };
+    try t.injuries.ensureUnusedCapacity(alloc, 1);
+    if (player) {
+        a.full_name = try t.fullName(alloc);
+        a.ranked_name = try t.rankedName(alloc);
+        a.wound_buf = try alloc.alloc(u8, 256);
+        a.award_bufs = try alloc.alloc([]u8, award_table.len);
+        for (a.award_bufs) |*buf| buf.* = try alloc.alloc(u8, 256);
+        a.roster_buf = try alloc.alloc(u8, 256);
+        try t.awards.ensureUnusedCapacity(alloc, award_table.len);
+    }
+    a.replacement_ids = try maintenance.replacementOrder(gs.scratch(), gs, t.id);
+    return a;
+}
+
+/// Write a `[bay]` line at `hq` into `buf`, allocated by preparation; a merc
+/// company's bay has no buffer and writes nothing
+/// (docs/p5d-conflict-world-design.md R8-D5). Cannot fail.
+fn writeBayLine(gs: *GameState, hq: types.HqId, buf: []u8, comptime fmt: []const u8, args: anytype) void {
+    if (buf.len == 0) return;
+    const line = std.fmt.bufPrint(buf, fmt, args) catch unreachable;
+    gs.event_log.appendAssumeCapacity(.{ .day = gs.clock.day_index, .category = .construction, .hq = hq, .text = line });
+}
+
+/// The repair check at the end of a depot repair's or refit's bay time, on
+/// its bay's stream (`maintenance.Scope.stream`). False when it fails: the
+/// work is redone, the job's done day moved out by `repair_redo_bp` of its
+/// duration. Otherwise its fault or botch lands on the hull. Cannot fail.
+fn passesBenchCheck(gs: *GameState, job: *state_mod.BayJob, c: Completion, date: []const u8) bool {
+    const stream = c.scope.stream();
+    const result = rollRepair(gs, job.hq, job.unit, stream);
+    if (result == .redo) {
+        const redo = @max(1, types.applyBp(@as(i64, job.duration_days), tuning.hq_ops.repair_redo_bp));
+        job.done_day = gs.clock.day_index + @as(u32, @intCast(redo));
+        if (gs.unit(job.unit)) |u| writeBayLine(gs, job.hq, c.redo_buf, "{s} [bay] {s} {s} failed the check — the work is redone ({d} more day{s})", .{
+            date, u.chassis_key, @tagName(job.kind), redo, if (redo == 1) "" else "s",
+        });
+        return false;
+    }
+    if (gs.unit(job.unit)) |u| {
+        var result_buf: [128]u8 = undefined;
+        const tail = applyRepairResultBuf(gs, u, result, stream, &result_buf);
+        if (tail.len > 0) writeBayLine(gs, job.hq, c.tail_buf, "{s} [bay] {s} {s}{s}", .{ date, u.chassis_key, @tagName(job.kind), tail });
+    }
+    return true;
+}
+
+/// A depot repair done: every structure slot whole, the wreck cause cleared
+/// and the hull off the bench. Big jobs hurt people: snake-eyes on 2d6
+/// (≈3%) on the bay's wound stream injures the hull's tech on the last day
+/// of the rebuild (`commitBayAccident`). Cannot fail.
+fn completeDepotRepair(gs: *GameState, job: *const state_mod.BayJob, c: Completion, date: []const u8) void {
+    const u = gs.unit(job.unit) orelse return;
+    for (u.slots.items) |*s| {
+        if (s.class == .structure) s.condition = .ok;
+    }
+    u.wreck = .none;
+    if (u.status == .repairing) u.status = .ready;
+    writeBayLine(gs, job.hq, c.complete_buf, "{s} [bay] {s} structural repair complete", .{ date, u.chassis_key });
+    const stream = c.scope.woundStream();
+    if (gs.rng.roll2d6(stream) == 2 and u.tech != .none) {
+        const days: u32 = tuning.maintenance.bay_accident_days_base + gs.rng.roll2d6(stream);
+        if (c.accident) |a| if (a.tech.status == .active) commitBayAccident(gs, c.scope, a, days, date);
+    }
+}
+
+/// Wound the depot's tech `a.tech` for a bay accident of `days`: the
+/// severity by its days, the location and any permanence rolled on `scope`'s
+/// wound stream and committed by `medical.commitWound`, then every hull they
+/// covered handed to a free tech of their own outfit
+/// (`maintenance.replaceTechReferences`). Only the player's tech earns
+/// awards and gets the `[award]`, `[medbay]` and `[roster]` lines
+/// (docs/p5d-conflict-world-design.md R8-D5). Allocation-free:
+/// `prepareBayAccident` reserved everything.
+fn commitBayAccident(gs: *GameState, scope: maintenance.Scope, a: BayAccident, days: u32, date: []const u8) void {
+    const today = gs.clock.day_index;
+    const it = a.tech;
+    const stream = scope.woundStream();
+    const severity: u8 = if (days <= tuning.maintenance.injury_days_serious) 1 else if (days <= tuning.maintenance.injury_days_crippling) 2 else 3;
+    const location = medical.rollLocation(gs, .accident, stream);
+    const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(stream) <= tuning.medical.permanent_target;
+    medical.commitWound(gs, it, .{ .severity = severity, .location = location, .permanent = permanent });
+    if (scope.isPlayer()) {
+        // The Wound Badge and any other award the wound makes due
+        // (`personnel.checkAwards`), its room reserved.
+        for (award_table, 0..) |aw, ai| {
+            if (it.hasAward(aw.key)) continue;
+            if (it.counter(aw.kind, today) < aw.threshold) continue;
+            it.awards.appendAssumeCapacity(aw.key);
+            it.last_award_day = today;
+            it.morale = @intCast(@min(100, @as(u32, it.morale) + aw.morale));
+            const award_line = std.fmt.bufPrint(a.award_bufs[ai], "{s} [award] {s} receives the {s} ({s} {d})", .{
+                date,                       a.ranked_name, aw.name, @tagName(aw.kind),
+                it.counter(aw.kind, today),
+            }) catch unreachable;
+            gs.event_log.appendAssumeCapacity(.{
+                .day = today,
+                .category = .rotation,
+                .company = gs.companyOf(it.assigned_force),
+                .hq = it.posted_hq,
+                .contract = .none,
+                .text = award_line,
+            });
         }
+        const wound_line = std.fmt.bufPrint(a.wound_buf, "{s} [medbay] {s} wounded (bay accident): {s} {s}{s}", .{
+            date,                            a.full_name,
+            medical.severityLabel(severity), @tagName(location),
+            if (permanent) " — permanent" else "",
+        }) catch unreachable;
+        gs.event_log.appendAssumeCapacity(.{
+            .day = today,
+            .category = .medical,
+            .company = gs.companyOf(it.assigned_force),
+            .hq = .none,
+            .contract = .none,
+            .text = wound_line,
+        });
     }
-    switch (job.kind) {
-        .artillery_depot_repair => unreachable,
-        .depot_repair => if (gs.unit(job.unit)) |u| {
-            for (u.slots.items) |*s| {
-                if (s.class == .structure) s.condition = .ok;
-            }
-            u.wreck = .none;
-            if (u.status == .repairing) u.status = .ready;
-            const line = std.fmt.bufPrint(complete_buf, "{s} [bay] {s} structural repair complete", .{
-                date_str, u.chassis_key,
-            }) catch unreachable;
-            gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-            // Big jobs hurt people: snake-eyes on 2d6 (≈3%) injures
-            // the hull's tech on the last day of the rebuild.
-            // Inlined from injureTech + inflict + checkAwards; all
-            // allocations were pre-reserved above, so no fallible ops here.
-            if (gs.rng.roll2d6(.medical) == 2 and u.tech != .none) {
-                const acc_days = tuning.maintenance.bay_accident_days_base + gs.rng.roll2d6(.medical);
-                if (injure_tech_ptr) |it| if (it.status == .active) {
-                    const severity: u8 = if (acc_days <= tuning.maintenance.injury_days_serious) 1 else if (acc_days <= tuning.maintenance.injury_days_crippling) 2 else 3;
-                    // inflict: location, permanent check, append injury.
-                    const location = @import("medical.zig").rollLocation(gs, .accident, .medical);
-                    const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(.medical) <= tuning.medical.permanent_target;
-                    it.injuries.appendAssumeCapacity(.{
-                        .location = location,
-                        .severity = @min(severity, 3),
-                        .incurred_day = today,
-                        .permanent = permanent,
-                    });
-                    it.status = .wounded;
-                    it.wound_heal_day = null;
-                    if (!gs.auto_admit) it.medbay_admitted = false;
-                    // checkAwards: Wound Badge and any others that became eligible.
-                    for (award_table, 0..) |a, ai| {
-                        if (it.hasAward(a.key)) continue;
-                        if (it.counter(a.kind, today) < a.threshold) continue;
-                        it.awards.appendAssumeCapacity(a.key);
-                        it.last_award_day = today;
-                        it.morale = @intCast(@min(100, @as(u32, it.morale) + a.morale));
-                        const award_line = std.fmt.bufPrint(injure_award_bufs[ai], "{s} [award] {s} receives the {s} ({s} {d})", .{
-                            date_str,                  injure_ranked_name, a.name, @tagName(a.kind),
-                            it.counter(a.kind, today),
-                        }) catch unreachable;
-                        gs.event_log.appendAssumeCapacity(.{
-                            .day = today,
-                            .category = .rotation,
-                            .company = gs.companyOf(it.assigned_force),
-                            .hq = it.posted_hq,
-                            .contract = .none,
-                            .text = award_line,
-                        });
-                    }
-                    // Wound log.
-                    const wound_line = std.fmt.bufPrint(injure_wound_buf, "{s} [medbay] {s} wounded (bay accident): {s} {s}{s}", .{
-                        date_str,                                       injure_full_name,
-                        @import("medical.zig").severityLabel(severity), @tagName(location),
-                        if (permanent) " — permanent" else "",
-                    }) catch unreachable;
-                    gs.event_log.appendAssumeCapacity(.{
-                        .day = today,
-                        .category = .medical,
-                        .company = gs.companyOf(it.assigned_force),
-                        .hq = .none,
-                        .contract = .none,
-                        .text = wound_line,
-                    });
-                    // injureTech roster reassignment.
-                    const tech_company = gs.companyOf(it.assigned_force);
-                    const replacements = maintenance.replaceTechReferences(gs, it.id, replacement_ids);
-                    const swapped = replacements.swapped;
-                    const open = replacements.open;
-                    if (swapped + open > 0) {
-                        const roster_line = std.fmt.bufPrint(injure_roster_buf, "{s} [roster] {d} hull(s) reassigned to free techs, {d} left without a tech", .{
-                            date_str, swapped, open,
-                        }) catch unreachable;
-                        gs.event_log.appendAssumeCapacity(.{
-                            .day = today,
-                            .category = .medical,
-                            .company = tech_company,
-                            .hq = .none,
-                            .contract = .none,
-                            .text = roster_line,
-                        });
-                    }
-                };
-            }
-        },
-        .reactivation => if (gs.unit(job.unit)) |u| {
-            u.status = .ready;
-            u.reactivation_done_day = null;
-            const line = std.fmt.bufPrint(complete_buf, "{s} [bay] {s} reactivated from cold storage", .{
-                date_str, u.chassis_key,
-            }) catch unreachable;
-            gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-        },
-        .fabrication => {
-            const site: types.Site = .{ .hq = job.hq };
-            const room = sites.siteFreeTons(gs, site) / @max(1, part_mod.tons(job.item_key));
-            // Capacity pre-reserved above; addStock cannot fail for a new key.
-            if (room > 0) gs.addStock(site, job.item_key, 1) catch unreachable;
-            const line = std.fmt.bufPrint(complete_buf, "{s} [bay] fabricated {s}{s}", .{
-                date_str,
-                job.item_key,
-                if (room == 0) " — no warehouse room, scrapped" else "",
-            }) catch unreachable;
-            gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-        },
-        .refit => if (gs.unit(job.unit)) |u| {
-            // The committed plan lands on the hull; removed mounts go back
-            // on the shelf.  applyRefit is atomic (prepare + commit); its
-            // prepare-phase allocations are idempotent with the reservations
-            // above, so this call cannot leave the hull half-applied.
-            var pi: usize = 0;
-            while (pi < gs.refit_plans.items.len) : (pi += 1) {
-                const plan = &gs.refit_plans.items[pi];
-                if (plan.unit != job.unit or !plan.committed) continue;
-                try refit_m.applyRefit(gs, plan, .{ .hq = job.hq });
-                _ = gs.refit_plans.orderedRemove(pi);
-                break;
-            }
-            if (u.status == .refitting) u.status = .ready;
-            const line = std.fmt.bufPrint(complete_buf, "{s} [bay] {s} refit complete — {d} mounts fitted", .{
-                date_str, u.chassis_key, u.slots.items.len,
-            }) catch unreachable;
-            gs.event_log.appendAssumeCapacity(.{ .day = today, .category = .construction, .hq = job.hq, .text = line });
-        },
+    const tech_company = gs.companyOf(it.assigned_force);
+    const replacements = maintenance.replaceTechReferences(gs, it.id, a.replacement_ids);
+    if (!scope.isPlayer() or replacements.swapped + replacements.open == 0) return;
+    const roster_line = std.fmt.bufPrint(a.roster_buf, "{s} [roster] {d} hull(s) reassigned to free techs, {d} left without a tech", .{
+        date, replacements.swapped, replacements.open,
+    }) catch unreachable;
+    gs.event_log.appendAssumeCapacity(.{
+        .day = today,
+        .category = .medical,
+        .company = tech_company,
+        .hq = .none,
+        .contract = .none,
+        .text = roster_line,
+    });
+}
+
+/// A fabricated component lands on its bay's warehouse shelf, or is
+/// scrapped when the warehouse has no room for it. Cannot fail.
+fn completeFabrication(gs: *GameState, job: *const state_mod.BayJob, c: Completion, date: []const u8) void {
+    const site: types.Site = .{ .hq = job.hq };
+    const room = sites.siteFreeTons(gs, site) / @max(1, part_mod.tons(job.item_key));
+    // Capacity pre-reserved in preparation; addStock cannot fail for a new key.
+    if (room > 0) gs.addStock(site, job.item_key, 1) catch unreachable;
+    writeBayLine(gs, job.hq, c.complete_buf, "{s} [bay] fabricated {s}{s}", .{ date, job.item_key, if (room == 0) " — no warehouse room, scrapped" else "" });
+}
+
+/// A refit done: the committed plan lands on the hull and removed mounts go
+/// back on the shelf. `refit.applyRefit` is atomic (prepare + commit); its
+/// prepare-phase allocations are idempotent with the reservations
+/// preparation made, so this call cannot leave the hull half-applied.
+fn completeRefit(gs: *GameState, job: *const state_mod.BayJob, c: Completion, date: []const u8) !void {
+    const u = gs.unit(job.unit) orelse return;
+    var pi: usize = 0;
+    while (pi < gs.refit_plans.items.len) : (pi += 1) {
+        const plan = &gs.refit_plans.items[pi];
+        if (plan.unit != job.unit or !plan.committed) continue;
+        try refit_m.applyRefit(gs, plan, .{ .hq = job.hq });
+        _ = gs.refit_plans.orderedRemove(pi);
+        break;
     }
-    if (job.cost > 0) {
-        try gs.postTreasury(.{ .hq = job.hq }, .{
+    if (u.status == .refitting) u.status = .ready;
+    writeBayLine(gs, job.hq, c.complete_buf, "{s} [bay] {s} refit complete — {d} mounts fitted", .{ date, u.chassis_key, u.slots.items.len });
+}
+
+/// Pay a completed job's bill through its bay's payer: the player's HQ
+/// treasury at the commander's `costMultBp(.repair)`, or a merc company's
+/// base funds at the full rate with no ledger row
+/// (`rivals.chargeMercCompanyFunds`; docs/p5d-conflict-world-design.md
+/// R8-D1). Preparation reserved the ledger row or found the base.
+fn payBayJob(gs: *GameState, scope: maintenance.Scope, job: *const state_mod.BayJob) !void {
+    if (job.cost <= 0) return;
+    switch (scope.outfit) {
+        .player => try gs.postTreasury(.{ .hq = job.hq }, .{
             .day = gs.clock.day_index,
             .amount = -types.applyBp(job.cost, commander_mod.costMultBp(gs.commander, .repair)),
             .category = .maintenance,
             .hq = job.hq,
             .note = @tagName(job.kind),
-        });
+        }),
+        .merc_company => |id| try rivals.chargeMercCompanyFunds(gs, id, job.cost),
     }
-    return true;
 }
 
 // ---- C4b HQ/network command handlers moved from commands.zig ----
@@ -1154,25 +1246,38 @@ pub fn autostaff(gs: *GameState, hq_id: types.HqId) !void {
     };
 }
 
-/// Fabricate structural components in the HQ mek bay.
+/// Fabricate structural components in the HQ mek bay, paid up front at
+/// `fabricationCost` by the HQ's own outfit: the player's HQ treasury
+/// through the ledger, or a merc company's base funds with no ledger row,
+/// refused `InsufficientTreasury` when they are short
+/// (docs/p5d-conflict-world-design.md R8-D1, R8-D2). A refusal changes
+/// nothing.
 pub fn fabricate(gs: *GameState, hq_id: types.HqId, part_key: []const u8, quantity: u32) !void {
     var actual_hq = hq_id;
     if (actual_hq == .none) actual_hq = gs.seat();
-    if (gs.hqs.getPtr(actual_hq) == null) return error.UnknownHq;
+    const hq = gs.hqs.getPtr(actual_hq) orelse return error.UnknownHq;
     const def = part_mod.find(part_key) orelse return error.UnknownPart;
     if (!part_mod.isComponent(def.key)) return error.NotAComponent;
     if (baySlots(gs, actual_hq) == 0) return error.NoBay;
     if (!canFabricate(gs, actual_hq, def.key)) return error.BayTooSmall;
-    const total = types.applyBp(types.applyBp(def.cost * quantity, market_mod.structural_fab_cost_mult_bp), gs.diff().fab_cost_bp);
+    const total = fabricationCost(gs, hq.outfit, def.key, quantity).?;
     try gs.bay_jobs.ensureUnusedCapacity(gs.allocator(), quantity);
-    try gs.reserveLedger(1);
-    try treasury.debit(gs, .{ .hq = actual_hq }, .{
-        .day = gs.clock.day_index,
-        .amount = -total,
-        .category = .fabrication,
-        .hq = actual_hq,
-        .note = def.name,
-    });
+    switch (hq.outfit) {
+        .player => {
+            try gs.reserveLedger(1);
+            try treasury.debit(gs, .{ .hq = actual_hq }, .{
+                .day = gs.clock.day_index,
+                .amount = -total,
+                .category = .fabrication,
+                .hq = actual_hq,
+                .note = def.name,
+            });
+        },
+        .merc_company => |id| {
+            if (try rivals.mercCompanyFunds(gs, id) < total) return error.InsufficientTreasury;
+            try rivals.chargeMercCompanyFunds(gs, id, total);
+        },
+    }
     try queueFabrication(gs, actual_hq, def.key, quantity);
 }
 
@@ -1868,7 +1973,7 @@ test "the staffing refresh derives every HQ's count from its own outfit's postin
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .FS, .profession = .paymaster } });
     const seat = gs.seat();
     const company = gs.merc_companies.keys()[0];
-    const base = @import("rivals.zig").mercCompanyBaseHq(&gs, company).?;
+    const base = rivals.mercCompanyBaseHq(&gs, company).?;
     const full = gs.hqs.getPtr(base).?.staffRequired().total();
     try std.testing.expect(full > 0);
     try std.testing.expectEqual(full, gs.hqs.getPtr(base).?.staff_assigned);
@@ -2103,6 +2208,50 @@ test "how a hull died decides the rebuild — engine kills cost an engine, scrap
     try std.testing.expectEqual(ac5_before + 1, gs.stockCount(.{ .hq = home }, "ac5"));
     try std.testing.expect(gs.stockCount(.{ .hq = home }, "armor") > armor_before);
     try std.testing.expectEqual(ct_before, gs.stockCount(.{ .hq = home }, "comp_ct")); // scrap has no structure left
+}
+
+test "a strip that fails at any allocation leaves the campaign unchanged, and the strip that succeeds crates every part and writes its line" {
+    // Rules 11, 12, 69: the crates, the removal and the `[strip]` line land
+    // together or not at all (`held_hulls.prepareStrip` / `commitStrip`).
+    const digest = @import("digest.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = 6011 });
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
+    const home = gs.seat();
+    const uid = try gs.addUnit("SHD-2H");
+    gs.unit(uid).?.markWreckedBy(.scrap);
+    gs.unit(uid).?.armor_pct = 50;
+    // The shelf holds none of what the strip crates, so every crate is a
+    // new stock key.
+    const lines = try market_mod.stripParts(std.testing.allocator, gs.unit(uid).?);
+    defer std.testing.allocator.free(lines);
+    try std.testing.expect(lines.len >= 2);
+    for (lines) |l| _ = gs.stockMap(.{ .hq = home }).?.orderedRemove(l.key);
+    const logs = gs.event_log.items.len;
+    // A full log, so the line's slot is a fresh allocation; no arena
+    // headroom, and no arena node grows in place, so each allocation past a
+    // node's room reaches the failing allocator in turn.
+    gs.event_log.shrinkAndFree(gs.allocator(), logs);
+    gs.arena.state.used_list = null;
+    gs.arena.state.free_list = null;
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index, .resize_fail_index = 0 });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .{ .strip_unit = uid });
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| break else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+    try std.testing.expect(gs.unit(uid) == null);
+    for (lines) |l| try std.testing.expectEqual(l.qty, gs.stockCount(.{ .hq = home }, l.key));
+    try std.testing.expectEqual(logs + 1, gs.event_log.items.len);
+    try std.testing.expect(std.mem.indexOf(u8, gs.event_log.items[logs].text, "[strip] SHD-2H") != null);
 }
 
 test "heavy assemblies need a level-2 bay, assault ones a level-3 bay at a regional HQ" {
@@ -2859,7 +3008,7 @@ test "ordinary depot accident replaces a shared artillery mechanic before the no
     var seed: u64 = 0;
     while (true) : (seed += 1) {
         var rng = rng_mod.Rng.init(seed);
-        if (rollRepairFor(&rng, gs.person(injured).?.skill(.tech_mechanic).?, u.quality) == .clean and rng.roll2d6(.medical) == 2) break;
+        if (rollRepairFor(&rng, .maintenance, gs.person(injured).?.skill(.tech_mechanic).?, u.quality) == .clean and rng.roll2d6(.medical) == 2) break;
     }
     gs.rng = rng_mod.Rng.init(seed);
     try gs.bay_jobs.append(gs.allocator(), .{ .hq = gs.seat(), .kind = .depot_repair, .unit = uid, .duration_days = 1, .queued_day = 0, .started_day = 0, .done_day = 1 });

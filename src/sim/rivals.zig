@@ -22,6 +22,8 @@ const tuning = @import("../domain/tuning.zig").t;
 const readiness = @import("readiness.zig");
 const hq_mod = @import("../domain/hq.zig");
 const planet = @import("../domain/planet.zig");
+const hq_ops = @import("hq_ops.zig");
+const held_hulls = @import("held_hulls.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -382,20 +384,100 @@ pub const MercHullCounts = struct {
     }
 };
 
-/// Count a merc company's units that stand in the line (`Unit.standsInLine`),
-/// by chassis kind, crewed or not: the procurement need, the understrength
-/// record and the dissolution runway read owned hulls, so a hull waiting
-/// for a crew fills its slot and is not bought twice. Other kinds and
-/// unknown chassis are not counted; an id that owns no unit counts zero.
-/// Pure.
-pub fn mercCompanyHullCounts(gs: *const GameState, id: types.MercCompanyId) MercHullCounts {
+/// Count a merc company's owned hulls by chassis kind, crewed or not: each
+/// unit that stands in the line (`Unit.standsInLine`), is on the bench
+/// (`Unit.inShop`) or is a wreck the company keeps (`mercCompanyKeepsWreck`;
+/// docs/p5d-conflict-world-design.md R8-D4). The procurement need, the
+/// understrength record and the dissolution runway read owned hulls, so a
+/// hull waiting for a crew or coming back from the bay fills its slot and
+/// is not bought twice. Other kinds and unknown chassis are not counted; an
+/// id that owns no unit counts zero. Pure.
+pub fn mercCompanyHullCounts(gs: *GameState, id: types.MercCompanyId) MercHullCounts {
     var counts: MercHullCounts = .{};
     for (gs.units.values()) |*u| {
-        if (!ownedByMercCompany(u.outfit, id) or !u.standsInLine()) continue;
+        if (!ownedByMercCompany(u.outfit, id)) continue;
+        if (!u.standsInLine() and !u.inShop() and !(u.status == .destroyed and mercCompanyKeepsWreck(gs, u))) continue;
         const chassis = chassis_mod.find(u.chassis_key) orelse continue;
         counts.add(chassis.kind);
     }
     return counts;
+}
+
+/// Single owner of "does a merc company keep this wreck for its bay"
+/// (docs/p5d-conflict-world-design.md R8-D3; rule 20): a `.destroyed` unit
+/// of its with a bay job, or one whose depot HQ (`hq_ops.depotHqFor`)
+/// supports structural repair, that is not `hq_ops.beyondEconomicalRepair`
+/// (scrap included), and whose every component `hq_ops.depotNeeds` lists is
+/// on hand at that HQ, coming there (`hq_ops.comingToHq`) or fabricable
+/// there (`hq_ops.canFabricate`), counted per key. Every other wreck is
+/// written off by its depot pass (`mercCompanyDepotPass`). False for a unit
+/// that is no wreck. Pure.
+pub fn mercCompanyKeepsWreck(gs: *GameState, u: *const unit.Unit) bool {
+    if (u.status != .destroyed) return false;
+    if (hq_ops.hasJobForUnit(gs, u.id)) return true;
+    const hq_id = hq_ops.depotHqFor(gs, u);
+    const hq = gs.hqs.getPtr(hq_id) orelse return false;
+    if (!hq.supportsStructuralRepair()) return false;
+    if (hq_ops.beyondEconomicalRepair(gs, u)) return false;
+    var buf: [hq_ops.max_depot_needs]hq_ops.DepotNeed = undefined;
+    const needs = hq_ops.depotNeedsBuf(u, &buf);
+    for (needs, 0..) |n, i| {
+        if (hq_ops.canFabricate(gs, hq_id, n.component)) continue;
+        var wanted: u32 = 0;
+        for (needs[0 .. i + 1]) |m| wanted += @intFromBool(std.mem.eql(u8, m.component, n.component));
+        if (gs.stockCount(.{ .hq = hq_id }, n.component) + hq_ops.comingToHq(gs, hq_id, n.component) < wanted) return false;
+    }
+    return true;
+}
+
+/// Merc company `id`'s weekly depot pass at its base HQ's mek bay, after its
+/// weekly repairs (docs/p5d-conflict-world-design.md R8, §L principle 5):
+/// the NPC policy for what the player decides by hand, worked by the
+/// player's bay owners. In campaign unit order, each wreck with no bay job
+/// that it does not keep (`mercCompanyKeepsWreck`) is stripped into the
+/// base warehouse (`held_hulls.prepareStrip` / `commitStrip`, quiet) and its
+/// hull finalized (`GameState.finalizeDestroyedWreck`; R8-D3); then each
+/// kept wreck whose components are on hand (`hq_ops.depotShortfall`) is
+/// queued (`hq_ops.queueDepotRepair`); then each short line of the base's
+/// components ledger (`hq_ops.componentDemand`), in ledger order, that its
+/// bay may make (`hq_ops.canFabricate`) is fabricated (`hq_ops.fabricate`)
+/// for its shortfall, at most `tuning.market.fab_max_qty`, when the funds
+/// cover the quote (`hq_ops.fabricationCost`), else it waits for the next
+/// pass (R8-D2). Draws no RNG; each step prepares before it mutates.
+/// `CorruptSave` when the company holds no base HQ.
+pub fn mercCompanyDepotPass(gs: *GameState, id: types.MercCompanyId) !void {
+    const base = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave;
+    var arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer arena.deinit();
+    const scratch = arena.allocator();
+
+    var wrecks: std.ArrayListUnmanaged(types.UnitId) = .empty;
+    for (gs.units.values()) |*u| {
+        if (ownedByMercCompany(u.outfit, id) and u.status == .destroyed and !hq_ops.hasJobForUnit(gs, u.id)) try wrecks.append(scratch, u.id);
+    }
+    for (wrecks.items) |uid| {
+        const u = gs.unit(uid).?;
+        if (mercCompanyKeepsWreck(gs, u)) continue;
+        const hull = u.hull_instance_id;
+        held_hulls.commitStrip(gs, try held_hulls.prepareStrip(gs, uid, hq_ops.depotHqFor(gs, u)));
+        gs.finalizeDestroyedWreck(hull, gs.clock.day_index);
+    }
+    for (wrecks.items) |uid| {
+        const u = gs.unit(uid) orelse continue; // written off above
+        if (hq_ops.depotShortfall(gs, u) != null) continue;
+        _ = hq_ops.queueDepotRepair(gs, uid) catch |err| switch (err) {
+            // A job that cannot start yet waits for the next pass.
+            error.UnknownUnit, error.NoHq, error.NoBay, error.MissingComponents, error.WrittenOff => false,
+            error.OutOfMemory => return err,
+        };
+    }
+    for (try hq_ops.componentDemand(scratch, gs, base, null)) |line| {
+        if (line.short == 0 or !hq_ops.canFabricate(gs, base, line.key)) continue;
+        const quantity = @min(line.short, tuning.market.fab_max_qty);
+        const quote = hq_ops.fabricationCost(gs, .{ .merc_company = id }, line.key, quantity) orelse continue;
+        if (try mercCompanyFunds(gs, id) < quote) continue;
+        try hq_ops.fabricate(gs, base, line.key, quantity);
+    }
 }
 
 /// Count a merc company's units that count toward its strength today
@@ -1510,4 +1592,554 @@ test "each doctrine picks its repair order, and a company's field-work charge de
     try std.testing.expectEqual(@as(types.CBills, -500), try mercCompanyFunds(&gs, id));
     try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
     try std.testing.expectEqual(outfit_funds, gs.funds);
+}
+
+// ---- The merc company's mek bay (docs/p5d-conflict-world-design.md R8) ----
+
+/// Merc company of band `band_key`, built by hand for depot tests: its base
+/// HQ on Luthien holding `funds`, its desks staffed by admins of its own
+/// posted there (`StaffRequirement.hiringPlan`), its skeleton, and one
+/// crewed unit per key of `chassis`, each worked by a tech of its own, into
+/// `units` in that order. For tests.
+fn depotCompanyForTest(gs: *GameState, band_key: []const u8, chassis: []const []const u8, funds: types.CBills, units: []types.UnitId) !types.MercCompanyId {
+    const a = gs.allocator();
+    const id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(a, id, .{ .id = id, .unit_name = "Depot Company", .faction_key = "DC", .band_key = band_key });
+    const base = try giveMercCompanyBaseForTest(gs, id, "luthien", funds);
+    for (gs.hqs.getPtr(base).?.staffRequired().hiringPlan()) |desk| for (0..desk.need) |_| {
+        const admin = try gs.hirePerson("Npc", "Admin", desk.role);
+        gs.person(admin).?.outfit = .{ .merc_company = id };
+        gs.person(admin).?.posted_hq = base;
+    };
+    hq_ops.refreshHqStaffing(gs);
+    try giveMercCompanyHullsForTest(gs, id, &.{});
+    const company = mercCompanyForce(gs, id).?;
+    for (chassis, units) |key, *uid| {
+        const hull: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
+        gs.next_hull_instance_id += 1;
+        try gs.hull_instances.put(a, hull, .{ .id = hull, .base_key = key, .owner = .{ .merc_company = id } });
+        try giveMercCompanyHullsForTest(gs, id, &.{hull});
+        uid.* = for (gs.units.values()) |u| {
+            if (u.hull_instance_id == hull) break u.id;
+        } else return error.TestUnexpectedResult;
+        const tech = try gs.hirePerson("Npc", "Tech", unit.techRoleFor(gs.unit(uid.*).?.kind).?);
+        gs.person(tech).?.outfit = .{ .merc_company = id };
+        gs.person(tech).?.assigned_force = company;
+        gs.unit(uid.*).?.tech = tech;
+    }
+    return id;
+}
+
+/// Destroy unit `uid`'s first structure slot whose key starts with
+/// `prefix` and return the component its rebuild takes. For tests.
+fn destroyStructureForTest(gs: *GameState, uid: types.UnitId, prefix: []const u8) ![]const u8 {
+    const u = gs.unit(uid).?;
+    for (u.slots.items) |*s| if (s.class == .structure and std.mem.startsWith(u8, s.slot_key, prefix)) {
+        s.condition = .destroyed;
+        return @import("../domain/part.zig").componentFor(s.slot_key, u.chassis_key);
+    };
+    return error.TestUnexpectedResult;
+}
+
+/// The bay job on unit `uid`, if it has one. For tests.
+fn jobOnForTest(gs: *GameState, uid: types.UnitId) ?*state_mod.BayJob {
+    for (gs.bay_jobs.items) |*j| if (j.unit == uid) return j;
+    return null;
+}
+
+/// Bay days, one `hq_ops.runDaily` a day, until no bay job is left on any
+/// of `units`; `TestUnexpectedResult` after 400. For tests.
+fn runBaysUntilDoneForTest(gs: *GameState, units: []const types.UnitId) !void {
+    var days: u32 = 0;
+    while (for (units) |uid| {
+        if (hq_ops.hasJobForUnit(gs, uid)) break true;
+    } else false) : (days += 1) {
+        if (days == 400) return error.TestUnexpectedResult;
+        gs.clock.day_index += 1;
+        try hq_ops.runDaily(gs);
+    }
+}
+
+test "a merc company's depot jobs start in its base bay by its own slots, first in first out, at the player's bay days, and leave the player's bay alone" {
+    // docs/p5d-conflict-world-design.md R8 (evidence: bay limits apply to
+    // NPC jobs); rules 3, 22, 23.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8501 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .quartermaster);
+    const home = gs.seat();
+    var npc: [3]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &(.{"SHD-2H"} ** 3), 5_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    try std.testing.expectEqual(@as(u32, 2), hq_ops.baySlots(&gs, base));
+    const mine = try gs.addUnit("SHD-2H");
+    const player_slots = hq_ops.baySlots(&gs, home);
+    for (npc) |uid| try gs.addStock(.{ .hq = base }, try destroyStructureForTest(&gs, uid, "la."), 1);
+    try gs.addStock(.{ .hq = home }, try destroyStructureForTest(&gs, mine, "la."), 1);
+    for (npc) |uid| try std.testing.expect(try hq_ops.queueDepotRepair(&gs, uid));
+    try std.testing.expect(try hq_ops.queueDepotRepair(&gs, mine));
+    // One destroyed limb: the player's bay days for one structure hit, each
+    // hull at its own home HQ.
+    for (gs.bay_jobs.items) |j| {
+        try std.testing.expectEqual(tuning.hq_ops.depot_base_days + tuning.hq_ops.depot_days_per_component, j.duration_days);
+        try std.testing.expectEqual(if (j.unit == mine) home else base, j.hq);
+    }
+    try hq_ops.runDaily(&gs);
+    try std.testing.expectEqual(hq_ops.BayLoad{ .busy = 2, .queued = 1 }, hq_ops.bayLoad(&gs, base));
+    try std.testing.expectEqual(hq_ops.BayLoad{ .busy = 1, .queued = 0 }, hq_ops.bayLoad(&gs, home));
+    try std.testing.expectEqual(player_slots, hq_ops.baySlots(&gs, home));
+    for (npc[0..2]) |uid| try std.testing.expectEqual(unit.UnitStatus.repairing, gs.unit(uid).?.status);
+    try std.testing.expect(gs.unit(npc[2]).?.standsInLine());
+    // The third starts the day a slot frees, never before.
+    var days: u32 = 0;
+    while (jobOnForTest(&gs, npc[2]).?.started_day == null) : (days += 1) {
+        if (days == 200) return error.TestUnexpectedResult;
+        gs.clock.day_index += 1;
+        const before = hq_ops.bayLoad(&gs, base);
+        try hq_ops.runDaily(&gs);
+        const after = hq_ops.bayLoad(&gs, base);
+        try std.testing.expect(after.busy <= 2);
+        if (jobOnForTest(&gs, npc[2]).?.started_day) |day| {
+            try std.testing.expectEqual(gs.clock.day_index, day);
+            try std.testing.expect(after.busy + after.queued < before.busy + before.queued);
+        } else try std.testing.expectEqual(@as(u32, 2), after.busy);
+    }
+}
+
+test "a merc company pays for a wreck's fabricated component and its depot rebuild what a full-rate player pays, in the same bay days, and only the player's fabrication scales with difficulty" {
+    // docs/p5d-conflict-world-design.md R8-D1.
+    const part_mod = @import("../domain/part.zig");
+    for ([_]@import("../domain/difficulty.zig").Level{ .regular, .veteran }) |level| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 8502 });
+        defer gs.deinit();
+        // A quartermaster pays the full repair rate.
+        _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .quartermaster);
+        gs.difficulty = level;
+        const home = gs.seat();
+        gs.hqs.getPtr(home).?.funds = 5_000_000;
+        var npc: [1]types.UnitId = undefined;
+        const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+        const base = mercCompanyBaseHq(&gs, id).?;
+        const mine = try gs.addUnit("SHD-2H");
+        const hulls = [_]types.UnitId{ mine, npc[0] };
+        const bays = [_]types.HqId{ home, base };
+        for (hulls) |uid| gs.unit(uid).?.markWrecked();
+        const ct = part_mod.componentFor("ct.structure", "SHD-2H");
+        _ = gs.takeStock(.{ .hq = home }, ct, gs.stockCount(.{ .hq = home }, ct));
+
+        var paid: [2]types.CBills = undefined;
+        for (bays, &paid) |hq, *p| {
+            const before = gs.hqs.getPtr(hq).?.funds;
+            try hq_ops.fabricate(&gs, hq, ct, 1);
+            p.* = before - gs.hqs.getPtr(hq).?.funds;
+        }
+        const npc_quote = hq_ops.fabricationCost(&gs, .{ .merc_company = id }, ct, 1).?;
+        try std.testing.expectEqual(types.applyBp(part_mod.find(ct).?.cost, @import("../econ/market.zig").structural_fab_cost_mult_bp), npc_quote);
+        try std.testing.expectEqual(npc_quote, paid[1]);
+        try std.testing.expectEqual(types.applyBp(npc_quote, gs.diff().fab_cost_bp), paid[0]);
+        if (level == .regular) try std.testing.expectEqual(paid[0], paid[1]) else try std.testing.expect(paid[0] > paid[1]);
+
+        // The components land, each hull is queued at its own bay, and both
+        // are rebuilt for the same labour in the same bay days.
+        var days: u32 = 0;
+        while (gs.stockCount(.{ .hq = home }, ct) == 0 or gs.stockCount(.{ .hq = base }, ct) == 0) : (days += 1) {
+            if (days == 100) return error.TestUnexpectedResult;
+            try hq_ops.runDaily(&gs);
+            gs.clock.day_index += 1;
+        }
+        const funds = [_]types.CBills{ gs.hqs.getPtr(home).?.funds, gs.hqs.getPtr(base).?.funds };
+        for (hulls) |uid| try std.testing.expect(try hq_ops.queueDepotRepair(&gs, uid));
+        const jobs = [_]state_mod.BayJob{ jobOnForTest(&gs, mine).?.*, jobOnForTest(&gs, npc[0]).?.* };
+        try std.testing.expectEqual(jobs[0].duration_days, jobs[1].duration_days);
+        try std.testing.expectEqual(jobs[0].cost, jobs[1].cost);
+        try std.testing.expect(jobs[0].cost > 0);
+        try runBaysUntilDoneForTest(&gs, &hulls);
+        for (bays, funds) |hq, before| try std.testing.expectEqual(jobs[0].cost, before - gs.hqs.getPtr(hq).?.funds);
+        for (hulls) |uid| try std.testing.expectEqual(unit.UnitStatus.ready, gs.unit(uid).?.status);
+    }
+}
+
+test "a merc company's weekly repairs queue a standing unit's structural damage at its base bay; on the bench it is owned but not fieldable, and it comes back whole, rolled on .rivals alone" {
+    // docs/p5d-conflict-world-design.md R8, R8-D4; rule 57.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8503 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    for (gs.unit(npc[0]).?.slots.items) |*s| if (s.class == .structure and std.mem.startsWith(u8, s.slot_key, "rt.")) {
+        s.condition = .damaged;
+    };
+    try gs.addStock(.{ .hq = base }, try destroyStructureForTest(&gs, npc[0], "la."), 1);
+    gs.clock.day_index = 7;
+    const owned = mercCompanyHullCounts(&gs, id).meks;
+    const streams = gs.rng;
+    try @import("maintenance.zig").runWeeklyService(&gs);
+    try std.testing.expectEqual(base, jobOnForTest(&gs, npc[0]).?.hq);
+    try hq_ops.runDaily(&gs);
+    const u = gs.unit(npc[0]).?;
+    try std.testing.expectEqual(unit.UnitStatus.repairing, u.status);
+    try std.testing.expect(!countsTowardStrength(&gs, u));
+    try std.testing.expectEqual(owned, mercCompanyHullCounts(&gs, id).meks);
+    try runBaysUntilDoneForTest(&gs, &npc);
+    try std.testing.expectEqual(unit.UnitStatus.ready, u.status);
+    for (u.slots.items) |s| if (s.class == .structure) try std.testing.expectEqual(unit.PartCondition.ok, s.condition);
+    try std.testing.expect(countsTowardStrength(&gs, u));
+    for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+}
+
+test "a kept merc company wreck is queued by its depot pass and rebuilt in its lance seat, and a fault drops its quality as the player's does" {
+    // docs/p5d-conflict-world-design.md R8.
+    var faulted = false;
+    for (8504..8504 + 400) |seed| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer gs.deinit();
+        var npc: [1]types.UnitId = undefined;
+        const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+        const base = mercCompanyBaseHq(&gs, id).?;
+        const lance = gs.unit(npc[0]).?.force;
+        const quality = gs.unit(npc[0]).?.quality;
+        gs.unit(npc[0]).?.markWrecked();
+        try gs.addStock(.{ .hq = base }, @import("../domain/part.zig").componentFor("ct.structure", "SHD-2H"), 1);
+        try std.testing.expect(mercCompanyKeepsWreck(&gs, gs.unit(npc[0]).?));
+        try mercCompanyDepotPass(&gs, id);
+        try std.testing.expectEqual(base, jobOnForTest(&gs, npc[0]).?.hq);
+        try runBaysUntilDoneForTest(&gs, &npc);
+        const u = gs.unit(npc[0]).?;
+        try std.testing.expectEqual(unit.UnitStatus.ready, u.status);
+        try std.testing.expectEqual(unit.WreckCause.none, u.wreck);
+        try std.testing.expectEqual(lance, u.force);
+        try std.testing.expect(std.mem.indexOfScalar(types.UnitId, gs.force(lance).?.units.items, npc[0]) != null);
+        if (@intFromEnum(u.quality) < @intFromEnum(quality)) {
+            faulted = true;
+            break;
+        }
+    }
+    try std.testing.expect(faulted);
+}
+
+test "a merc company's depot pass writes off a scrap wreck and one beyond economical repair into its base warehouse and finalizes their hulls, quietly" {
+    // docs/p5d-conflict-world-design.md R8-D3, R8-D5.
+    const market = @import("../econ/market.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8505 });
+    defer gs.deinit();
+    var npc: [2]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &(.{"SHD-2H"} ** 2), 5_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    gs.unit(npc[0]).?.markWreckedBy(.scrap);
+    gs.unit(npc[0]).?.armor_pct = 50;
+    // A rebuild whose labour alone passes the write-off threshold.
+    gs.unit(npc[1]).?.markWrecked();
+    gs.unit(npc[1]).?.purchase_price = chassis_mod.find("SHD-2H").?.cost * tuning.hq_ops.depot_labour_divisor;
+    var expected: std.StringArrayHashMapUnmanaged(u32) = .empty;
+    defer expected.deinit(std.testing.allocator);
+    var hulls: [2]types.HullInstanceId = undefined;
+    for (npc, &hulls) |uid, *hull| {
+        const u = gs.unit(uid).?;
+        try std.testing.expect(hq_ops.beyondEconomicalRepair(&gs, u));
+        try std.testing.expect(!mercCompanyKeepsWreck(&gs, u));
+        hull.* = u.hull_instance_id;
+        try gs.hull_ownership_history.append(gs.allocator(), .{ .hull_instance_id = hull.*, .from_day = 0, .acquisition_type = .purchase, .prior_owner_key = "market" });
+        const lines = try market.stripParts(std.testing.allocator, u);
+        defer std.testing.allocator.free(lines);
+        for (lines) |l| (try expected.getOrPutValue(std.testing.allocator, l.key, 0)).value_ptr.* += l.qty;
+    }
+    try std.testing.expect(expected.count() > 0);
+    const logs = gs.event_log.items.len;
+    const ledger = gs.ledger.transactions.items.len;
+    gs.clock.day_index = 9;
+    try mercCompanyDepotPass(&gs, id);
+    for (npc, hulls) |uid, hull| {
+        try std.testing.expect(gs.unit(uid) == null);
+        const h = gs.hull_instances.get(hull).?;
+        try std.testing.expectEqual(@import("../domain/hull_instance.zig").HullStatus.permanently_destroyed, h.status);
+        try std.testing.expect(h.owner == .destroyed);
+        for (gs.hull_ownership_history.items) |entry| if (entry.hull_instance_id == hull) try std.testing.expectEqual(@as(?u32, 9), entry.to_day);
+    }
+    var it = expected.iterator();
+    while (it.next()) |e| try std.testing.expectEqual(e.value_ptr.*, gs.stockCount(.{ .hq = base }, e.key_ptr.*));
+    try std.testing.expectEqual(logs, gs.event_log.items.len);
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(@as(usize, 0), gs.bay_jobs.items.len);
+}
+
+test "a heavy merc company wreck with no component on hand is written off at a level-1 bay and kept at a level-2 bay, which fabricates its component" {
+    // docs/p5d-conflict-world-design.md R8-D2, R8-D3; rule 23.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8506 });
+    defer gs.deinit();
+    var small: [1]types.UnitId = undefined;
+    var rated: [1]types.UnitId = undefined;
+    const a = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 5_000_000, &small);
+    const b = try depotCompanyForTest(&gs, "band_3", &.{"WHM-6R"}, 5_000_000, &rated);
+    for ([_]types.UnitId{ small[0], rated[0] }) |uid| gs.unit(uid).?.markWrecked();
+    const ct = @import("../domain/part.zig").componentFor("ct.structure", "WHM-6R");
+    try std.testing.expect(!hq_ops.canFabricate(&gs, mercCompanyBaseHq(&gs, a).?, ct));
+    try std.testing.expect(hq_ops.canFabricate(&gs, mercCompanyBaseHq(&gs, b).?, ct));
+    try std.testing.expect(!mercCompanyKeepsWreck(&gs, gs.unit(small[0]).?));
+    try std.testing.expect(mercCompanyKeepsWreck(&gs, gs.unit(rated[0]).?));
+    try mercCompanyDepotPass(&gs, a);
+    try mercCompanyDepotPass(&gs, b);
+    try std.testing.expect(gs.unit(small[0]) == null);
+    try std.testing.expect(gs.unit(rated[0]) != null);
+    try std.testing.expectEqual(@as(u32, 1), hq_ops.comingToHq(&gs, mercCompanyBaseHq(&gs, b).?, ct));
+    for (gs.bay_jobs.items) |j| try std.testing.expectEqual(mercCompanyBaseHq(&gs, b).?, j.hq);
+}
+
+test "mercCompanyKeepsWreck keeps a wreck whose rebuild estimate is at the write-off threshold and writes off one a C-bill over it" {
+    // docs/p5d-conflict-world-design.md R8-D3; `hq_ops.beyondEconomicalRepair`.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8507 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    _ = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+    const u = gs.unit(npc[0]).?;
+    u.markWrecked(); // one structure hit, one component, no engine
+    const threshold = types.applyBp(chassis_mod.find("SHD-2H").?.cost, tuning.loss.writeoff_bp);
+    const fabrication = hq_ops.fabricationCost(&gs, u.outfit, @import("../domain/part.zig").componentFor("ct.structure", "SHD-2H"), 1).?;
+    const Case = struct { over: types.CBills, kept: bool };
+    for ([_]Case{ .{ .over = 0, .kept = true }, .{ .over = 1, .kept = false } }) |case| {
+        u.purchase_price = (threshold - fabrication + case.over) * tuning.hq_ops.depot_labour_divisor;
+        try std.testing.expectEqual(threshold + case.over, hq_ops.rebuildEstimate(&gs, u).?);
+        try std.testing.expectEqual(case.kept, mercCompanyKeepsWreck(&gs, u));
+    }
+}
+
+test "a merc company's depot pass fabricates the short components its bay may make, a batch at most, refuses a line its funds miss by a C-bill, and queues the hulls once they land" {
+    // docs/p5d-conflict-world-design.md R8-D2; rules 13, 15.
+    const part_mod = @import("../domain/part.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8508 });
+    defer gs.deinit();
+    const batch = tuning.market.fab_max_qty;
+    var npc: [batch + 2]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &((.{"LCT-1V"} ** (batch + 1)) ++ .{"SHD-2H"}), 0, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    for (npc) |uid| gs.unit(uid).?.markWrecked();
+    const light = part_mod.componentFor("ct.structure", "LCT-1V");
+    const medium = part_mod.componentFor("ct.structure", "SHD-2H");
+    const light_quote = hq_ops.fabricationCost(&gs, .{ .merc_company = id }, light, batch).?;
+    const medium_quote = hq_ops.fabricationCost(&gs, .{ .merc_company = id }, medium, 1).?;
+    gs.hqs.getPtr(base).?.funds = light_quote + medium_quote - 1;
+    const streams = gs.rng;
+    try mercCompanyDepotPass(&gs, id);
+    // The light line is fabricated to the batch limit; the medium one,
+    // a C-bill short, waits with nothing spent on it.
+    try std.testing.expectEqual(batch, hq_ops.comingToHq(&gs, base, light));
+    try std.testing.expectEqual(@as(u32, 0), hq_ops.comingToHq(&gs, base, medium));
+    try std.testing.expectEqual(medium_quote - 1, try mercCompanyFunds(&gs, id));
+    for (std.enums.values(rng_mod.Stream)) |stream| try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+    for (npc) |uid| try std.testing.expect(!hq_ops.hasJobForUnit(&gs, uid));
+
+    // The components land in the base warehouse; the next pass queues as
+    // many hulls as they cover.
+    var days: u32 = 0;
+    while (gs.stockCount(.{ .hq = base }, light) < batch) : (days += 1) {
+        if (days == 400) return error.TestUnexpectedResult;
+        gs.clock.day_index += 1;
+        try hq_ops.runDaily(&gs);
+    }
+    gs.hqs.getPtr(base).?.funds = 0;
+    try mercCompanyDepotPass(&gs, id);
+    for (npc[0..batch]) |uid| try std.testing.expectEqual(base, jobOnForTest(&gs, uid).?.hq);
+    for (npc[batch..]) |uid| try std.testing.expect(!hq_ops.hasJobForUnit(&gs, uid));
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = base }, light));
+}
+
+test "a merc company's owned count holds a hull on the bench and a kept wreck, so it wants no replacement, but not a wreck it writes off; neither fields" {
+    // docs/p5d-conflict-world-design.md R8-D4.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8509 });
+    defer gs.deinit();
+    const band = merc_band.find("band_1_2").?;
+    const line = merc_band.lineTarget(band);
+    const units = try std.testing.allocator.alloc(types.UnitId, line);
+    defer std.testing.allocator.free(units);
+    const chassis = try std.testing.allocator.alloc([]const u8, line);
+    defer std.testing.allocator.free(chassis);
+    @memset(chassis, "LCT-1V");
+    const id = try depotCompanyForTest(&gs, band.key, chassis, 5_000_000, units);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    // One on the bench, one a wreck its base holds the component for.
+    try gs.addStock(.{ .hq = base }, try destroyStructureForTest(&gs, units[0], "la."), 1);
+    try std.testing.expect(try hq_ops.queueDepotRepair(&gs, units[0]));
+    try hq_ops.runDaily(&gs);
+    try std.testing.expect(gs.unit(units[0]).?.inShop());
+    gs.unit(units[1]).?.markWrecked();
+    try gs.addStock(.{ .hq = base }, @import("../domain/part.zig").componentFor("ct.structure", "LCT-1V"), 1);
+    try std.testing.expectEqual(line, mercCompanyHullCounts(&gs, id).meks);
+    try std.testing.expectEqual(line - 2, mercCompanyFieldableCounts(&gs, id).meks);
+    try std.testing.expect(!mercCompanyNeedsHull(band, mercCompanyHullCounts(&gs, id), .mek));
+    // A scrap wreck is written off: the line is one short and a hull is wanted.
+    gs.unit(units[2]).?.markWreckedBy(.scrap);
+    try std.testing.expectEqual(line - 1, mercCompanyHullCounts(&gs, id).meks);
+    try mercCompanyDepotPass(&gs, id);
+    try std.testing.expect(gs.unit(units[2]) == null);
+    try std.testing.expectEqual(line - 1, mercCompanyHullCounts(&gs, id).meks);
+    try std.testing.expect(mercCompanyNeedsHull(band, mercCompanyHullCounts(&gs, id), .mek));
+    try std.testing.expectEqual(line - 3, mercCompanyFieldableCounts(&gs, id).meks);
+}
+
+test "each merc company rebuilds from its own base's stock and bay alone, never another company's or the player's" {
+    // docs/p5d-conflict-world-design.md R8; rules 22, 23, 71.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8510 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .quartermaster);
+    const home = gs.seat();
+    var a_units: [1]types.UnitId = undefined;
+    var b_units: [1]types.UnitId = undefined;
+    const a = try depotCompanyForTest(&gs, "band_4", &.{"WHM-6R"}, 5_000_000, &a_units);
+    const b = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 5_000_000, &b_units);
+    const a_base = mercCompanyBaseHq(&gs, a).?;
+    const b_base = mercCompanyBaseHq(&gs, b).?;
+    const ct = @import("../domain/part.zig").componentFor("ct.structure", "WHM-6R");
+    // A's base holds its component; B's holds none; the player's holds both.
+    try gs.addStock(.{ .hq = a_base }, ct, 1);
+    try gs.addStock(.{ .hq = home }, ct, 2);
+    for ([_]types.UnitId{ a_units[0], b_units[0] }) |uid| gs.unit(uid).?.markWrecked();
+    const player_load = hq_ops.bayLoad(&gs, home);
+    const player_jobs = gs.bay_jobs.items.len;
+    gs.clock.day_index = 7;
+    try @import("maintenance.zig").runWeeklyService(&gs);
+    try std.testing.expectEqual(a_base, jobOnForTest(&gs, a_units[0]).?.hq);
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = a_base }, ct));
+    try std.testing.expect(gs.unit(b_units[0]) == null);
+    for (gs.bay_jobs.items) |j| try std.testing.expect(j.hq != b_base);
+    try std.testing.expectEqual(@as(u32, 2), gs.stockCount(.{ .hq = home }, ct));
+    try std.testing.expectEqual(player_load, hq_ops.bayLoad(&gs, home));
+    try std.testing.expectEqual(player_jobs + 1, gs.bay_jobs.items.len);
+}
+
+test "an NPC tech's bay accident wounds them on .rivals, admits them, earns no award, writes no line, and hands their hull only to a free tech of their own company" {
+    // docs/p5d-conflict-world-design.md R8-D5; rules 22, 57.
+    const toe = @import("toe.zig");
+    var found = false;
+    for (8600..8600 + 4000) |seed| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer gs.deinit();
+        // A player hull with its own tech: not the NPC accident's to touch.
+        const co = try gs.createForce("Alpha", .company, .none);
+        const mine = try gs.addUnit("SHD-2H");
+        try toe.assignUnit(&gs, mine, co, .none);
+        const player_tech = try gs.hirePerson("Player", "Tech", .tech_mek);
+        gs.person(player_tech).?.assigned_force = co;
+        try @import("crew.zig").assignSlot(&gs, mine, .tech, player_tech);
+        var npc: [1]types.UnitId = undefined;
+        const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+        const free = try gs.hirePerson("Npc", "Free", .tech_mek);
+        gs.person(free).?.outfit = .{ .merc_company = id };
+        gs.person(free).?.assigned_force = mercCompanyForce(&gs, id).?;
+        const hurt = gs.unit(npc[0]).?.tech;
+        gs.unit(npc[0]).?.status = .repairing;
+        try gs.bay_jobs.append(gs.allocator(), .{ .hq = mercCompanyBaseHq(&gs, id).?, .kind = .depot_repair, .unit = npc[0], .duration_days = 1, .queued_day = 0, .started_day = 0, .done_day = 0, .cost = 0 });
+        const streams = gs.rng;
+        const logs = gs.event_log.items.len;
+        try hq_ops.runDaily(&gs);
+        const p = gs.person(hurt).?;
+        if (p.status != .wounded) continue;
+        found = true;
+        try std.testing.expect(!hq_ops.hasJobForUnit(&gs, npc[0]));
+        try std.testing.expectEqual(@as(usize, 1), p.injuries.items.len);
+        try std.testing.expect(p.medbay_admitted);
+        try std.testing.expectEqual(@as(usize, 0), p.awards.items.len);
+        try std.testing.expectEqual(logs, gs.event_log.items.len);
+        for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+        try std.testing.expectEqual(free, gs.unit(npc[0]).?.tech);
+        try std.testing.expectEqual(player_tech, gs.unit(mine).?.tech);
+        try std.testing.expectEqual(@import("../domain/person.zig").Status.active, gs.person(player_tech).?.status);
+        break;
+    }
+    try std.testing.expect(found);
+}
+
+/// One merc company, built by hand, on the eve of a weekly service: a scrap
+/// wreck it writes off, a cored wreck whose component its base holds, and a
+/// cored light wreck whose component it fabricates. No player company and
+/// no commander. For tests.
+fn npcDepotEveForTest(gs: *GameState, units: *[3]types.UnitId) !types.MercCompanyId {
+    for (0..types.days_per_week - 1) |_| gs.clock.advance();
+    const id = try depotCompanyForTest(gs, "band_1_2", &.{ "SHD-2H", "SHD-2H", "LCT-1V" }, 5_000_000, units);
+    gs.unit(units[0]).?.markWreckedBy(.scrap);
+    for (units[1..]) |uid| gs.unit(uid).?.markWrecked();
+    try gs.addStock(.{ .hq = mercCompanyBaseHq(gs, id).? }, @import("../domain/part.zig").componentFor("ct.structure", "SHD-2H"), 1);
+    return id;
+}
+
+test "advance_day over a weekly day with an NPC write-off, rebuild queue and fabrication leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69.
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = 8701 });
+    var units: [3]types.UnitId = undefined;
+    const id = try npcDepotEveForTest(&gs, &units);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    const light = @import("../domain/part.zig").componentFor("ct.structure", "LCT-1V");
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expectEqual(@as(u32, types.days_per_week), gs.clock.day_index);
+            try std.testing.expect(gs.unit(units[0]) == null);
+            try std.testing.expectEqual(base, jobOnForTest(&gs, units[1]).?.hq);
+            try std.testing.expectEqual(@as(u32, 1), hq_ops.comingToHq(&gs, base, light));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+}
+
+/// One merc company, built by hand, whose one depot job falls due
+/// tomorrow, a day of no weekly service. For tests.
+fn npcBayDueForTest(gs: *GameState, units: *[1]types.UnitId) !types.MercCompanyId {
+    const id = try depotCompanyForTest(gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, units);
+    gs.unit(units[0]).?.status = .repairing;
+    try gs.bay_jobs.append(gs.allocator(), .{ .hq = mercCompanyBaseHq(gs, id).?, .kind = .depot_repair, .unit = units[0], .duration_days = 1, .queued_day = 0, .started_day = 0, .done_day = 1, .cost = 10_000 });
+    return id;
+}
+
+test "a bay day completing an NPC depot job with a bay accident leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69.
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    // The first seed whose completion puts the job's tech in the medbay.
+    const seed: u64 = for (8702..8702 + 4096) |candidate| {
+        var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+        defer probe.deinit();
+        var units: [1]types.UnitId = undefined;
+        _ = try npcBayDueForTest(&probe, &units);
+        const tech = probe.unit(units[0]).?.tech;
+        _ = try commands.execute(&probe, .advance_day);
+        if (!hq_ops.hasJobForUnit(&probe, units[0]) and probe.person(tech).?.status == .wounded) break candidate;
+    } else return error.TestUnexpectedResult;
+
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+    var units: [1]types.UnitId = undefined;
+    const id = try npcBayDueForTest(&gs, &units);
+    const tech = gs.unit(units[0]).?.tech;
+    const funds = try mercCompanyFunds(&gs, id);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expect(!hq_ops.hasJobForUnit(&gs, units[0]));
+            try std.testing.expectEqual(unit.UnitStatus.ready, gs.unit(units[0]).?.status);
+            try std.testing.expectEqual(@import("../domain/person.zig").Status.wounded, gs.person(tech).?.status);
+            try std.testing.expectEqual(funds - 10_000, try mercCompanyFunds(&gs, id));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
 }

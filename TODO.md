@@ -227,8 +227,20 @@ A package has one primary invariant or subsystem outcome.
   no ledger row; NPC rolls and accidents are on `.rivals` and write no log
   line; depot work stays the player's (R8); every live crew pass hires
   astechs, and the frozen v81 crew reconstruction does not; no schema step.
-- [ ] P5d R8 NPC mechbay parity: structural repair, rebuild and fabrication at
-  the base HQ by the player's bay owners. Needs R7.
+- [x] P5d R8 NPC mechbay parity: every merc company's structural repair,
+  rebuilds and component fabrication run in its own base HQ's mek bay by the
+  player's bay owners, on its slots, queue, bay time, repair check and
+  accident, paid from its base HQ's funds at the player's prices with no
+  commander or difficulty multiplier and no ledger row; its weekly repairs
+  queue a standing hull's structural work, and its weekly depot pass writes
+  off each wreck it does not keep by `beyondEconomicalRepair` or a missing,
+  unfabricable component (stripped into the base warehouse by the now
+  failure-atomic player strip, its hull finalized), queues each kept wreck
+  whose components are on hand, and fabricates its short components; hulls
+  on the bench and kept wrecks count toward the line; NPC bay rolls are on
+  `.rivals` and write no log line; a dissolved company's base loses its bay
+  jobs and keeps its stock; schema v85 with a chained v71–v84 → v85
+  migration that changes no row.
 - [ ] P5d R9 NPC procurement parity: meks and parts bought through the
   player's listing and part-order owners at the company's HQ or site, chosen
   by band policy and spare and component demand. Needs R6b.2 and R8.

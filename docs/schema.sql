@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 84, the current store and campaign format. Schema
+-- Matches schema_version 85, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82 or v83 store reaches 84 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83 or v84 store reaches 85 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -13,10 +13,11 @@
 -- merc company's crews into `person` and `merc_company_person` and changes
 -- no table, v81 → v82 adds `merc_company_hq`, v82 → v83 founds every merc
 -- company's base HQ and staffs it and rebuilds `merc_company`, v83 → v84
--- drops `merc_hull_arrival`; see each at its table). Older and newer
--- formats are refused before persistent mutation under
--- docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 84.
+-- drops `merc_hull_arrival`, v84 → v85 changes no table and lets a merc
+-- company's base HQ hold `stock` and its own `bay_job` rows; see each at
+-- its table). Older and newer formats are refused before persistent
+-- mutation under docs/engineering-contract.md rule 51; only empty stores
+-- initialize schema 85.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.

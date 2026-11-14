@@ -106,8 +106,10 @@ committed but do not consume that preferred mek target. NPC combat, loss,
 salvage, and persistence call the same P2 rule owners as the player, and so
 does NPC field repair: weekly maintenance, weekly field repairs and the
 post-battle push run for each merc company in its own scope
-(`maintenance.Scope`; docs/p5d-conflict-world-design.md R7). NPC mechbay
-repair (structure, rebuild) waits for R8.
+(`maintenance.Scope`; docs/p5d-conflict-world-design.md R7), and so does
+mechbay repair: structural repair, rebuilds and component fabrication in
+the company's own base HQ's bay by the player's bay owners, its write-offs
+by `hq_ops.beyondEconomicalRepair` (`rivals.mercCompanyDepotPass`; R8).
 
 `sim/merc_lifecycle.zig` owns the delivered selector. It derives logical slots
 from the hull pool: active meks meet the named mek target, vehicles occupy only

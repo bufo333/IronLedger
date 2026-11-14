@@ -297,10 +297,11 @@ cheap, copyable, and impossible to mix up.
   techs and astechs from the stock at its own repair site
   (`sites.siteForForce`, a merc company's base HQ) and paid by its own payer.
   The player's scope rolls on `.maintenance`, bills the ledger by company at
-  the commander's repair multiplier, writes its log lines and queues depot
-  jobs; a merc company's rolls on `.rivals`, debits its base HQ's funds at the
-  full rate with no ledger row (`rivals.chargeMercCompanyFunds`), writes no
-  line and queues no depot work (R8). A tech accident wounds and replaces
+  the commander's repair multiplier and writes its log lines; a merc
+  company's rolls on `.rivals`, debits its base HQ's funds at the full rate
+  with no ledger row (`rivals.chargeMercCompanyFunds`) and writes no line.
+  Each queues its standing hulls' structural work at its own home HQ's bay
+  (R8, below). A tech accident wounds and replaces
   within the tech's own outfit (`maintenance.replaceTechReferences`). Beyond
   those,
   persistence save and load, the digest, campaign backup and restore,
@@ -323,10 +324,10 @@ cheap, copyable, and impossible to mix up.
   outfit's postings. Another outfit's unit holds no berth and its force no
   commander or supplying HQ; every player record naming an HQ names a
   player HQ, so another outfit's HQ has no project, player posting, berth,
-  link, hall, stock policy, bay job, courier, order, artillery or offer. Its
-  only board is the undissolved company's own, which no player surface or
-  purchase reads. Each merc company holds exactly one HQ, its base (§9.8
-  "Merc-company base and board").
+  link, hall, stock policy, courier, order, artillery or offer. Its only
+  board, stock and bay jobs are the undissolved company's own, which no
+  player surface, purchase, stop or turn warning reads. Each merc company
+  holds exactly one HQ, its base (§9.8 "Merc-company base and board").
   **A merc company's crews are its people** (docs/p5d-conflict-world-design.md
   R5b). Seeding, every founding and every monthly lifecycle pass hire each
   active company's open manning rows of crews (`unit.crewRoleFor`), techs,
@@ -364,26 +365,45 @@ cheap, copyable, and impossible to mix up.
   repairs and, the night after the fight, the player's repair push in the
   order its doctrine picks (`rivals.mercCompanyRepairOrder`) work its
   damaged non-structure slots by hours and its destroyed ones and armour from
-  the stock at its base HQ (above). Structure is depot work, the player's
-  alone (mechbay parity is R8), so a cored unit keeps that damage. A liquidation still
+  the stock at its base HQ (above). Structure is depot work in the company's
+  own base HQ's mek bay by the player's bay owners
+  (docs/p5d-conflict-world-design.md R8): its weekly repairs queue a
+  standing unit's structural damage (`hq_ops.queueDepotRepair`), and the bay
+  runs the job on its own slots, bay days, repair check, accident and
+  prices, paid from the base's funds at the full rate (R8-D1) and quiet: no
+  `[bay]`, `[medbay]`, `[award]`, `[roster]` or `[strip]` line and no hull
+  maintenance entry (R8-D5); its rolls are on `.rivals` (`hq_ops.bayScope`).
+  A liquidation still
   lists a damaged unit's hull at the pristine listing condition, and the paid
   draw and the lifecycle buy count it as a whole hull. Whoever holds the
   field keeps the wrecks: a drawn unit destroyed on a field the company
   holds stays its unit, `.destroyed` with its wreck cause, armour and slots,
-  in its lance seat, and its hull stays the company's. Nothing repairs it, it
-  is never drawn again and no strength predicate counts it, so the lifecycle
-  buy replaces it. A liquidation never lists a wreck: it strikes the unit off
+  in its lance seat, and its hull stays the company's. It is never drawn
+  again until rebuilt. NPC policy decides only what the player decides by
+  hand, once a week after the company's repairs (`rivals.mercCompanyDepotPass`):
+  a wreck it does not keep (`rivals.mercCompanyKeepsWreck`: beyond economical
+  repair, scrap included, or a needed component neither on hand, coming nor
+  fabricable at its base) is stripped into the base warehouse by the
+  player's strip (`held_hulls.prepareStrip` / `commitStrip`) and its hull
+  finalized (R8-D3); a kept wreck with its components on hand is queued and
+  rebuilt in its lance seat; and the base fabricates, a batch a line at
+  most, each short component its bay may make when its funds cover the
+  quote (`hq_ops.fabricationCost`; R8-D2). A liquidation never lists a
+  wreck: it strikes the unit off
   and finalizes its hull as the player's unclaimed wreck is
-  (`GameState.finalizeDestroyedWreck`). Seed, the monthly lifecycle buy and
+  (`GameState.finalizeDestroyedWreck`), and strikes off every bay job at the
+  base. Seed, the monthly lifecycle buy and
   replacement, and the paid black-market draw create these units;
-  liquidation and a drawn unit destroyed on a field the player holds strike
-  them off, the skeleton staying. Units are created in
+  liquidation, a write-off and a drawn unit destroyed on a field the player
+  holds strike them off, the skeleton staying. Units are created in
   purchase order and removed with an ordered removal, so a company's units in
   `GameState.units` order are its hulls in the order every NPC draw sees
   them. Owned strength (`rivals.mercCompanyHullCounts`: procurement need,
   the understrength record and the dissolution runway) counts a unit that
-  stands in the line (`Unit.standsInLine`), crewed or not, so a hull is never
-  bought twice for want of a pilot. Fighting strength
+  stands in the line (`Unit.standsInLine`), crewed or not, one on the bench
+  (`Unit.inShop`) and a wreck the company keeps (R8-D4), so a hull is never
+  bought twice for want of a pilot or while it comes back from the bay.
+  Fighting strength
   (`mercCompanyFieldableCounts`, `mercCompanyFieldableBv`, OpFor eligibility
   and the battle draw) counts only a unit operational by the player's crewed
   test (`readiness.unitOperational`: in the line, its pilot fit today).
@@ -1168,7 +1188,10 @@ fabrication and refits are queued jobs occupying a slot for a span of days.
 A full bay queue is a visible bottleneck with a visible fix. Facility presence
 does not erase the HQ-tier ceiling: field HQs provide forward logistics, rest,
 markets, and permitted field work, but structural depot repair and XP training
-activate only after promotion to regional.
+activate only after promotion to regional. The same bays serve every outfit
+at its own HQ: a merc company's depot repairs and fabrication run in its
+base HQ's bay on its slots by the same queue, never in another outfit's
+(§5 "Ownership"; docs/p5d-conflict-world-design.md R8).
 
 **The back office is people, not a number** (Stage 9A/9C, MekHQ's admin
 roles made consequential): real personnel posted to HQ staff slots —
@@ -1279,7 +1302,9 @@ slot, at the hull's home HQ, nothing for damaged structure or scrap — is one
 rule in `sim/hq_ops.zig` (`depotNeeds`, `depotShortfall`, `componentDemand`);
 the depot queue, the Market demand pane, the Forces damage pane, the pool
 row, the Lab and the REPL `demand` verb all call it rather than re-deriving
-it, so no screen can disagree with the bay about what is missing.
+it, so no screen can disagree with the bay about what is missing. Depot work
+serves every outfit at its own home HQ: a merc company's at its base, by the
+same rule (§5 "Ownership"; docs/p5d-conflict-world-design.md R8).
 
 The night after a fight the company's techs make a **repair push** on the
 field-fixable damage. Its budget (`maintenance.repairBudget`) is
@@ -1524,9 +1549,10 @@ delivery from that board's world to the company's home HQ
 same world, so `contract_market.hullDeliveryDays` is 0 and the hull joins
 the company as a `.ready` unit on the buy day; no hull is ever in transit to
 an NPC company and nothing records an arrival. Owned and fieldable strength
-differ only by crew: `rivals.mercCompanyHullCounts` is the owned count the
-procurement need, the understrength record and the dissolution runway read,
-so a hull waiting for a crew fills its slot and is not bought twice;
+differ by crew and by the bay: `rivals.mercCompanyHullCounts` is the owned
+count the procurement need, the understrength record and the dissolution
+runway read, so a hull waiting for a crew, on the bench or kept as a wreck
+for its rebuild fills its slot and is not bought twice (R8-D4);
 `rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv`,
 `mercCompanyEligibleAsOpFor` and the battle draw (`battle.drawOpposition`)
 admit only units `rivals.countsTowardStrength` admits, crewed and fit (§5
@@ -1541,6 +1567,17 @@ The lifecycle stage installs its staged units, forces, people and HQs maps
 and a merc company HQ's name, facilities, projects and stock, are copied
 into each pass's storage, and a replacement's base HQ is built there), and
 the black-market draw installs the faction roster map it replaces.
+
+The base holds stock and runs its mek bay (docs/p5d-conflict-world-design.md
+R8): the company's field spares, the parts its write-offs strip and the
+components its bay fabricates sit in its warehouse under the player's
+capacity rule, and its depot repairs, rebuilds and fabrication are bay jobs
+there under the player's slots, queue and bay time (§9.4, §5 "Ownership").
+Its fabrication costs the player's price without the difficulty's
+`fab_cost_bp` (`hq_ops.fabricationCost`, R8-D1), debited from its funds up
+front, and depot labour at completion at the full rate. A dissolved
+company's base keeps its stock, inert like its cash, and loses its bay jobs
+in the liquidation's commit.
 
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
@@ -1625,10 +1662,11 @@ soonest discharge, with one count per home HQ's beds (`medical.homeBedCapacity`)
 and one per deployed company's field beds; a patient waits only when their
 own HQ's beds are full. Leave sends the exhausted to R&R at double recovery.
 
-Tech time, field repairs and accidents apply to every outfit, each by its
-own techs and astechs, its own stock and its own funds (§5 "Ownership",
-`maintenance.Scope`): a merc company's checks and accidents roll on
-`.rivals` and write no line, and its swaps stay within its own company.
+Tech time, field repairs, bay accidents and maintenance accidents apply to
+every outfit, each by its own techs and astechs, its own stock and its own
+funds (§5 "Ownership", `maintenance.Scope`): a merc company's checks and
+accidents roll on `.rivals` and write no line, its wounded tech is admitted
+at once with no award, and its swaps stay within its own company.
 
 **The end-turn checklist.** Ending a turn first runs `turnWarnings`:
 decisions near deadline, open pilot/tech slots, understaffed HQs, hungry or
@@ -1857,12 +1895,13 @@ campaign holds is not checked: the start year is not saved.
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
-v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83 and v83 → v84; a v72
-store the last twelve; a v73 store the last eleven; a v74 store the last
-ten; a v75 store the last nine; a v76 store the last eight; a v77 store the
-last seven; a v78 store the last six; a v79 store the last five; a v80
-store the last four; a v81 store the last three; a v82 store the last two;
-a v83 store only v83 → v84. The v80 → v81 crew reconstruction and the v82 →
+v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84 and v84 →
+v85; a v72 store the last thirteen; a v73 store the last twelve; a v74
+store the last eleven; a v75 store the last ten; a v76 store the last nine;
+a v77 store the last eight; a v78 store the last seven; a v79 store the
+last six; a v80 store the last five; a v81 store the last four; a v82 store
+the last three; a v83 store the last two; a v84 store only v84 → v85. The
+v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
 (`reconstructV81CrewsAll` from v80 or older, then `reconstructV83DesksAll`
@@ -2054,9 +2093,17 @@ and the current `ddl` and `index_ddl` are v83's without
   company may field such a hull up to its remaining transit days early,
   once. It reads no seed and draws no RNG; every other value, id, counter
   and stream is unchanged.
+- **v84 → v85** (`migrateV84ToV85`; docs/p5d-conflict-world-design.md R8).
+  No table changes (`ddl_v84`, `index_ddl_v84` are v85's): a merc company's
+  base may hold stock and its own depot and fabrication jobs, which the v84
+  loader refused. The source check: every v84 table, column and index, only
+  v84 campaigns, and no stock row at a merc company's HQ and no bay job at
+  one or on a merc company's unit, as the v84 loader refused. It sets every
+  campaign and the store to 85 and reconstructs nothing: no value, id,
+  counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v84 — for a campaign with merc companies migrated from before v79, the
+at v85 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2103,11 +2150,21 @@ embodies an active hull that no faction roster, held hull or other unit
 holds; and a dissolved company owns no unit and has no person on its books.
 Since schema 83 every merc company, dissolved or not, holds exactly one HQ,
 its base, on a world of its own faction, at its band's `base_tier`, with no
-facility kind outside `merc_band.base_facility_kinds` and no stock; its
-facility levels are not checked against the band data, so retuning a band
-never refuses an older save. Since schema 84 a listing's HQ is a player HQ
-or the base HQ of an undissolved merc company, and a merc company's board
-holds no contract-world or dispersed listing. Each is `CorruptSave`.
+facility kind outside `merc_band.base_facility_kinds` (and before schema 85
+no stock); its facility levels are not checked against the band data, so
+retuning a band never refuses an older save. Since schema 84 a listing's HQ
+is a player HQ or the base HQ of an undissolved merc company, and a merc
+company's board holds no contract-world or dispersed listing. Since schema 85
+a merc company's base may hold stock under the ordinary stock checks, and a
+bay job there is its undissolved company's own: a fabrication, or a depot
+repair of one of its own units; a refit, reactivation or artillery job at a
+merc company's HQ, a job there on another outfit's unit, and a player bay's
+job on a merc company's unit remain refused (docs/p5d-conflict-world-design.md
+R8). The v84 → v85 migration (`migrateV84ToV85`) changes no row: it refuses
+as `CorruptStore`, unchanged, a v84 store holding what the v84 loader
+refused and v85 accepts (stock at a merc company's HQ, a bay job at one or
+on a merc company's unit), then sets the store and every campaign to 85.
+Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`

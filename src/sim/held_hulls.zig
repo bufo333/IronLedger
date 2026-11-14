@@ -230,16 +230,68 @@ pub fn execStripUnit(gs: *GameState, unit_id: @FieldType(Command, "strip_unit"))
     if (u.status == .in_transit or (company != .none and !posture.isCompanyHome(gs, company))) return Error.UnitAway;
     const hq_id = gs.homeHqFor(u.force);
     if (gs.hqs.getPtr(hq_id) == null) return Error.NoHq;
-    const lines = try market_mod.stripParts(gs.allocator(), u);
-    var text: std.ArrayListUnmanaged(u8) = .empty;
-    for (lines, 0..) |l, i| {
-        try gs.addStock(.{ .hq = hq_id }, l.key, l.qty);
-        try text.appendSlice(gs.allocator(), try std.fmt.allocPrint(gs.allocator(), "{s}{d}× {s}", .{ if (i > 0) ", " else "", l.qty, l.key }));
-    }
-    const key = u.chassis_key;
-    gs.removeUnit(unit_id);
-    try gs.log(.market, .{ .hq = hq_id }, "[strip] {s} #{d} stripped for parts into the warehouse: {s}", .{ key, @intFromEnum(unit_id), if (lines.len == 0) "nothing worth keeping" else text.items });
+    commitStrip(gs, try prepareStrip(gs, unit_id, hq_id));
     return .{};
+}
+
+/// A strip made ready to commit (`prepareStrip`): what the hull crates, where,
+/// and the player's `[strip]` line.
+pub const PreparedStrip = struct {
+    unit: types.UnitId,
+    hq: types.HqId,
+    lines: []const market_mod.StripLine,
+    /// The `[strip]` line; null for another outfit's hull, whose strip is
+    /// quiet (docs/p5d-conflict-world-design.md R8-D5).
+    log_line: ?[]const u8,
+};
+
+/// Prepare stripping unit `unit_id` into HQ `hq_id`'s warehouse
+/// (ARCHITECTURE.md §9.8): its `market.stripParts` lines, room in the HQ's
+/// stock map for each new key, every count checked against overflow
+/// (`StockOverflow`), and, for the player's hull, the `[strip]` line with its
+/// log slot. Changes nothing; `commitStrip` cannot fail after it.
+/// `UnknownUnit` / `UnknownSite` for an id or HQ that names nothing.
+pub fn prepareStrip(gs: *GameState, unit_id: types.UnitId, hq_id: types.HqId) !PreparedStrip {
+    const u = gs.unit(unit_id) orelse return error.UnknownUnit;
+    const stock = gs.stockMap(.{ .hq = hq_id }) orelse return error.UnknownSite;
+    const alloc = gs.allocator();
+    const lines = try market_mod.stripParts(alloc, u);
+    var new_keys: usize = 0;
+    for (lines) |l| {
+        const have = stock.get(l.key) orelse {
+            new_keys += 1;
+            continue;
+        };
+        _ = std.math.add(u32, have, l.qty) catch return error.StockOverflow;
+    }
+    try stock.ensureUnusedCapacity(alloc, new_keys);
+    if (!u.ownedByPlayer()) return .{ .unit = unit_id, .hq = hq_id, .lines = lines, .log_line = null };
+    var text: std.ArrayListUnmanaged(u8) = .empty;
+    for (lines, 0..) |l, i| try text.print(alloc, "{s}{d}× {s}", .{ if (i > 0) ", " else "", l.qty, l.key });
+    var date_buf: [10]u8 = undefined;
+    const line = try std.fmt.allocPrint(alloc, "{s} [strip] {s} #{d} stripped for parts into the warehouse: {s}", .{
+        gs.clock.date.text(&date_buf), u.chassis_key, @intFromEnum(unit_id), if (lines.len == 0) "nothing worth keeping" else text.items,
+    });
+    try gs.reserveLog(1);
+    return .{ .unit = unit_id, .hq = hq_id, .lines = lines, .log_line = line };
+}
+
+/// Commit a prepared strip: the crates into the HQ's warehouse, the hull
+/// struck off (`GameState.removeUnit`), and the player's line. Cannot fail.
+pub fn commitStrip(gs: *GameState, prepared: PreparedStrip) void {
+    const stock = gs.stockMap(.{ .hq = prepared.hq }).?;
+    for (prepared.lines) |l| {
+        const entry = stock.getOrPutAssumeCapacity(l.key);
+        if (!entry.found_existing) entry.value_ptr.* = 0;
+        entry.value_ptr.* += l.qty;
+    }
+    gs.removeUnit(prepared.unit);
+    if (prepared.log_line) |text| gs.event_log.appendAssumeCapacity(.{
+        .day = gs.clock.day_index,
+        .category = .market,
+        .hq = prepared.hq,
+        .text = text,
+    });
 }
 
 test "cold storage cuts the bill and takes real time to undo" {

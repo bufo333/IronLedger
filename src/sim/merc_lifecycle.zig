@@ -234,7 +234,7 @@ const PlannedCompany = struct {
 
 /// A stored company's planning record. `CorruptSave` for an unknown band, no
 /// base HQ or a base on no world (rule 1).
-fn plannedCompany(gs: *const GameState, id: types.MercCompanyId, company: merc_company_mod.MercCompany) error{CorruptSave}!PlannedCompany {
+fn plannedCompany(gs: *GameState, id: types.MercCompanyId, company: merc_company_mod.MercCompany) error{CorruptSave}!PlannedCompany {
     return .{
         .id = id,
         .band = try rivals.mercCompanyBand(company),
@@ -294,6 +294,9 @@ const LifecycleStage = struct {
     /// Hulls of the liquidated wrecks, finalized at commit
     /// (`GameState.finalizeDestroyedWreck`), in campaign unit order.
     finalized_wrecks: std.ArrayListUnmanaged(types.HullInstanceId) = .empty,
+    /// The liquidated companies' base HQs, whose bay jobs the commit strikes
+    /// off (docs/p5d-conflict-world-design.md R8), in action order.
+    liquidated_bases: std.ArrayListUnmanaged(types.HqId) = .empty,
     /// Replacements whose skeleton is created, in action order.
     skeletons: std.ArrayListUnmanaged(Skeleton) = .empty,
     /// Hulls that become units, in purchase order.
@@ -357,7 +360,7 @@ pub const DissolutionCause = union(enum) {
 /// active commitment (`rivals.mercCompanyCommitted`). Low fieldable BV alone
 /// never dissolves a company. Null keeps it. `CorruptSave` for no base HQ,
 /// an unknown band or an `understrength_since` after today (rule 1). Pure.
-pub fn dissolutionCause(gs: *const GameState, company_id: types.MercCompanyId) error{CorruptSave}!?DissolutionCause {
+pub fn dissolutionCause(gs: *GameState, company_id: types.MercCompanyId) error{CorruptSave}!?DissolutionCause {
     const company = gs.merc_companies.get(company_id) orelse return null;
     if (try rivals.mercCompanyFunds(gs, company_id) >= 0) return null;
     const band = try rivals.mercCompanyBand(company);
@@ -790,11 +793,14 @@ fn stageLifecycleCommit(
 /// off (docs/p5d-conflict-world-design.md R6b-D5). Its units leave it: each
 /// hull that is not a wreck goes to the market with its planned listing, in
 /// campaign unit order (`planLiquidation`'s), a wreck's hull is finalized at
-/// commit, and every unit is struck off at commit. The company keeps its
-/// skeleton and its base HQ. `CorruptSave` when it holds no base HQ.
+/// commit, and every unit is struck off at commit, its bay jobs with it. Its
+/// base's bay goes quiet: every other job there, a fabrication, is struck
+/// off at commit (R8). The company keeps its skeleton and its base HQ, and
+/// the base its stock and cash. `CorruptSave` when it holds no base HQ.
 fn stageLiquidation(gs: *const GameState, stage: *LifecycleStage, alloc: std.mem.Allocator, company_id: types.MercCompanyId, listings: []const market.Listing, day: u32) !void {
     const company = stage.merc_companies.getPtr(company_id).?;
     const base_hq = rivals.mercCompanyBaseHq(gs, company_id) orelse return error.CorruptSave;
+    try stage.liquidated_bases.append(alloc, base_hq);
     var board: usize = 0;
     while (board < stage.market_listings.items.len) {
         const listing = stage.market_listings.items[board];
@@ -967,8 +973,8 @@ fn closeOwnershipHistory(history: *std.ArrayListUnmanaged(hull_instance_mod.Hull
 }
 
 /// Install the stage: its maps, the staged units and forces included, then
-/// the liquidated units struck off and their wrecks' hulls finalized, then
-/// the new skeletons and units, each
+/// the liquidated units struck off, their wrecks' hulls finalized and their
+/// bases' bay jobs struck off, then the new skeletons and units, each
 /// unit placed in its company in purchase order
 /// (`toe.commitPlacementInCompany`). Cannot fail.
 fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
@@ -985,6 +991,12 @@ fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
     gs.forces = stage.forces;
     for (stage.removed_units.items) |id| gs.removeUnit(id);
     for (stage.finalized_wrecks.items) |hull_id| gs.finalizeDestroyedWreck(hull_id, stage.day);
+    for (stage.liquidated_bases.items) |hq| {
+        var i: usize = 0;
+        while (i < gs.bay_jobs.items.len) {
+            if (gs.bay_jobs.items[i].hq == hq) _ = gs.bay_jobs.orderedRemove(i) else i += 1;
+        }
+    }
     for (stage.new_forces) |f| gs.forces.putAssumeCapacity(f.id, f);
     gs.next_force_id += @intCast(stage.new_forces.len);
     for (stage.prepared_units) |u| gs.units.putAssumeCapacity(u.id, u);
@@ -3320,9 +3332,11 @@ fn churnNpcsForTest(gs: *GameState) !void {
 
 test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pinned" {
     // The pinned value is the projection after `churnNpcsForTest`, whose
-    // kept wrecks stay units of their company: no strength count includes
-    // them, so the lifecycle buys replace them, and every lifecycle buy, paid
-    // draw, liquidation and replacement draws in unit order.
+    // cored wrecks stay units of their company until its weekly depot pass
+    // rebuilds or writes them off (docs/p5d-conflict-world-design.md R8): a
+    // kept wreck counts toward the owned line and a written-off one is
+    // replaced by a lifecycle buy, and every lifecycle buy, paid draw,
+    // liquidation and replacement draws in unit order.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 4242 });
     defer gs.deinit();
@@ -3331,7 +3345,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 4870636192756147760), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 13175630127602119894), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

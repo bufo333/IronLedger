@@ -292,10 +292,12 @@ pub const ForeignOutfitForTest = struct {
 
     /// Remove the inserted entities and undo the company force's funds and
     /// stores, leaving every other entry, the company's base HQ included, in
-    /// order.
+    /// order. The wreck is removed if its company has not written it off
+    /// (docs/p5d-conflict-world-design.md R8-D3).
     pub fn remove(self: ForeignOutfitForTest, gs: *GameState) void {
         for (self.people) |id| std.debug.assert(gs.people.orderedRemove(id));
-        for (self.units) |id| std.debug.assert(gs.units.orderedRemove(id));
+        std.debug.assert(gs.units.orderedRemove(self.units[0]));
+        _ = gs.units.orderedRemove(self.units[1]);
         for (self.hulls) |id| std.debug.assert(gs.hull_instances.orderedRemove(id));
         const company = gs.force(self.force).?;
         _ = company.children.orderedRemove(std.mem.indexOfScalar(types.ForceId, company.children.items, self.lance).?);
@@ -321,19 +323,25 @@ pub const ForeignOutfitForTest = struct {
     }
 
     /// `hash` without what NPC policy moves: the people (its wounded heal,
-    /// docs/p5d-conflict-world-design.md R5b-D1) and the base HQ's funds and
-    /// staff count (its buys and its admins, R6b-D2, R6b-D4). The units,
-    /// their lance, the HQ otherwise, and the company force's funds and
-    /// stores.
+    /// docs/p5d-conflict-world-design.md R5b-D1), the base HQ's funds, staff
+    /// count and stock (its buys, its admins and its bay, R6b-D2, R6b-D4,
+    /// R8), and the wreck, which its company's depot pass may write off
+    /// (R8-D3). The mothballed unit, the lance but for its seat list, whether
+    /// the mothballed unit still holds its seat, the HQ otherwise, and the
+    /// company force's funds and stores.
     pub fn holdingsHash(self: ForeignOutfitForTest, gs: *GameState) u64 {
         const digest = @import("digest.zig");
         var h = std.hash.Wyhash.init(0);
-        for (self.units) |id| digest.update(&h, gs.unit(id).?.*);
+        digest.update(&h, gs.unit(self.units[0]).?.*);
         var hq = gs.hqs.getPtr(self.hq).?.*;
         hq.funds = 0;
         hq.staff_assigned = 0;
+        hq.stock = .empty;
         digest.update(&h, hq);
-        digest.update(&h, gs.force(self.lance).?.*);
+        var lance = gs.force(self.lance).?.*;
+        lance.units = .empty;
+        digest.update(&h, lance);
+        digest.update(&h, std.mem.indexOfScalar(types.UnitId, gs.force(self.lance).?.units.items, self.units[0]) != null);
         digest.update(&h, gs.force(self.force).?.local_funds);
         digest.update(&h, gs.force(self.force).?.stock);
         return h.final();
@@ -643,13 +651,14 @@ test "campaign styles diverge in ending and hull loss" {
 
 /// `gs` as the player's systems see it, for twins that differ only in
 /// another outfit's state (ARCHITECTURE.md §5 "Ownership"): its people,
-/// units and forces the player's alone, and what NPC policy alone moves set
-/// aside: the `.rivals` stream it draws on (docs/p5d-conflict-world-design.md
-/// "Implementation choices"), the person counter its hires advance, the
-/// rival records whose company link reads NPC strength, and each merc
-/// company base HQ's funds, which its own spending and field work move
-/// (R6b-D4, R7-D1). Every other field, every other stream included, is the
-/// campaign's own. Lists live in `alloc`; the projection is only read.
+/// units and forces the player's alone, the bay jobs at player HQs alone,
+/// and what NPC policy alone moves set aside: the `.rivals` stream it draws
+/// on (docs/p5d-conflict-world-design.md "Implementation choices"), the
+/// person counter its hires advance, the rival records whose company link
+/// reads NPC strength, and each merc company base HQ's funds and stock,
+/// which its own spending, field work and bay move (R6b-D4, R7-D1, R8).
+/// Every other field, every other stream included, is the campaign's own.
+/// Lists live in `alloc`; the projection is only read.
 pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameState {
     var view = gs.*;
     view.people = .empty;
@@ -658,9 +667,15 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
     for (gs.units.keys(), gs.units.values()) |id, u| if (u.ownedByPlayer()) try view.units.put(alloc, id, u);
     view.forces = .empty;
     for (gs.forces.keys(), gs.forces.values()) |id, f| if (f.ownedByPlayer()) try view.forces.put(alloc, id, f);
+    view.bay_jobs = .empty;
+    for (gs.bay_jobs.items) |j| {
+        const at_player = if (gs.hqs.getPtr(j.hq)) |h| h.ownedByPlayer() else true;
+        if (at_player) try view.bay_jobs.append(alloc, j);
+    }
     view.hqs = try gs.hqs.clone(alloc);
     for (view.hqs.values()) |*h| if (!h.ownedByPlayer()) {
         h.funds = 0;
+        h.stock = .empty;
     };
     view.rng.prngs[@intFromEnum(rng_mod.Stream.rivals)] = rng_mod.Rng.fresh(0, .rivals);
     view.next_person_id = 0;
@@ -672,19 +687,23 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 /// (deployed on a raid whose engagements fall due when `deployed`): twin A
 /// holds another outfit's entities (`ForeignOutfitForTest`) beside the
 /// production merc companies, twin B only advances its counters the same
-/// way. Both play `days` days, holds cleared by their default answers. No
+/// way. Both play `days` days, holds cleared by their default answers. A's
+/// foreign wreck is scrap, so NPC policy writes it off at the first weekly
+/// service (docs/p5d-conflict-world-design.md R8-D3): it is stripped into
+/// the base warehouse and its hull finalized, and since a wreck the company
+/// does not keep is no owned hull (R8-D4), its procurement is B's. No
 /// player rule acts on A's foreign entities: its pilot and tech keep their
-/// seats on the mothballed unit, the units, lance, company funds and stores
-/// come out as they went in, and so does the base HQ but for the funds and
-/// staff NPC policy moves (nothing billed by a player rule, repaired or
-/// maintained (the mothballed unit and the wreck take no field work),
+/// seats on the mothballed unit, that unit, its lance, the company funds
+/// and stores come out as they went in, and so does the base HQ but for
+/// the funds, staff and stock NPC policy moves (nothing billed by a player
+/// rule, repaired or maintained (the mothballed unit takes no field work),
 /// posted, built or drawn from, no board or hall at the HQ); the base comes
 /// out fully staffed by its own admins and byte-identical to twin B's but
 /// for its funds, which the company's own field work moves and A's extra
-/// people may change (docs/p5d-conflict-world-design.md R7), so no player
-/// rule moved its staff or stock either; the miserable veteran is still on the
-/// books (no turnover) and the trainee's program unchanged. NPC policy may
-/// heal its wounded. As the player's systems see them
+/// people may change (R7), and its stock, which holds the wreck's parts, so
+/// no player rule moved its staff either; the miserable veteran is still on
+/// the books (no turnover) and the trainee's program unchanged. NPC policy
+/// may heal its wounded. As the player's systems see them
 /// (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
@@ -700,6 +719,7 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     const b = &twins[1];
     const fx = try ForeignOutfitForTest.insert(a);
     try std.testing.expectEqual(fx, ForeignOutfitForTest.reserve(b));
+    a.unit(fx.units[1]).?.markWreckedBy(.scrap);
     const inserted = fx.holdingsHash(a);
     const training = a.person(fx.person(.trainee)).?.training;
     const start = a.clock.day_index;
@@ -719,20 +739,24 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     try std.testing.expect(paydays >= 2);
     if (deployed) try std.testing.expect(reports >= 2);
     try std.testing.expectEqual(inserted, fx.holdingsHash(a));
+    try std.testing.expect(a.unit(fx.units[1]) == null);
+    try std.testing.expect(a.hull_instances.get(fx.hulls[1]).?.status == .permanently_destroyed);
     try std.testing.expectEqual(fx.person(.pilot), a.unit(fx.units[0]).?.pilot);
     try std.testing.expectEqual(fx.person(.tech), a.unit(fx.units[0]).?.tech);
     try std.testing.expect(a.person(fx.person(.restless)).?.isOnBooks());
     try std.testing.expectEqual(training, a.person(fx.person(.trainee)).?.training);
-    for (fx.units) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(id).?.outfit);
+    try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.unit(fx.units[0]).?.outfit);
     for (fx.people) |id| try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.person(id).?.outfit);
     try std.testing.expectEqual(types.Outfit{ .merc_company = fx.company }, a.hqs.getPtr(fx.hq).?.outfit);
     const base = a.hqs.getPtr(fx.hq).?;
+    try std.testing.expect(base.stock.count() > b.hqs.getPtr(fx.hq).?.stock.count());
     try std.testing.expect(base.staff_assigned > 0);
     try std.testing.expectEqual(base.staffRequired().total(), base.staff_assigned);
     var base_a = std.hash.Wyhash.init(0);
     var base_b = std.hash.Wyhash.init(0);
     var base_without_funds = base.*;
     base_without_funds.funds = b.hqs.getPtr(fx.hq).?.funds;
+    base_without_funds.stock = b.hqs.getPtr(fx.hq).?.stock;
     digest.update(&base_a, base_without_funds);
     digest.update(&base_b, b.hqs.getPtr(fx.hq).?.*);
     try std.testing.expectEqual(base_b.final(), base_a.final());
@@ -828,4 +852,93 @@ test "a campaign with production NPC crews and its twin without them agree on ev
 
 test "a campaign with production NPC crews and its twin without them agree on every player-scoped value while the player's company is deployed and fights" {
     try expectNpcCrewsIgnoredForTest(7804, true, 45);
+}
+
+/// Twin campaigns on one seed, each with a company of the player's: in twin
+/// A, three merc companies each hold a wreck whose component their base
+/// holds and a standing hull with a destroyed limb whose component it holds
+/// too, which their weekly passes queue and their bays rebuild
+/// (docs/p5d-conflict-world-design.md R8); twin B's hulls are whole. Kept
+/// wrecks and hulls on the bench are owned (R8-D4), so the companies buy
+/// alike. Both play `days` days, a stop at a time, across weekly passes, bay
+/// days and a month start: each advance stops alike, the `.maintenance` and
+/// `.medical` streams, the ledger and the log agree, and as the player's
+/// systems see them (`playerProjectionForTest`) the twins agree.
+fn expectNpcBaysIgnoredForTest(seed: u64, days: u32) !void {
+    const digest = @import("digest.zig");
+    const tick = @import("tick.zig");
+    const rivals = @import("rivals.zig");
+    const hq_ops = @import("hq_ops.zig");
+    const part_mod = @import("../domain/part.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = seed }), GameState.init(std.testing.allocator, .{ .seed = seed }) };
+    defer for (&twins) |*g| g.deinit();
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        _ = try commands.execute(g, .{ .new_company = "Alpha" });
+    }
+    const a = &twins[0];
+    var worked: usize = 0;
+    var wrecks: [3]types.UnitId = undefined;
+    for (a.merc_companies.keys()) |company| {
+        if (worked == wrecks.len) break;
+        const base = rivals.mercCompanyBaseHq(a, company) orelse continue;
+        var hulls: [2]types.UnitId = undefined;
+        var found: usize = 0;
+        for (a.units.values()) |u| if (found < hulls.len and rivals.ownedByMercCompany(u.outfit, company)) {
+            hulls[found] = u.id;
+            found += 1;
+        };
+        if (found < hulls.len) continue;
+        const wreck = a.unit(hulls[0]).?;
+        wreck.markWrecked();
+        try a.addStock(.{ .hq = base }, part_mod.componentFor("ct.structure", wreck.chassis_key), 1);
+        const standing = a.unit(hulls[1]).?;
+        for (standing.slots.items) |*s| if (s.class == .structure and std.mem.startsWith(u8, s.slot_key, "la.")) {
+            s.condition = .destroyed;
+            try a.addStock(.{ .hq = base }, part_mod.componentFor(s.slot_key, standing.chassis_key), 1);
+            break;
+        };
+        try std.testing.expect(rivals.mercCompanyKeepsWreck(a, wreck));
+        wrecks[worked] = hulls[0];
+        worked += 1;
+    }
+    try std.testing.expectEqual(wrecks.len, worked);
+    const start = a.clock.day_index;
+    var steps: usize = 0;
+    var paydays: usize = 0;
+    while (a.clock.day_index < start + days) : (steps += 1) {
+        if (steps == 4 * days) return error.TestUnexpectedResult;
+        var results: [2]commands.Result = undefined;
+        for (&twins, &results) |*g, *r| {
+            try tick.clearHolds(g);
+            r.* = try commands.execute(g, .{ .advance_until_stop = 1 });
+            if (r.days_advanced == 0) r.* = try commands.execute(g, .advance_day);
+        }
+        try std.testing.expectEqual(results[1].stopped, results[0].stopped);
+        try std.testing.expectEqual(results[1].days_advanced, results[0].days_advanced);
+        try std.testing.expectEqual(twins[1].clock.day_index, a.clock.day_index);
+        if (a.clock.date.day == 1) paydays += 1;
+    }
+    try std.testing.expect(paydays >= 1);
+    // A's bays worked: every wreck was rebuilt or is on the bench.
+    for (wrecks) |uid| try std.testing.expect(a.unit(uid).?.status != .destroyed or hq_ops.hasJobForUnit(a, uid));
+    const b = &twins[1];
+    for ([_]rng_mod.Stream{ .maintenance, .medical }) |stream| try std.testing.expectEqual(b.rng.encode(stream), a.rng.encode(stream));
+    try std.testing.expectEqual(b.ledger.transactions.items.len, a.ledger.transactions.items.len);
+    for (a.ledger.transactions.items, b.ledger.transactions.items) |x, y| {
+        try std.testing.expectEqual(y.amount, x.amount);
+        try std.testing.expectEqualStrings(y.note, x.note);
+    }
+    try std.testing.expectEqual(b.event_log.items.len, a.event_log.items.len);
+    for (a.event_log.items, b.event_log.items) |x, y| try std.testing.expectEqualStrings(y.text, x.text);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const seen_a = try playerProjectionForTest(arena.allocator(), a);
+    const seen_b = try playerProjectionForTest(arena.allocator(), b);
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&seen_a, &seen_b, &difference) orelse "");
+}
+
+test "a campaign whose merc companies rebuild wrecks and structure in their bays and its twin with whole hulls agree on every player-scoped value, stop and stream across weekly passes, bay days and a month start" {
+    try expectNpcBaysIgnoredForTest(7806, 45);
 }

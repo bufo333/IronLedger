@@ -300,7 +300,7 @@ pub fn completeJob(gs: *GameState, index: usize) !bool {
     const view = &batch.view;
     const f = view.artillery_formations.getPtr(original.artillery) orelse return error.CorruptSave;
     const p = view.person(f.tech) orelse return error.CorruptSave;
-    const outcome = hq_ops.rollRepairFor(&view.rng, p.skill(.tech_mechanic).?, f.quality);
+    const outcome = hq_ops.rollRepairFor(&view.rng, .maintenance, p.skill(.tech_mechanic).?, f.quality);
     if (outcome == .redo) {
         const days: u32 = @intCast(@max(1, types.applyBp(original.duration_days, tuning.hq_ops.repair_redo_bp)));
         view.bay_jobs.items[index].done_day = std.math.add(u32, view.clock.day_index, days) catch return error.ArtilleryDateExhausted;

@@ -288,7 +288,10 @@ weeks, not hours, to wake back up.
 Lost-field wrecks do not vanish. A house force or a pirate band recovers a
 limited number; the rest become delayed, dispersed black-market listings. A
 rival merc company that holds the field keeps its wrecks: they stay in its
-lances, out of the fight, and it buys replacements. Pirate bands and active rival
+lances, out of the fight. In its own base's mek bay it rebuilds what it can,
+fabricating the components it is short when its bay and its funds allow,
+and strips the rest for parts; it buys replacements only for the hulls it
+writes off. Pirate bands and active rival
 merc companies may buy those listings before the player returns to the board.
 Rival companies pay the listing price, and buy only hulls they can afford and
 still need to reach strength.

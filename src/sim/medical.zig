@@ -75,27 +75,36 @@ pub fn inflict(gs: *GameState, person_id: types.PersonId, cause: WoundCause, sev
     if (p.status == .kia) return null;
     const location = rollLocation(gs, cause, stream);
     const permanent = severity >= 3 and (location == .head or location == .internal) and gs.rng.roll2d6(stream) <= tuning.medical.permanent_target;
-    try p.injuries.append(gs.allocator(), .{
-        .location = location,
-        .severity = @min(severity, 3),
-        .incurred_day = gs.clock.day_index,
-        .permanent = permanent,
-    });
-    p.status = .wounded;
-    p.wound_heal_day = null; // triage again with the new wound
-    // NPC policy admits a merc company's wounded on the day of the wound;
-    // `auto_admit` is the player's setting (ARCHITECTURE.md §5 "Ownership").
-    if (!p.ownedByPlayer()) {
-        p.medbay_admitted = true;
-        return .{ .severity = @min(severity, 3), .location = location, .permanent = permanent };
-    }
-    if (!gs.auto_admit) p.medbay_admitted = false;
+    const wound: battle_report.CrewOutcome.Wound = .{ .severity = @min(severity, 3), .location = location, .permanent = permanent };
+    try p.injuries.ensureUnusedCapacity(gs.allocator(), 1);
+    commitWound(gs, p, wound);
+    if (!p.ownedByPlayer()) return wound;
     _ = try @import("personnel.zig").checkAwards(gs, person_id); // the Wound Badge
     try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medbay] {s} wounded ({s}): {s} {s}{s}", .{
         try p.fullName(gs.allocator()), why, severityLabel(severity), @tagName(location),
         if (permanent) " — permanent" else "",
     });
-    return .{ .severity = @min(severity, 3), .location = location, .permanent = permanent };
+    return wound;
+}
+
+/// Record a rolled `wound` on `p`, whose `injuries` has room for one more:
+/// the injury dated today, `p` wounded and awaiting triage, and, by NPC
+/// policy, a merc company's person admitted at once while the player's
+/// follows `auto_admit` (ARCHITECTURE.md §5 "Ownership"). The award and the
+/// `[medbay]` line are the caller's, and only the player's. Cannot fail:
+/// `inflict` and the bay accident (`hq_ops`) commit their wounds here.
+pub fn commitWound(gs: *GameState, p: *person_mod.Person, wound: battle_report.CrewOutcome.Wound) void {
+    p.injuries.appendAssumeCapacity(.{
+        .location = wound.location,
+        .severity = wound.severity,
+        .incurred_day = gs.clock.day_index,
+        .permanent = wound.permanent,
+    });
+    p.status = .wounded;
+    p.wound_heal_day = null; // triage again with the new wound
+    if (!p.ownedByPlayer()) {
+        p.medbay_admitted = true;
+    } else if (!gs.auto_admit) p.medbay_admitted = false;
 }
 
 pub fn severityLabel(severity: u8) []const u8 {

@@ -30,15 +30,16 @@ const treasury = @import("treasury.zig");
 const rivals = @import("rivals.zig");
 const medical = @import("medical.zig");
 
-/// Whose field work a pass does (ARCHITECTURE.md §5 "Ownership";
-/// docs/p5d-conflict-world-design.md R7, §L principle 3): the units of one
-/// outfit, worked by that outfit's own techs from the stock at its own
-/// repair sites. The player's scope rolls on `.maintenance` (an accident's
-/// days and wound on `.medical`), bills the outfit ledger by company at the
-/// commander's `costMultBp(.repair)`, writes its log lines and queues depot
-/// jobs. A merc company's rolls everything on `.rivals`, pays from its base
-/// HQ's funds at the full rate (`rivals.chargeMercCompanyFunds`), writes no
-/// line and queues no depot work (R7-D1, R7-D4; depot work is R8).
+/// Whose field and bay work a pass does (ARCHITECTURE.md §5 "Ownership";
+/// docs/p5d-conflict-world-design.md R7, R8, §L principle 3): the units of
+/// one outfit, worked by that outfit's own techs from the stock at its own
+/// repair sites, its depot work queued at its own HQ's bay
+/// (`hq_ops.bayScope`). The player's scope rolls on `.maintenance` (an
+/// accident's days and wound on `.medical`), bills the outfit ledger by
+/// company at the commander's `costMultBp(.repair)` and writes its log
+/// lines. A merc company's rolls everything on `.rivals`, pays from its base
+/// HQ's funds at the full rate (`rivals.chargeMercCompanyFunds`) and writes
+/// no line (R7-D1, R7-D4, R8-D1, R8-D5).
 pub const Scope = struct {
     outfit: types.Outfit,
 
@@ -421,9 +422,11 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook, scope: Scope) !
 /// its entire population and automatic repairs have prepared successfully.
 /// Then each undissolved merc company, in id order, gets its weekly
 /// maintenance and repairs in its own scope with fresh hour books
-/// (docs/p5d-conflict-world-design.md R7), after the player's, so the
-/// player's phase sees the campaign exactly as it would with no NPC pass. A
-/// dissolved company has no people and no live units.
+/// (docs/p5d-conflict-world-design.md R7), then its depot pass
+/// (`rivals.mercCompanyDepotPass`: write-offs, rebuilds, fabrication; R8),
+/// after the player's, so the player's phase sees the campaign exactly as it
+/// would with no NPC pass. A dissolved company has no people and no live
+/// units.
 pub fn runWeeklyService(gs: *GameState) !void {
     var service_book: HourBook = .{ .alloc = gs.scratch() };
     defer service_book.map.deinit(service_book.alloc);
@@ -449,6 +452,7 @@ pub fn runWeeklyService(gs: *GameState) !void {
         defer npc_repairs.map.deinit(npc_repairs.alloc);
         try runWeeklyMaintenanceWithBook(gs, &npc_service, scope);
         try runWeeklyRepairsWithBook(gs, &npc_repairs, scope);
+        try rivals.mercCompanyDepotPass(gs, id);
     }
 }
 
@@ -544,15 +548,13 @@ pub fn runWeeklyRepairs(gs: *GameState) !void {
 }
 
 /// `scope`'s weekly repairs: field work on each of its outfit's hulls by the
-/// hull's own tech, with stock at the hull's own site; depot work is the
-/// player's alone (`Scope`).
+/// hull's own tech, with stock at the hull's own site; a standing hull's
+/// structural work is queued at its own home HQ's bay
+/// (`hq_ops.queueDepotRepair`) once some HQ of the outfit supports it.
 fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook, scope: Scope) !void {
     var depot_ok = false;
-    if (scope.isPlayer()) {
-        var hqit = gs.hqs.iterator();
-        while (hqit.next()) |entry| {
-            if (entry.value_ptr.ownedByPlayer() and entry.value_ptr.supportsStructuralRepair()) depot_ok = true;
-        }
+    for (gs.hqs.values()) |*h| {
+        if (scope.owns(h.outfit) and h.supportsStructuralRepair()) depot_ok = true;
     }
     // Labour bills to each hull's company (ARCH §11), or the merc company's
     // base. The payer is ready before the repair loop mutates any slot or
@@ -592,7 +594,6 @@ fn runWeeklyRepairsWithBook(gs: *GameState, book: *HourBook, scope: Scope) !void
                 },
                 // Structural work is a bay job: queued once per
                 // hull, components taken from the warehouse up front.
-                // Only the player has a depot (`depot_ok`).
                 .depot => if (at_home and depot_ok and !hq_ops.hasJobForUnit(gs, u.id)) {
                     // A job that cannot start yet (no bay, missing components,
                     // a write-off) waits: the depot backlog and the parts demand
@@ -1661,7 +1662,7 @@ test "a weekly service with damaged, crewed NPC units leaves the player's stream
     }
 }
 
-test "each merc company repairs from its own base's stock alone, never the player's or another company's, and queues no depot work" {
+test "each merc company repairs from its own base's stock alone, never the player's or another company's, and an unstaffed base queues no depot work" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 7704 });
     defer gs.deinit();
     var a_units: [2]types.UnitId = undefined;
@@ -1708,7 +1709,10 @@ test "each merc company repairs from its own base's stock alone, never the playe
     try std.testing.expectEqual(@as(u8, 70), b_hull.armor_pct);
     try std.testing.expectEqual(@as(u32, 1), gs.stockCount(player_site, spare_key));
     try std.testing.expectEqual(@as(u32, 1), gs.stockCount(player_site, "armor"));
-    // Depot work stays undone, unqueued and not written off.
+    // A's base has no admin posted, so its bay runs at no level
+    // (`Hq.effectiveFacilityLevel`): depot work stays undone, unqueued and
+    // not written off.
+    try std.testing.expect(!(try rivals.mercCompanyBase(&gs, a_id)).supportsStructuralRepair());
     try std.testing.expectEqual(@as(usize, 0), gs.bay_jobs.items.len);
     try std.testing.expectEqual(depot_status, gs.unit(a_units[1]).?.status);
     try std.testing.expect(gs.unit(a_units[1]).?.needsDepot());

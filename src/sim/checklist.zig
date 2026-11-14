@@ -283,7 +283,7 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     var running: std.ArrayListUnmanaged(ContractState) = .empty;
     for (gs.contracts.values()) |*c| if (c.isRunning()) try running.append(alloc, .{ .id = c.id, .status = c.status });
     var structural: std.ArrayListUnmanaged(BayJobKey) = .empty;
-    for (gs.bay_jobs.items) |j| if (isStructural(j.kind)) try structural.append(alloc, jobKey(j));
+    for (gs.bay_jobs.items) |j| if (isStructural(j.kind) and playerBayJob(gs, j)) try structural.append(alloc, jobKey(j));
     var projects: std.ArrayListUnmanaged(ProjectKey) = .empty;
     for (gs.hqs.values()) |*h| if (h.ownedByPlayer()) for (h.projects.items) |p| try projects.append(alloc, .{ .hq = h.id, .project = p });
     var people: std.ArrayListUnmanaged(PersonState) = .empty;
@@ -357,6 +357,14 @@ fn isStructural(kind: state_mod.BayJobKind) bool {
     return kind == .depot_repair or kind == .artillery_depot_repair;
 }
 
+/// A bay job at a player HQ (one that names no live HQ counts too): a merc
+/// company's base bay works for it alone and never stops or holds the
+/// player's turn (docs/p5d-conflict-world-design.md R8).
+fn playerBayJob(gs: *const GameState, j: state_mod.BayJob) bool {
+    const h = gs.hqs.getPtr(j.hq) orelse return true;
+    return h.ownedByPlayer();
+}
+
 fn jobKey(j: state_mod.BayJob) BayJobKey {
     return .{ .hq = j.hq, .kind = j.kind, .unit = j.unit, .artillery = j.artillery };
 }
@@ -405,10 +413,11 @@ fn personnelEvent(was: person_mod.Status, now: person_mod.Status) bool {
 }
 
 /// Nothing is coming: no contract running, no construction project at a
-/// player HQ and no bay job: the stop screen says so in one sentence (ARCH
-/// §6 "The stop model").
+/// player HQ and no bay job at one (`playerBayJob`): the stop screen says
+/// so in one sentence (ARCH §6 "The stop model").
 pub fn nothingComing(gs: *const GameState) bool {
-    if (insideContract(gs) or gs.bay_jobs.items.len > 0) return false;
+    if (insideContract(gs)) return false;
+    for (gs.bay_jobs.items) |j| if (playerBayJob(gs, j)) return false;
     for (gs.hqs.values()) |*h| if (h.ownedByPlayer() and h.projects.items.len > 0) return false;
     return true;
 }
@@ -1539,6 +1548,33 @@ test "advanceStop: artillery depot repair is structural work; fabrication is a n
     // Inside a contract the same completion is a notice.
     try gs.contracts.put(gs.allocator(), @enumFromInt(1), .{ .id = @enumFromInt(1), .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "galatea", .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .active, .assigned_company = firstCompany(&gs) });
     try std.testing.expectEqual(@as(?Stop, null), advanceStop(&gs, &watch));
+}
+
+test "advanceStop: a merc company's depot job finishing in its base bay never stops the player, and nothing coming ignores it" {
+    // docs/p5d-conflict-world-design.md R8 (player isolation).
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8117 });
+    defer gs.deinit();
+    try atHome(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const company = gs.merc_companies.keys()[0];
+    const npc = for (gs.units.values()) |u| {
+        if (rivals.ownedByMercCompany(u.outfit, company)) break u.id;
+    } else return error.TestUnexpectedResult;
+    const quiet = nothingComing(&gs);
+    gs.unit(npc).?.status = .repairing;
+    try gs.bay_jobs.append(gs.allocator(), .{ .hq = rivals.mercCompanyBaseHq(&gs, company).?, .kind = .depot_repair, .unit = npc, .duration_days = 5, .queued_day = 0, .started_day = 0, .done_day = gs.clock.day_index + 1 });
+    try std.testing.expect(quiet);
+    try std.testing.expect(nothingComing(&gs));
+    const watch = try watchDay(arena.allocator(), &gs);
+    try std.testing.expectEqual(@as(usize, 0), watch.structural.len);
+    // The NPC rebuild leaves the bench: no stop.
+    _ = gs.bay_jobs.pop().?;
+    try std.testing.expect(reasonOf(advanceStop(&gs, &watch)) != .bay_job);
+    // The player's own job is still coming.
+    try gs.bay_jobs.append(gs.allocator(), .{ .hq = gs.seat(), .kind = .fabrication, .item_key = "comp_arm", .duration_days = 3, .queued_day = 0 });
+    try std.testing.expect(!nothingComing(&gs));
 }
 
 test "advanceStop: a construction project that lands stops between contracts" {
