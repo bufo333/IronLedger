@@ -239,23 +239,34 @@ pub fn execStripUnit(gs: *GameState, unit_id: @FieldType(Command, "strip_unit"))
 pub const PreparedStrip = struct {
     unit: types.UnitId,
     hq: types.HqId,
+    /// Operation storage from `GameState.scratch` (rule 78), released by
+    /// `commitStrip` or `deinit`.
     lines: []const market_mod.StripLine,
-    /// The `[strip]` line; null for another outfit's hull, whose strip is
-    /// quiet (docs/p5d-conflict-world-design.md R8-D5).
+    /// The `[strip]` line, campaign storage the event log keeps; null for
+    /// another outfit's hull, whose strip is quiet
+    /// (docs/p5d-conflict-world-design.md R8-D5).
     log_line: ?[]const u8,
+
+    /// Release a strip that will not be committed. The stock-map room and the
+    /// log slot stay reserved, which a digest does not see.
+    pub fn deinit(self: PreparedStrip, gs: *GameState) void {
+        gs.scratch().free(self.lines);
+    }
 };
 
 /// Prepare stripping unit `unit_id` into HQ `hq_id`'s warehouse
 /// (ARCHITECTURE.md §9.8): its `market.stripParts` lines, room in the HQ's
 /// stock map for each new key, every count checked against overflow
 /// (`StockOverflow`), and, for the player's hull, the `[strip]` line with its
-/// log slot. Changes nothing; `commitStrip` cannot fail after it.
+/// log slot. Changes nothing; `commitStrip` cannot fail after it. On error
+/// its operation storage is already released.
 /// `UnknownUnit` / `UnknownSite` for an id or HQ that names nothing.
 pub fn prepareStrip(gs: *GameState, unit_id: types.UnitId, hq_id: types.HqId) !PreparedStrip {
     const u = gs.unit(unit_id) orelse return error.UnknownUnit;
     const stock = gs.stockMap(.{ .hq = hq_id }) orelse return error.UnknownSite;
-    const alloc = gs.allocator();
-    const lines = try market_mod.stripParts(alloc, u);
+    const scratch = gs.scratch();
+    const lines = try market_mod.stripParts(scratch, u);
+    errdefer scratch.free(lines);
     var new_keys: usize = 0;
     for (lines) |l| {
         const have = stock.get(l.key) orelse {
@@ -264,21 +275,24 @@ pub fn prepareStrip(gs: *GameState, unit_id: types.UnitId, hq_id: types.HqId) !P
         };
         _ = std.math.add(u32, have, l.qty) catch return error.StockOverflow;
     }
-    try stock.ensureUnusedCapacity(alloc, new_keys);
+    try stock.ensureUnusedCapacity(gs.allocator(), new_keys);
     if (!u.ownedByPlayer()) return .{ .unit = unit_id, .hq = hq_id, .lines = lines, .log_line = null };
     var text: std.ArrayListUnmanaged(u8) = .empty;
-    for (lines, 0..) |l, i| try text.print(alloc, "{s}{d}× {s}", .{ if (i > 0) ", " else "", l.qty, l.key });
+    defer text.deinit(scratch);
+    for (lines, 0..) |l, i| try text.print(scratch, "{s}{d}× {s}", .{ if (i > 0) ", " else "", l.qty, l.key });
+    try gs.reserveLog(1);
     var date_buf: [10]u8 = undefined;
-    const line = try std.fmt.allocPrint(alloc, "{s} [strip] {s} #{d} stripped for parts into the warehouse: {s}", .{
+    const line = try std.fmt.allocPrint(gs.allocator(), "{s} [strip] {s} #{d} stripped for parts into the warehouse: {s}", .{
         gs.clock.date.text(&date_buf), u.chassis_key, @intFromEnum(unit_id), if (lines.len == 0) "nothing worth keeping" else text.items,
     });
-    try gs.reserveLog(1);
     return .{ .unit = unit_id, .hq = hq_id, .lines = lines, .log_line = line };
 }
 
 /// Commit a prepared strip: the crates into the HQ's warehouse, the hull
-/// struck off (`GameState.removeUnit`), and the player's line. Cannot fail.
+/// struck off (`GameState.removeUnit`), and the player's line; then its
+/// operation storage is released. Cannot fail.
 pub fn commitStrip(gs: *GameState, prepared: PreparedStrip) void {
+    defer prepared.deinit(gs);
     const stock = gs.stockMap(.{ .hq = prepared.hq }).?;
     for (prepared.lines) |l| {
         const entry = stock.getOrPutAssumeCapacity(l.key);
@@ -292,6 +306,41 @@ pub fn commitStrip(gs: *GameState, prepared: PreparedStrip) void {
         .hq = prepared.hq,
         .text = text,
     });
+}
+
+test "a strip's operation storage is released when it commits, when it is dropped, and at every allocation failure" {
+    // Rule 78: `prepareStrip`'s lines and text are scratch, not campaign
+    // memory; the leak-checking allocator fails the test on any not released.
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 6012 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
+    const home = gs.seat();
+    const uid = try gs.addUnit("SHD-2H");
+    gs.unit(uid).?.markWreckedBy(.scrap);
+    gs.unit(uid).?.armor_pct = 50;
+
+    // Dropped uncommitted: nothing a digest sees changes.
+    const before = digest.stateHash(&gs);
+    const dropped = try prepareStrip(&gs, uid, home);
+    try std.testing.expect(dropped.lines.len >= 2);
+    dropped.deinit(&gs);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const prior = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .{ .strip_unit = uid });
+        gs.arena.child_allocator = std.testing.allocator;
+        if (result) |_| break else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(prior, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+    try std.testing.expect(gs.unit(uid) == null);
 }
 
 test "cold storage cuts the bill and takes real time to undo" {

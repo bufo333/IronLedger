@@ -114,6 +114,7 @@ pub const StripLine = struct { key: []const u8, qty: u32 };
 /// go with the scrap.
 pub fn stripParts(alloc: std.mem.Allocator, u: *const unit_mod.Unit) ![]StripLine {
     var out: std.ArrayListUnmanaged(StripLine) = .empty;
+    errdefer out.deinit(alloc);
     for (u.slots.items) |s| {
         if (s.condition != .ok) continue;
         const key: []const u8 = switch (s.class) {

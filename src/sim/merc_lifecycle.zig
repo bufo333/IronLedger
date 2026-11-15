@@ -3336,7 +3336,9 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // rebuilds or writes them off (docs/p5d-conflict-world-design.md R8): a
     // kept wreck counts toward the owned line and a written-off one is
     // replaced by a lifecycle buy, and every lifecycle buy, paid draw,
-    // liquidation and replacement draws in unit order.
+    // liquidation and replacement draws in unit order. A fabrication job
+    // covers its company's demand until its part lands
+    // (`hq_ops.comingToHq`), so a pass never fabricates or pays twice.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 4242 });
     defer gs.deinit();
@@ -3345,7 +3347,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 13175630127602119894), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 8756527471154896452), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

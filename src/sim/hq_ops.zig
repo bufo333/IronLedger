@@ -120,14 +120,15 @@ pub fn activeJobs(gs: *GameState, hq_id: types.HqId) u32 {
 }
 
 /// Units of a part already bound for an HQ's shelf: orders in flight to
-/// it plus fabrication jobs in its bay. Reorder points, the demand ledger
-/// and the keep-stocked pane all count "coming" this way.
+/// it plus fabrication jobs in its bay, queued or started (a job leaves the
+/// bay the day its part lands). Reorder points, the demand ledger and the
+/// keep-stocked pane all count "coming" this way.
 pub fn comingToHq(gs: *GameState, hq_id: types.HqId, key: []const u8) u32 {
     var coming: u32 = 0;
     for (gs.part_orders.items) |o| if (std.mem.eql(u8, o.part_key, key) and o.dest == .hq and o.dest.hq == hq_id and o.inFlight()) {
         coming += o.quantity;
     };
-    for (gs.bay_jobs.items) |j| if (j.hq == hq_id and j.kind == .fabrication and j.done_day == null and std.mem.eql(u8, j.item_key, key)) {
+    for (gs.bay_jobs.items) |j| if (j.hq == hq_id and j.kind == .fabrication and std.mem.eql(u8, j.item_key, key)) {
         coming += 1;
     };
     return coming;

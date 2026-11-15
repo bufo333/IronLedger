@@ -1942,6 +1942,56 @@ test "a merc company's depot pass fabricates the short components its bay may ma
     try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = base }, light));
 }
 
+test "a merc company's depot pass fabricates a component once: a queued, a started and a landed fabrication each cover the demand, with no second job or debit" {
+    // docs/p5d-conflict-world-design.md R8-D2; `hq_ops.comingToHq` counts a
+    // fabrication job until its part lands.
+    const part_mod = @import("../domain/part.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8513 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 5_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    gs.unit(npc[0]).?.markWrecked(); // one component short
+    const ct = part_mod.componentFor("ct.structure", "SHD-2H");
+    try mercCompanyDepotPass(&gs, id);
+    const funds = try mercCompanyFunds(&gs, id);
+    const Fabrications = struct {
+        fn count(g: *GameState) usize {
+            var n: usize = 0;
+            for (g.bay_jobs.items) |j| n += @intFromBool(j.kind == .fabrication);
+            return n;
+        }
+    };
+    try std.testing.expectEqual(@as(usize, 1), Fabrications.count(&gs));
+    try std.testing.expect(gs.bay_jobs.items[0].started_day == null);
+
+    // Queued: the next pass makes no second job.
+    try mercCompanyDepotPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), Fabrications.count(&gs));
+    try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));
+
+    // Started, its part not landed: still no second job and no debit.
+    gs.clock.day_index += 1;
+    try hq_ops.runDaily(&gs);
+    const job = gs.bay_jobs.items[0];
+    try std.testing.expect(job.started_day != null and gs.clock.day_index < job.done_day.?);
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = base }, ct));
+    try mercCompanyDepotPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), Fabrications.count(&gs));
+    try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));
+
+    // Landed: the pass queues the hull with the part and fabricates nothing.
+    while (Fabrications.count(&gs) > 0) {
+        gs.clock.day_index += 1;
+        try hq_ops.runDaily(&gs);
+    }
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(.{ .hq = base }, ct));
+    try mercCompanyDepotPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 0), Fabrications.count(&gs));
+    try std.testing.expectEqual(base, jobOnForTest(&gs, npc[0]).?.hq);
+    try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));
+}
+
 test "a merc company's owned count holds a hull on the bench and a kept wreck, so it wants no replacement, but not a wreck it writes off; neither fields" {
     // docs/p5d-conflict-world-design.md R8-D4.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 8509 });
