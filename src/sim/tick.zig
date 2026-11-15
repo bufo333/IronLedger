@@ -400,6 +400,86 @@ test "stock policy failure logs a readable sentence, not the raw error name" {
     try std.testing.expect(std.mem.indexOf(u8, last, "StorageFull") == null);
 }
 
+test "a keep-stocked line fabricates once: its job is coming until its part lands, the landing day included, and the next day the line is stocked" {
+    // `hq_ops.comingToHq` counts a fabrication job queued or started, and
+    // `advanceDay` runs the policy before the bay, so on the landing day the
+    // policy still sees the job and places nothing.
+    const queries = @import("queries.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 4005 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    const hq = gs.seat();
+    const key = "comp_leg";
+    while (gs.takeStock(.{ .hq = hq }, key, 1)) {}
+    gs.hqs.getPtr(hq).?.funds = 5_000_000;
+    try std.testing.expect(hq_ops.canFabricate(&gs, hq, key));
+    _ = try commands.execute(&gs, .{ .set_stock_policy = .{ .hq = hq, .part_key = key, .min = 1, .target = 1 } });
+    const sp = for (gs.stock_policies.items) |p| {
+        if (p.hq == hq and std.mem.eql(u8, p.part_key, key)) break p;
+    } else return error.TestUnexpectedResult;
+    const Count = struct {
+        fn jobs(g: *GameState) usize {
+            var n: usize = 0;
+            for (g.bay_jobs.items) |j| n += @intFromBool(j.kind == .fabrication and std.mem.eql(u8, j.item_key, key));
+            return n;
+        }
+        fn debits(g: *GameState) usize {
+            var n: usize = 0;
+            for (g.ledger.transactions.items) |t| n += @intFromBool(t.category == .fabrication);
+            return n;
+        }
+        fn lines(g: *GameState) usize {
+            var n: usize = 0;
+            for (g.event_log.items) |e| n += @intFromBool(std.mem.indexOf(u8, e.text, "[stock] policy fabricates") != null);
+            return n;
+        }
+        fn paneState(g: *GameState, h: types.HqId) ![]const u8 {
+            var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer arena.deinit();
+            for (try queries.stockPolicies(arena.allocator(), g, h)) |r| {
+                if (!std.mem.eql(u8, r.key, key)) continue;
+                const state = r.cells[4];
+                if (std.mem.indexOf(u8, state, "1 coming") != null) return "coming";
+                if (std.mem.indexOf(u8, state, "stocked") != null) return "stocked";
+                return "other";
+            }
+            return "missing";
+        }
+    };
+
+    // The first tick fabricates one job, debits once and logs one line.
+    _ = try commands.execute(&gs, .{ .advance_days = 1 });
+    try std.testing.expectEqual(@as(usize, 1), Count.jobs(&gs));
+    try std.testing.expectEqual(@as(usize, 1), Count.debits(&gs));
+    try std.testing.expectEqual(@as(usize, 1), Count.lines(&gs));
+    var lands: u32 = 0;
+    for (gs.bay_jobs.items) |j| if (j.kind == .fabrication) {
+        try std.testing.expect(j.started_day != null);
+        lands = j.done_day.?;
+    };
+
+    // Every later day the job is on the bench, the landing day's tick
+    // included: coming, on the pane too, and nothing placed again.
+    while (gs.clock.day_index < lands) {
+        try std.testing.expectEqual(hq_ops.ReorderState.coming, hq_ops.stockLineState(&gs, sp, gs.clock.day_index));
+        try std.testing.expectEqualStrings("coming", try Count.paneState(&gs, hq));
+        _ = try commands.execute(&gs, .{ .advance_days = 1 });
+        try std.testing.expectEqual(@as(usize, @intFromBool(gs.clock.day_index < lands)), Count.jobs(&gs));
+        try std.testing.expectEqual(@as(usize, 1), Count.debits(&gs));
+        try std.testing.expectEqual(@as(usize, 1), Count.lines(&gs));
+    }
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(.{ .hq = hq }, key));
+
+    // The next day the part is stock: nothing coming and nothing placed.
+    _ = try commands.execute(&gs, .{ .advance_days = 1 });
+    try std.testing.expectEqual(hq_ops.ReorderState.stocked, hq_ops.stockLineState(&gs, sp, gs.clock.day_index));
+    try std.testing.expectEqual(@as(u32, 0), hq_ops.comingToHq(&gs, hq, key));
+    try std.testing.expectEqualStrings("stocked", try Count.paneState(&gs, hq));
+    try std.testing.expectEqual(@as(usize, 0), Count.jobs(&gs));
+    try std.testing.expectEqual(@as(usize, 1), Count.debits(&gs));
+    try std.testing.expectEqual(@as(usize, 1), Count.lines(&gs));
+}
+
 /// Training lances (MekHQ lance role): held out of engagements, and their
 /// crews drill for XP every week the company is home (one day's XP, `Person.xpGain`).
 fn runTrainingLances(gs: *GameState) void {

@@ -1806,6 +1806,46 @@ test "one rule for structural needs: the depot, the demand ledger and the screen
     try std.testing.expectEqual(@as(usize, 0), (try componentDemand(al, &gs, hq_id, null)).len);
 }
 
+test "a started fabrication covers a player wreck's demand until its part lands: coming 1, short 0 on the ledger and the Market pane, then on hand" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 36 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .chief_engineer);
+    const hq_id = gs.seat();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    while (gs.takeStock(.{ .hq = hq_id }, "comp_ct", 1)) {}
+    gs.hqs.getPtr(hq_id).?.funds = 5_000_000;
+
+    // A wreck wanting one centre torso, and one centre torso on the bench.
+    const uid = try gs.addUnit("SHD-2H");
+    gs.unit(uid).?.markWrecked();
+    try std.testing.expectEqualStrings("comp_ct", depotShortfall(&gs, gs.unit(uid).?).?);
+    _ = try commands.execute(&gs, .{ .fabricate = .{ .hq = hq_id, .part_key = "comp_ct", .quantity = 1 } });
+    try runDaily(&gs);
+    const job = gs.bay_jobs.items[gs.bay_jobs.items.len - 1];
+    try std.testing.expect(job.kind == .fabrication and job.started_day != null and gs.clock.day_index < job.done_day.?);
+    var ledger = try componentDemand(al, &gs, hq_id, null);
+    try std.testing.expectEqual(@as(usize, 1), ledger.len);
+    try std.testing.expectEqualStrings("comp_ct", ledger[0].key);
+    try std.testing.expectEqual(@as(u32, 0), ledger[0].on_hand);
+    try std.testing.expectEqual(@as(u32, 1), ledger[0].coming);
+    try std.testing.expectEqual(@as(u32, 0), ledger[0].short);
+    const q = @import("queries.zig");
+    const m = try q.market(al, &gs, .all, hq_id);
+    try std.testing.expectEqual(@as(usize, 1), m.demand.len);
+    try std.testing.expectEqualStrings("1", m.demand[0].cells[3]); // on order
+    try std.testing.expectEqual(@as(u32, 0), m.demand[0].short);
+
+    // Landed: on the shelf, no longer coming.
+    gs.clock.day_index = job.done_day.?;
+    try runDaily(&gs);
+    ledger = try componentDemand(al, &gs, hq_id, null);
+    try std.testing.expectEqual(@as(u32, 1), ledger[0].on_hand);
+    try std.testing.expectEqual(@as(u32, 0), ledger[0].coming);
+    try std.testing.expectEqual(@as(u32, 0), ledger[0].short);
+}
+
 test "one rule for field spares: replace orders what the site's ledger says is short, and the Market shows the same line" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 35 });
     defer gs.deinit();
