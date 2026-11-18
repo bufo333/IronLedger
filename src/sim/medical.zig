@@ -341,9 +341,11 @@ pub fn runDailyHealing(gs: *GameState) !void {
                 p.medbay_admitted = true;
                 if (players) try gs.log(.medical, .{ .company = gs.companyOf(p.assigned_force) }, "[medbay] {s} admitted (auto)", .{try p.fullName(gs.allocator())});
             }
-            // Triage consumes a ton of medical supplies from wherever they
-            // lie; an empty dispensary heals half again as slowly. A merc
-            // company has no stock site of its own.
+            // The player's triage consumes a ton of medical supplies from
+            // wherever they lie; an empty dispensary heals half again as
+            // slowly. A merc company's triage takes no stock, not even
+            // medical supplies held at its base, so its wounded always heal
+            // at the unsupplied rate.
             var days = healDays(gs, careFor(gs, p), gs.homeHqOf(p), p.outfit, if (players) .medical else .rivals);
             const supplied = players and gs.takeStock(sites.siteForForce(gs, p.assigned_force), "medical_supplies", 1);
             if (!supplied) days = @intCast(types.applyBp(days, tuning.medical.no_supplies_bp));

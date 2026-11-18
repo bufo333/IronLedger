@@ -6409,22 +6409,27 @@ fn validateReferences(gs: *GameState) error{CorruptSave}!void {
 /// people and HQs: a force's commander, an artillery formation's crew,
 /// mechanic and HQ placement, a hull's maintenance tech, an officer arc, a
 /// pending event or decision, and each record naming an HQ (a berth,
-/// supplying HQ, link, listing, artillery offer, stock policy, bay job,
-/// candidate, courier, standing policy, order, contract, offer and ledger
-/// line); and a non-player person is no prisoner, held or holding. Battle
-/// reports and log entries are history and are not checked. A merc
-/// company's holdings keep their producers' shape: exactly one root company
-/// force per company, dissolved or not, every force of its outfit in that
-/// tree, every unit of a live company in a force, embodying an active hull
-/// that no faction roster, held hull or other unit holds, and no person on
-/// the books of a dissolved company; and exactly one HQ per company, its
-/// base (docs/p5d-conflict-world-design.md R6b), on a world of the
-/// company's own faction, at its band's `base_tier`, holding each
+/// supplying HQ, link, artillery offer, stock policy, candidate, courier,
+/// standing policy, order, contract, offer and ledger line); and a
+/// non-player person is no prisoner, held or holding. A board listing or
+/// bay job names a player HQ or an undissolved merc company's own base: a
+/// listing there is one `refreshBoard` posts (`Owner.boardHq`), and from
+/// schema 85 a job there is a fabrication or a depot repair of one of its
+/// own units (`Owner.bayJob`); a bay job at a player HQ works only on a
+/// player unit. Battle reports and log entries are history and are not
+/// checked. A merc company's holdings keep their producers' shape: exactly
+/// one root company force per company, dissolved or not, every force of its
+/// outfit in that tree, every unit of a live company in a force, embodying
+/// an active hull that no faction roster, held hull or other unit holds, and
+/// no person on the books of a dissolved company; and exactly one HQ per
+/// company, its base (docs/p5d-conflict-world-design.md R6b), on a world of
+/// the company's own faction, at its band's `base_tier`, holding each
 /// `merc_band.base_facility_kinds` kind exactly once and no other, each at a
-/// level in 1..`hq.max_facility_level`, and no stock. A base's facility
-/// levels are not checked against the band data, so retuning a band never
-/// refuses an older save (rule 51). Run after every reference resolves
-/// (`validateReferences`); a broken owner is `CorruptSave`.
+/// level in 1..`hq.max_facility_level`; from schema 85 a base may hold
+/// stock. A base's facility levels are not checked against the band data,
+/// so retuning a band never refuses an older save (rule 51). Run after
+/// every reference resolves (`validateReferences`); a broken owner is
+/// `CorruptSave`.
 fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
     const Owner = struct {
         fn live(outfit: types.Outfit, gsp: *const GameState) error{CorruptSave}!void {
