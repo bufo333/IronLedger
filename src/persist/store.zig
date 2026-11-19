@@ -6516,11 +6516,13 @@ fn validateOutfits(gs: *GameState) error{CorruptSave}!void {
     // Every HQ names a live owner; another outfit's holds no project. A
     // person is posted only to an HQ of their own outfit. Every player
     // record naming an HQ names the player's, so another outfit's HQ has no
-    // berthed unit (a held hull included), supplying force, link, board
-    // listing or artillery offer, stock policy, hall candidate, courier,
-    // standing policy, order, artillery formation or transfer, contract or
-    // offer, and no ledger line. Its only bay jobs are its own company's
-    // (`Owner.bayJob`), and from schema 85 it may hold stock.
+    // berthed unit (a held hull included), supplying force, link, artillery
+    // offer, stock policy, hall candidate, courier, standing policy, order,
+    // artillery formation or transfer, contract or offer, and no ledger
+    // line. Its only board listings are those `refreshBoard` posts at an
+    // undissolved merc company's base (`Owner.boardHq`), its only bay jobs
+    // are its own company's (`Owner.bayJob`), and from schema 85 it may hold
+    // stock.
     for (gs.hqs.values()) |*h| {
         try Owner.live(h.outfit, gs);
         if (!h.ownedByPlayer() and h.projects.items.len > 0) return error.CorruptSave;
