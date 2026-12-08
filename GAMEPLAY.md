@@ -291,10 +291,15 @@ rival merc company that holds the field keeps its wrecks: they stay in its
 lances, out of the fight. In its own base's mek bay it rebuilds what it can,
 fabricating the components it is short when its bay and its funds allow,
 and strips the rest for parts; it buys replacements only for the hulls it
-writes off. Pirate bands and active rival
-merc companies may buy those listings before the player returns to the board.
-Rival companies pay the listing price, and buy only hulls they can afford and
-still need to reach strength.
+writes off. Pirate bands take some of those listings before the player
+returns to the board. A rival merc company buys its hulls the way you do,
+off the board at its own base: its own lot, the house surplus and the
+liquidation lots you see too, and a black-market hull on its own world. It
+pays the listing price, buys only hulls it can afford and still needs to
+reach strength, gets them in the condition they are listed in, and can be
+cheated by the fence. A hull a rival buys is gone from your board, and one
+you buy is gone from theirs. Its buys are quiet: they write nothing to
+your log or ledger and never move your standings.
 Wrecks on a field you held but claimed nothing from are struck off. The
 campaign log records each rival merc company's founding and its dissolution,
 with the reason. A rival company folds only after a year below strength with

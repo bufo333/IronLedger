@@ -942,3 +942,68 @@ fn expectNpcBaysIgnoredForTest(seed: u64, days: u32) !void {
 test "a campaign whose merc companies rebuild wrecks and structure in their bays and its twin with whole hulls agree on every player-scoped value, stop and stream across weekly passes, bay days and a month start" {
     try expectNpcBaysIgnoredForTest(7806, 45);
 }
+
+/// `gs`'s player-scoped values in one hash: its funds and standings, the
+/// ledger, the campaign log, every player unit, force, person and HQ, and
+/// every listing on a player HQ's board.
+fn playerValuesHashForTest(gs: *GameState) u64 {
+    const digest = @import("digest.zig");
+    var h = std.hash.Wyhash.init(0);
+    digest.update(&h, gs.funds);
+    digest.update(&h, gs.faction_standing);
+    digest.update(&h, gs.ledger.transactions.items);
+    for (gs.event_log.items) |entry| digest.update(&h, entry);
+    for (gs.units.values()) |u| if (u.ownedByPlayer()) digest.update(&h, u);
+    for (gs.forces.values()) |f| if (f.ownedByPlayer()) digest.update(&h, f);
+    for (gs.people.values()) |p| if (p.ownedByPlayer()) digest.update(&h, p);
+    for (gs.hqs.values()) |hq| if (hq.ownedByPlayer()) digest.update(&h, hq);
+    for (gs.market_listings.items) |l| {
+        const on_player_board = if (gs.hqs.getPtr(l.hq)) |hq| hq.ownedByPlayer() else false;
+        if (on_player_board) digest.update(&h, l);
+    }
+    return h.final();
+}
+
+/// Twin campaigns on one seed, each with a company of the player's, played
+/// to the eve of a month start. Twin B's merc companies then hold no cash,
+/// so its month start buys nothing; twin A's buy through the player's buy
+/// owner (docs/p5d-conflict-world-design.md R9a). Crossing the 1st stops
+/// alike, and the player-scoped values (`playerValuesHashForTest`) agree:
+/// an NPC buy writes no ledger row, campaign-log line or standing, touches
+/// no player entity or player board, and its own condition and fence rolls
+/// draw on `.rivals` (R9-D3, R9-D4). The world-less surplus both sides buy
+/// from is one market, so it is not compared.
+fn expectNpcBuysIgnoredForTest(seed: u64) !void {
+    const tick = @import("tick.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = seed }), GameState.init(std.testing.allocator, .{ .seed = seed }) };
+    defer for (&twins) |*g| g.deinit();
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        _ = try commands.execute(g, .{ .new_company = "Alpha" });
+        // Play to the eve of the next 1st.
+        while (g.clock.date.next().day != 1) {
+            try tick.clearHolds(g);
+            _ = try commands.execute(g, .advance_day);
+        }
+        try tick.clearHolds(g);
+    }
+    for (twins[1].hqs.values()) |*hq| if (!hq.ownedByPlayer()) {
+        hq.funds = 0;
+    };
+    var npc_units: [2]usize = .{ 0, 0 };
+    var results: [2]commands.Result = undefined;
+    for (&twins, &results, &npc_units) |*g, *r, *n| {
+        r.* = try commands.execute(g, .{ .advance_until_stop = 1 });
+        try std.testing.expectEqual(@as(u8, 1), g.clock.date.day);
+        for (g.units.values()) |u| n.* += @intFromBool(!u.ownedByPlayer());
+    }
+    // A's companies bought; B's did not.
+    try std.testing.expect(npc_units[0] > npc_units[1]);
+    try std.testing.expectEqual(results[1].stopped, results[0].stopped);
+    try std.testing.expectEqual(results[1].days_advanced, results[0].days_advanced);
+    try std.testing.expectEqual(playerValuesHashForTest(&twins[1]), playerValuesHashForTest(&twins[0]));
+}
+
+test "a month start whose merc companies buy hulls and its twin whose companies buy nothing agree on every player-scoped value and stop" {
+    try expectNpcBuysIgnoredForTest(7807);
+}

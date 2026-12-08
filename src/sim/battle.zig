@@ -6042,9 +6042,7 @@ test "a merc hull bought off its base HQ's board is drawn into battle the day it
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(gs.next_listing_id), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hq = base_hq, .hull_instance_id = bought });
     gs.next_listing_id += 1;
 
-    var rng = gs.rng;
-    try @import("merc_lifecycle.zig").buyHullsForCompany(&gs, testing.allocator, id, gs.clock.day_index, &rng);
-    gs.rng = rng;
+    try @import("merc_lifecycle.zig").buyHullsForCompany(&gs, id);
     try testing.expectEqualSlices(types.HullInstanceId, &.{bought}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), id));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();

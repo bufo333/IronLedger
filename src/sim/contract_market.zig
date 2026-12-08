@@ -26,6 +26,7 @@ const person_mod = @import("../domain/person.zig");
 const person_gen = @import("../gen/person_gen.zig");
 const rating = @import("rating.zig");
 const chassis_mod = @import("../domain/chassis.zig");
+const hull_instance_mod = @import("../domain/hull_instance.zig");
 const force_mod = @import("../domain/force.zig");
 const toe = @import("toe.zig");
 const lift_mod = @import("lift.zig");
@@ -1628,56 +1629,135 @@ pub const BuyResult = struct {
     fraud: bool = false,
 };
 
-/// Purchase a dispersed black-market hull through an HQ at its listed world.
-/// All fallible state changes are prepared before payment, listing removal, or
-/// the market RNG stream commits.
-fn buyDispersedListingAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId) !BuyResult {
-    if (listing.kind != .unit) return error.NoSuchListing;
-    const world = planet.find(listing.planet_key) orelse return error.NoSuchListing;
-    var staged_rng = gs.rng;
-    const roll = staged_rng.roll2d6(.market);
-    const fraud = roll <= tuning.market.black_market_fraud_target;
-    const posting = try gs.prepareTreasuryPosting(.{ .hq = hq }, .{
+/// Who a board hull purchase is made for (docs/p5d-conflict-world-design.md
+/// §L principle 3, R9-D2–D4): the outfit of the HQ that buys. It decides the
+/// quote (`listingPrice`), the payer, the stream the buy's own condition and
+/// fraud rolls draw on, the new hull's owner, and whether the buy is heard.
+/// The player pays by a ledger posting and rolls on `.market`; a merc
+/// company pays by one debit of its HQ's funds at commit with no ledger row
+/// (R6b-D4) and rolls on `.rivals`, so its buy never moves the player's
+/// market stream. Only the player's buy writes `[market]`, `[black market]`
+/// and `[raise]` lines and changes standings, which are the player's
+/// relations.
+pub const BuyScope = struct {
+    outfit: types.Outfit,
+
+    /// The scope of a buy through HQ `hq`: its outfit, or the player's for an
+    /// id no HQ holds, as `listingOnBoard` reads such an id. Pure.
+    pub fn ofHq(gs: *const GameState, hq: types.HqId) BuyScope {
+        return .{ .outfit = if (gs.hqs.getPtr(hq)) |h| h.outfit else .player };
+    }
+
+    /// Whether the buy writes no line, ledger row or standing.
+    pub fn quiet(self: BuyScope) bool {
+        return self.outfit != .player;
+    }
+
+    /// The stream the buy's own condition and fraud rolls draw on.
+    pub fn stream(self: BuyScope) rng_mod.Stream {
+        return if (self.quiet()) .rivals else .market;
+    }
+
+    /// The owner of the hull the buy acquires.
+    pub fn hullOwner(self: BuyScope) hull_instance_mod.HullOwner {
+        return switch (self.outfit) {
+            .player => .player,
+            .merc_company => |id| .{ .merc_company = id },
+        };
+    }
+};
+
+/// Single owner of a board listing's quote (rule 26; ARCH §9.8;
+/// docs/p5d-conflict-world-design.md R9-D2): what `outfit` pays for
+/// `listing`. The player pays the listing price scaled by the difficulty's
+/// `purchase_bp`; a merc company pays the listing price. Pure.
+pub fn listingPrice(gs: *const GameState, listing: market.Listing, outfit: types.Outfit) types.CBills {
+    return switch (outfit) {
+        .player => types.applyBp(listing.price, gs.diff().purchase_bp),
+        .merc_company => listing.price,
+    };
+}
+
+/// A purchase's payment, prepared before any mutation (rule 12): the
+/// player's ledger posting, or a merc company's debit of its HQ's funds.
+const PreparedPayment = union(enum) {
+    posting: GameState.PreparedTreasuryPosting,
+    funds: struct { hq: types.HqId, amount: types.CBills },
+};
+
+/// Prepare `scope`'s payment of `price` through HQ `hq` (`BuyScope`).
+/// `UnknownTreasury` for an id no HQ holds. Changes nothing.
+fn preparePayment(gs: *GameState, scope: BuyScope, hq: types.HqId, price: types.CBills, note: []const u8) !PreparedPayment {
+    if (scope.quiet()) {
+        if (!gs.hqs.contains(hq)) return error.UnknownTreasury;
+        return .{ .funds = .{ .hq = hq, .amount = price } };
+    }
+    return .{ .posting = try gs.prepareTreasuryPosting(.{ .hq = hq }, .{
         .day = gs.clock.day_index,
         .amount = -price,
         .category = .unit_purchase,
         .hq = hq,
-        .note = "black market",
-    });
-    const house_change = if (!std.mem.eql(u8, world.faction, "PER"))
+        .note = note,
+    }) };
+}
+
+/// Commit a prepared payment without allocation.
+fn commitPayment(gs: *GameState, payment: PreparedPayment) void {
+    switch (payment) {
+        .posting => |posting| gs.commitTreasuryPosting(posting),
+        .funds => |funds| gs.hqs.getPtr(funds.hq).?.funds -= funds.amount,
+    }
+}
+
+/// Purchase a dispersed black-market hull through an HQ at its listed world,
+/// in `scope` (`BuyScope`): the fence's 2d6 fraud roll can take the price and
+/// the listing and return the hull to its faction with no unit. All fallible
+/// state changes are prepared before payment, listing removal, or the staged
+/// stream commits.
+fn buyDispersedListingAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, scope: BuyScope) !BuyResult {
+    if (listing.kind != .unit) return error.NoSuchListing;
+    const world = planet.find(listing.planet_key) orelse return error.NoSuchListing;
+    var staged_rng = gs.rng;
+    const roll = staged_rng.roll2d6(scope.stream());
+    const fraud = roll <= tuning.market.black_market_fraud_target;
+    const payment = try preparePayment(gs, scope, hq, price, "black market");
+    const house_change = if (!scope.quiet() and !std.mem.eql(u8, world.faction, "PER"))
         try gs.prepareStandingAdjustment(world.faction, if (fraud) -tuning.market.black_market_standing_loss else -1)
     else
         null;
-    const pirate_change = if (fraud) null else try gs.prepareStandingAdjustment("PER", 1);
+    const pirate_change = if (fraud or scope.quiet()) null else try gs.prepareStandingAdjustment("PER", 1);
     const hull_return = if (fraud and listing.hull_instance_id != .none)
         try gs.prepareMarketHullReturn(listing.hull_instance_id)
     else
         null;
     const hull_transfer = if (!fraud and listing.hull_instance_id != .none)
-        try gs.prepareHullTransfer(listing.hull_instance_id, .player, "market", .salvage)
+        try gs.prepareHullTransfer(listing.hull_instance_id, scope.hullOwner(), "market", .salvage)
     else
         null;
     var prepared_unit: ?GameState.PreparedUnit = null;
     var acquisition: ?GameState.PreparedHullAcquisition = null;
     if (!fraud) {
         var unit = try gs.prepareUnit(listing.item_key);
-        if (listing.condition) |cond| market.applyHullCondition(&unit.unit, cond, staged_rng.random(.market));
-        if (listing.hull_instance_id == .none) acquisition = try gs.prepareHullAcquisition(&unit.unit, "unknown");
+        unit.unit.outfit = scope.outfit;
+        if (listing.condition) |cond| market.applyHullCondition(&unit.unit, cond, staged_rng.random(scope.stream()));
+        if (listing.hull_instance_id == .none) acquisition = try gs.prepareHullAcquisition(&unit.unit, "unknown", scope.hullOwner());
         prepared_unit = unit;
     }
     const house_now = if (house_change) |change| change.value else 0;
     const pirate_now = if (pirate_change) |change| change.value else 0;
-    const log = if (fraud)
+    const log: ?state_mod.LogEntry = if (scope.quiet())
+        null
+    else if (fraud)
         try gs.prepareLog(.market, .{ .hq = hq }, "[black market] the fence vanished with {s} c-bills — no {s} (2d6 = {d}); {s} standing −{d} → {d}", .{ try types.moneyText(gs.allocator(), price), listing.item_key, roll, world.faction, tuning.market.black_market_standing_loss, house_now })
     else
         try gs.prepareLog(.market, .{ .hq = hq }, "[black market] {s} changed hands for {s} c-bills, no questions asked — {s} standing −1 → {d}, pirates +1 → {d}", .{ listing.item_key, try types.moneyText(gs.allocator(), price), world.faction, house_now, pirate_now });
 
-    gs.commitTreasuryPosting(posting);
+    commitPayment(gs, payment);
     gs.rng = staged_rng;
     _ = gs.market_listings.orderedRemove(index);
     if (house_change) |change| gs.commitStandingAdjustment(change);
     if (pirate_change) |change| gs.commitStandingAdjustment(change);
-    gs.commitLog(log);
+    if (log) |entry| gs.commitLog(entry);
     if (fraud) {
         if (hull_return) |prepared| gs.commitMarketHullReturn(prepared);
         return .{ .fraud = true };
@@ -1693,9 +1773,8 @@ fn buyDispersedListingAtHq(gs: *GameState, index: usize, listing: market.Listing
 
 /// An HQ's market board as the board rule reads it (`listingOnHqBoard`):
 /// the HQ, the world it stands on, its outfit, and whether it is its
-/// outfit's seat (`GameState.seatOf`). A board resolves from a stored HQ
-/// (`hqBoard`) or, for an HQ a pass has staged but not committed, from its
-/// planned values.
+/// outfit's seat (`GameState.seatOf`), resolved from a stored HQ
+/// (`hqBoard`), or for an id no HQ holds as `listingOnBoard` reads it.
 pub const Board = struct {
     hq: types.HqId,
     world_key: []const u8,
@@ -1729,13 +1808,21 @@ pub fn listingOnHqBoard(gs: *const GameState, listing: market.Listing, board: Bo
     return black_market.buyerEligible(gs, listing, buyer, day) and std.mem.eql(u8, board.world_key, listing.planet_key);
 }
 
-/// Whether a listing stands on a merc company's board: its HQ is another
-/// outfit's. Such a listing never reaches a player surface or purchase
-/// (docs/p5d-conflict-world-design.md R6b-D3); every player read and buy
-/// that walks listings without a board filter skips it. Pure.
-pub fn listingOnNpcBoard(gs: *const GameState, listing: market.Listing) bool {
+/// Whether a listing stands on the board of an outfit other than `outfit`:
+/// its HQ is another outfit's (docs/p5d-conflict-world-design.md R6b-D3).
+/// No buy for `outfit` takes it (`buyHullFor`). A world-less listing stands
+/// on no HQ's board. Pure.
+pub fn listingOnOtherOutfitBoard(gs: *const GameState, listing: market.Listing, outfit: types.Outfit) bool {
     const hq = gs.hqs.getPtr(listing.hq) orelse return false;
-    return !hq.ownedByPlayer();
+    return !std.meta.eql(hq.outfit, outfit);
+}
+
+/// Whether a listing stands on a merc company's board
+/// (`listingOnOtherOutfitBoard` of the player). Such a listing never
+/// reaches a player surface or purchase; every player read and buy that
+/// walks listings without a board filter skips it. Pure.
+pub fn listingOnNpcBoard(gs: *const GameState, listing: market.Listing) bool {
+    return listingOnOtherOutfitBoard(gs, listing, .player);
 }
 
 /// Whether a listing belongs to the selected buyer's market board: an HQ's
@@ -1766,29 +1853,26 @@ pub fn listingOnBoard(gs: *const GameState, listing: market.Listing, buyer: type
     }
 }
 
-/// Purchase an abstraction-path board hull into an HQ hangar. The prepared
-/// instance and provenance row make payment, listing removal, and identity one
+/// Purchase an abstraction-path board hull into an HQ hangar, in `scope`
+/// (`BuyScope`): a new hull instance of the buyer's, at the listing's
+/// condition rolled on the scope's stream. The prepared instance and
+/// provenance row make payment, listing removal, and identity one
 /// infallible commit.
-fn buyAbstractionHullAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, berth_kind: ?unit_mod.UnitKind) !BuyResult {
+fn buyAbstractionHullAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, berth_kind: ?unit_mod.UnitKind, scope: BuyScope) !BuyResult {
     var staged_rng = gs.rng;
     var prepared_unit = try gs.prepareUnit(listing.item_key);
-    if (listing.condition) |condition| market.applyHullCondition(&prepared_unit.unit, condition, staged_rng.random(.market));
-    const prepared_hull = try gs.prepareHullAcquisition(&prepared_unit.unit, "unknown");
-    const posting = try gs.prepareTreasuryPosting(.{ .hq = hq }, .{
-        .day = gs.clock.day_index,
-        .amount = -price,
-        .category = .unit_purchase,
-        .hq = hq,
-        .note = listing.item_key,
-    });
-    const log = try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{
+    prepared_unit.unit.outfit = scope.outfit;
+    if (listing.condition) |condition| market.applyHullCondition(&prepared_unit.unit, condition, staged_rng.random(scope.stream()));
+    const prepared_hull = try gs.prepareHullAcquisition(&prepared_unit.unit, "unknown", scope.hullOwner());
+    const payment = try preparePayment(gs, scope, hq, price, listing.item_key);
+    const log: ?state_mod.LogEntry = if (scope.quiet()) null else try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{
         listing.item_key,
         if (listing.condition) |condition| condition.label() else "new",
         price,
         if (berth_kind != null) " — berthed here" else "",
     });
 
-    gs.commitTreasuryPosting(posting);
+    commitPayment(gs, payment);
     gs.rng = staged_rng;
     const current = &gs.market_listings.items[index];
     if (listing.staple and current.quantity > 1) current.quantity -= 1 else _ = gs.market_listings.orderedRemove(index);
@@ -1796,7 +1880,7 @@ fn buyAbstractionHullAtHq(gs: *GameState, index: usize, listing: market.Listing,
     const bought = gs.unit(uid).?;
     _ = gs.commitHullAcquisition(bought, prepared_hull);
     if (berth_kind != null) bought.berth_hq = hq;
-    gs.commitLog(log);
+    if (log) |entry| gs.commitLog(entry);
     return .{ .unit = uid };
 }
 
@@ -1805,7 +1889,7 @@ fn buyContractWorldHull(gs: *GameState, index: usize, listing: market.Listing, p
     var prepared_unit = try gs.prepareUnit(listing.item_key);
     if (listing.condition) |condition| market.applyHullCondition(&prepared_unit.unit, condition, staged_rng.random(.market));
     const acquisition = if (listing.hull_instance_id == .none)
-        try gs.prepareHullAcquisition(&prepared_unit.unit, "unknown")
+        try gs.prepareHullAcquisition(&prepared_unit.unit, "unknown", .player)
     else
         null;
     const transfer = if (listing.hull_instance_id != .none)
@@ -1833,13 +1917,18 @@ fn buyContractWorldHull(gs: *GameState, index: usize, listing: market.Listing, p
     return .{ .unit = uid };
 }
 
-fn buyExistingHullAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, berth_kind: ?unit_mod.UnitKind) !BuyResult {
-    const prepared_unit = try gs.prepareUnit(listing.item_key);
-    const transfer = try gs.prepareHullTransfer(listing.hull_instance_id, .player, "market", .salvage);
-    const posting = try gs.prepareTreasuryPosting(.{ .hq = hq }, .{ .day = gs.clock.day_index, .amount = -price, .category = .unit_purchase, .hq = hq, .note = listing.item_key });
-    const log = try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{ listing.item_key, if (listing.condition) |condition| condition.label() else "new", price, if (berth_kind != null) " — berthed here" else "" });
+/// Purchase a hull-instance board listing (faction surplus, liquidation)
+/// into an HQ hangar, in `scope` (`BuyScope`): the existing instance moves
+/// from the market to the buyer with its transfer row, in the condition it
+/// carries.
+fn buyExistingHullAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, berth_kind: ?unit_mod.UnitKind, scope: BuyScope) !BuyResult {
+    var prepared_unit = try gs.prepareUnit(listing.item_key);
+    prepared_unit.unit.outfit = scope.outfit;
+    const transfer = try gs.prepareHullTransfer(listing.hull_instance_id, scope.hullOwner(), "market", .salvage);
+    const payment = try preparePayment(gs, scope, hq, price, listing.item_key);
+    const log: ?state_mod.LogEntry = if (scope.quiet()) null else try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{ listing.item_key, if (listing.condition) |condition| condition.label() else "new", price, if (berth_kind != null) " — berthed here" else "" });
 
-    gs.commitTreasuryPosting(posting);
+    commitPayment(gs, payment);
     const current = &gs.market_listings.items[index];
     if (listing.staple and current.quantity > 1) current.quantity -= 1 else _ = gs.market_listings.orderedRemove(index);
     const uid = gs.commitPreparedUnit(prepared_unit);
@@ -1847,118 +1936,125 @@ fn buyExistingHullAtHq(gs: *GameState, index: usize, listing: market.Listing, pr
     bought.hull_instance_id = listing.hull_instance_id;
     if (berth_kind != null) bought.berth_hq = hq;
     gs.commitHullTransfer(transfer);
-    gs.commitLog(log);
+    if (log) |entry| gs.commitLog(entry);
     return .{ .unit = uid };
 }
 
-/// Buy a listing from the selected market board.
+/// Buy a listing off a deployed company's contract world (ARCH §9.8): the
+/// company buys where it stands, from its local funds, at the player's
+/// quote (`listingPrice`), and the hull joins its pool there. Only the
+/// player's companies deploy. `NoSuchListing` while the company is not
+/// on station.
+fn buyListingOnContractWorld(gs: *GameState, index: usize, listing: market.Listing, co: types.ForceId) !BuyResult {
+    const c = gs.deploymentContract(co) orelse return error.NoSuchListing;
+    if (c.status != .active) return error.NoSuchListing;
+    const price = listingPrice(gs, listing, .player);
+    if (gs.treasuryBalance(.{ .company = co }) < price) return error.CompanyFundsShort;
+    if (listing.company != .none) {
+        if (listing.kind == .part) {
+            const stock = gs.stockMap(.{ .company = co }) orelse return error.NoSuchListing;
+            _ = std.math.add(u32, gs.stockCount(.{ .company = co }, listing.item_key), listing.quantity) catch return error.StockOverflow;
+            try stock.ensureUnusedCapacity(gs.allocator(), 1);
+            const posting = try gs.prepareTreasuryPosting(.{ .company = co }, .{
+                .day = gs.clock.day_index,
+                .amount = -price,
+                .category = .parts,
+                .company = co,
+                .contract = c.id,
+                .note = listing.item_key,
+            });
+            const log = try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[market] {s} bought {d} × {s} on {s} for {d} from local funds", .{
+                if (gs.force(co)) |f| f.name else "company", listing.quantity, listing.item_key, c.planet_key, price,
+            });
+            gs.commitTreasuryPosting(posting);
+            _ = gs.market_listings.orderedRemove(index);
+            try gs.addStock(.{ .company = co }, listing.item_key, listing.quantity);
+            gs.commitLog(log);
+            return .{};
+        }
+        return buyContractWorldHull(gs, index, listing, price, co, c);
+    }
+    const world = planet.find(listing.planet_key) orelse return error.NoSuchListing;
+    if (listing.hull_instance_id == .none) return error.NoSuchListing;
+    const bm = tuning.market;
+    var staged_rng = gs.rng;
+    const roll = staged_rng.roll2d6(.market);
+    const fraud = roll <= bm.black_market_fraud_target;
+    const posting = try gs.prepareTreasuryPosting(.{ .company = co }, .{
+        .day = gs.clock.day_index,
+        .amount = -price,
+        .category = .unit_purchase,
+        .company = co,
+        .contract = c.id,
+        .note = listing.item_key,
+    });
+    const house_change = if (!std.mem.eql(u8, world.faction, "PER"))
+        try gs.prepareStandingAdjustment(world.faction, if (fraud) -bm.black_market_standing_loss else -1)
+    else
+        null;
+    const pirate_change = if (fraud) null else try gs.prepareStandingAdjustment("PER", 1);
+    const hull_return = if (fraud)
+        try gs.prepareMarketHullReturn(listing.hull_instance_id)
+    else
+        null;
+    var prepared_unit: ?GameState.PreparedUnit = null;
+    const hull_transfer = if (!fraud)
+        try gs.prepareHullTransfer(listing.hull_instance_id, .player, "market", .salvage)
+    else
+        null;
+    if (!fraud) {
+        var unit = try gs.prepareUnit(listing.item_key);
+        if (listing.condition) |cond| market.applyHullCondition(&unit.unit, cond, staged_rng.random(.market));
+        prepared_unit = unit;
+        var forces = gs.forces.iterator();
+        while (forces.next()) |entry| if (entry.value_ptr.ownedByPlayer()) try entry.value_ptr.units.ensureUnusedCapacity(gs.allocator(), 1);
+    }
+    const house_now = if (house_change) |change| change.value else 0;
+    const pirate_now = if (pirate_change) |change| change.value else 0;
+    const log = if (fraud)
+        try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[black market] the fence vanished with {s} c-bills — no {s} (2d6 = {d}); {s} standing −{d} → {d}", .{ try types.moneyText(gs.allocator(), price), listing.item_key, roll, world.faction, bm.black_market_standing_loss, house_now })
+    else
+        try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[black market] {s} changed hands for {s} c-bills, no questions asked — {s} standing −1 → {d}, pirates +1 → {d}", .{ listing.item_key, try types.moneyText(gs.allocator(), price), world.faction, house_now, pirate_now });
+
+    // Every allocation and formatted entry is owned before money, the listing,
+    // standings, or the hull can change.
+    gs.commitTreasuryPosting(posting);
+    gs.rng = staged_rng;
+    _ = gs.market_listings.orderedRemove(index);
+    if (house_change) |change| gs.commitStandingAdjustment(change);
+    if (pirate_change) |change| gs.commitStandingAdjustment(change);
+    gs.commitLog(log);
+    if (fraud) {
+        if (hull_return) |prepared| gs.commitMarketHullReturn(prepared);
+        return .{ .fraud = true };
+    }
+    const uid = gs.commitPreparedUnit(prepared_unit.?);
+    const bought_co = gs.unit(uid).?;
+    bought_co.hull_instance_id = listing.hull_instance_id;
+    gs.commitHullTransfer(hull_transfer.?);
+    try toe.placeUnitInCompanyPool(gs, uid, co);
+    return .{ .unit = uid };
+}
+
+/// Buy a listing from the selected market board: an HQ's, in the scope of
+/// that HQ's outfit (`BuyScope`, `listingPrice`), or a deployed company's
+/// contract world (`buyListingOnContractWorld`). `NoSuchListing` for a
+/// listing the board does not show (`listingOnBoard`), with nothing
+/// consumed (rule 13).
 pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
     if (index >= gs.market_listings.items.len) return error.NoSuchListing;
     const listing = gs.market_listings.items[index];
     if (!listingOnBoard(gs, listing, buyer)) return error.NoSuchListing;
-    const price = types.applyBp(listing.price, gs.diff().purchase_bp); // difficulty
     const selected_hq = switch (buyer) {
         .hq => |hq| hq,
-        else => .none,
+        .company => |company| return buyListingOnContractWorld(gs, index, listing, company),
+        // No board shows a listing to the outfit depot.
+        .outfit => unreachable,
     };
-    const selected_company = switch (buyer) {
-        .company => |company| company,
-        else => .none,
-    };
-    if (listing.black_market and listing.planet_key.len > 0 and listing.hull_instance_id != .none and selected_hq != .none) {
-        return buyDispersedListingAtHq(gs, index, listing, price, selected_hq);
-    }
-    // The contract world's board: the company buys where it
-    // stands, from its local funds, and the hull joins it there.
-    if (selected_company != .none) {
-        const c = gs.deploymentContract(selected_company) orelse return error.NoSuchListing;
-        const co = selected_company;
-        if (c.status != .active) return error.NoSuchListing;
-        if (gs.treasuryBalance(.{ .company = co }) < price) return error.CompanyFundsShort;
-        if (listing.company != .none) {
-            if (listing.kind == .part) {
-                const stock = gs.stockMap(.{ .company = co }) orelse return error.NoSuchListing;
-                _ = std.math.add(u32, gs.stockCount(.{ .company = co }, listing.item_key), listing.quantity) catch return error.StockOverflow;
-                try stock.ensureUnusedCapacity(gs.allocator(), 1);
-                const posting = try gs.prepareTreasuryPosting(.{ .company = co }, .{
-                    .day = gs.clock.day_index,
-                    .amount = -price,
-                    .category = .parts,
-                    .company = co,
-                    .contract = c.id,
-                    .note = listing.item_key,
-                });
-                const log = try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[market] {s} bought {d} × {s} on {s} for {d} from local funds", .{
-                    if (gs.force(co)) |f| f.name else "company", listing.quantity, listing.item_key, c.planet_key, price,
-                });
-                gs.commitTreasuryPosting(posting);
-                _ = gs.market_listings.orderedRemove(index);
-                try gs.addStock(.{ .company = co }, listing.item_key, listing.quantity);
-                gs.commitLog(log);
-                return .{};
-            }
-            return buyContractWorldHull(gs, index, listing, price, co, c);
-        }
-        const world = planet.find(listing.planet_key) orelse return error.NoSuchListing;
-        if (listing.hull_instance_id == .none) return error.NoSuchListing;
-        const bm = tuning.market;
-        var staged_rng = gs.rng;
-        const roll = staged_rng.roll2d6(.market);
-        const fraud = roll <= bm.black_market_fraud_target;
-        const posting = try gs.prepareTreasuryPosting(.{ .company = co }, .{
-            .day = gs.clock.day_index,
-            .amount = -price,
-            .category = .unit_purchase,
-            .company = co,
-            .contract = c.id,
-            .note = listing.item_key,
-        });
-        const house_change = if (!std.mem.eql(u8, world.faction, "PER"))
-            try gs.prepareStandingAdjustment(world.faction, if (fraud) -bm.black_market_standing_loss else -1)
-        else
-            null;
-        const pirate_change = if (fraud) null else try gs.prepareStandingAdjustment("PER", 1);
-        const hull_return = if (fraud)
-            try gs.prepareMarketHullReturn(listing.hull_instance_id)
-        else
-            null;
-        var prepared_unit: ?GameState.PreparedUnit = null;
-        const hull_transfer = if (!fraud)
-            try gs.prepareHullTransfer(listing.hull_instance_id, .player, "market", .salvage)
-        else
-            null;
-        if (!fraud) {
-            var unit = try gs.prepareUnit(listing.item_key);
-            if (listing.condition) |cond| market.applyHullCondition(&unit.unit, cond, staged_rng.random(.market));
-            prepared_unit = unit;
-            var forces = gs.forces.iterator();
-            while (forces.next()) |entry| if (entry.value_ptr.ownedByPlayer()) try entry.value_ptr.units.ensureUnusedCapacity(gs.allocator(), 1);
-        }
-        const house_now = if (house_change) |change| change.value else 0;
-        const pirate_now = if (pirate_change) |change| change.value else 0;
-        const log = if (fraud)
-            try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[black market] the fence vanished with {s} c-bills — no {s} (2d6 = {d}); {s} standing −{d} → {d}", .{ try types.moneyText(gs.allocator(), price), listing.item_key, roll, world.faction, bm.black_market_standing_loss, house_now })
-        else
-            try gs.prepareLog(.market, .{ .company = co, .contract = c.id }, "[black market] {s} changed hands for {s} c-bills, no questions asked — {s} standing −1 → {d}, pirates +1 → {d}", .{ listing.item_key, try types.moneyText(gs.allocator(), price), world.faction, house_now, pirate_now });
-
-        // Every allocation and formatted entry is owned before money, the listing,
-        // standings, or the hull can change.
-        gs.commitTreasuryPosting(posting);
-        gs.rng = staged_rng;
-        _ = gs.market_listings.orderedRemove(index);
-        if (house_change) |change| gs.commitStandingAdjustment(change);
-        if (pirate_change) |change| gs.commitStandingAdjustment(change);
-        gs.commitLog(log);
-        if (fraud) {
-            if (hull_return) |prepared| gs.commitMarketHullReturn(prepared);
-            return .{ .fraud = true };
-        }
-        const uid = gs.commitPreparedUnit(prepared_unit.?);
-        const bought_co = gs.unit(uid).?;
-        bought_co.hull_instance_id = listing.hull_instance_id;
-        gs.commitHullTransfer(hull_transfer.?);
-        try toe.placeUnitInCompanyPool(gs, uid, co);
-        return .{ .unit = uid };
+    const scope = BuyScope.ofHq(gs, selected_hq);
+    const price = listingPrice(gs, listing, scope.outfit);
+    if (listing.black_market and listing.planet_key.len > 0 and listing.hull_instance_id != .none) {
+        return buyDispersedListingAtHq(gs, index, listing, price, selected_hq, scope);
     }
     // The board's own HQ pays and receives.
     const hq_id = selected_hq;
@@ -1973,19 +2069,22 @@ pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
     };
     if (gs.treasuryBalance(.{ .hq = hq_id }) < price) return error.HqTreasuryShort;
     if (listing.kind == .unit and !listing.black_market and listing.hull_instance_id == .none) {
-        return buyAbstractionHullAtHq(gs, index, listing, price, hq_id, berth_kind);
+        return buyAbstractionHullAtHq(gs, index, listing, price, hq_id, berth_kind, scope);
     }
     if (listing.kind == .unit and !listing.black_market and listing.hull_instance_id != .none) {
-        return buyExistingHullAtHq(gs, index, listing, price, hq_id, berth_kind);
+        return buyExistingHullAtHq(gs, index, listing, price, hq_id, berth_kind, scope);
     }
     if (listing.kind == .unit and listing.black_market) {
-        if (listing.planet_key.len > 0) return buyDispersedListingAtHq(gs, index, listing, price, hq_id);
+        if (listing.planet_key.len > 0) return buyDispersedListingAtHq(gs, index, listing, price, hq_id, scope);
         const hq = gs.hqs.getPtr(hq_id) orelse return error.UnknownHq;
         const world = planet.find(hq.planet_key) orelse return error.NoSuchListing;
         var local_listing = listing;
         local_listing.planet_key = world.key;
-        return buyDispersedListingAtHq(gs, index, local_listing, price, hq_id);
+        return buyDispersedListingAtHq(gs, index, local_listing, price, hq_id, scope);
     }
+    // A merc company buys hulls alone (`buyHullFor`), so every listing
+    // left here is the player's buy.
+    std.debug.assert(!scope.quiet());
     try treasury.debit(gs, .{ .hq = hq_id }, .{
         .day = gs.clock.day_index,
         .amount = -price,
@@ -2071,23 +2170,33 @@ pub fn hullDeliveryDays(board_world: *const planet.Planet, home_world: *const pl
     return logistics.deliveryDays(board_world, home_world);
 }
 
-/// Buy a hull listing for a specific company. A listing on a merc
-/// company's board (`listingOnNpcBoard`) is `NoSuchListing`, with nothing
-/// consumed (rule 13).
+/// Buy a hull listing for company force `company` of any outfit, by
+/// `buyListing` at its board's HQ in that outfit's scope (`BuyScope`;
+/// docs/p5d-conflict-world-design.md §L principle 3, R9a): its own HQ's
+/// listing, or a world-less or dispersed one at its outfit's seat
+/// (`GameState.seatOf`), whose HQ pays. A listing on another outfit's board
+/// (`listingOnOtherOutfitBoard`) is `NoSuchListing`, with nothing consumed
+/// (rule 13). A hull bought on its home HQ's world joins at once, in
+/// `lance` when that lance has room, else by `toe.placeUnitInCompany`; one
+/// bought elsewhere travels `hullDeliveryDays`. A defrauded buy returns
+/// `fraud` and no unit. Only the player's buy writes its `[raise]` line; a
+/// merc company's is quiet (R9-D4).
 pub fn buyHullFor(gs: *GameState, listing: usize, company: types.ForceId, lance: types.ForceId) !BuyResult {
     const dest = gs.force(company) orelse return error.UnknownForce;
     if (dest.echelon != .company) return error.NotACompany;
     if (listing >= gs.market_listings.items.len) return error.NoSuchListing;
     const l = gs.market_listings.items[listing];
     if (l.kind != .unit or l.company != .none) return error.NoSuchListing;
-    if (listingOnNpcBoard(gs, l)) return error.NoSuchListing;
-    const board_hq: types.HqId = if (l.hq != .none) l.hq else gs.seat();
+    if (listingOnOtherOutfitBoard(gs, l, dest.outfit)) return error.NoSuchListing;
+    const board_hq: types.HqId = if (l.hq != .none) l.hq else gs.seatOf(dest.outfit);
     const home = gs.homeHqFor(company);
     const from = if (gs.hqs.getPtr(board_hq)) |h| planet.find(h.planet_key) else null;
     const to = if (gs.hqs.getPtr(home)) |h| planet.find(h.planet_key) else null;
     const days: u32 = if (from != null and to != null) hullDeliveryDays(from.?, to.?) else 0;
     const lance_ok = if (gs.force(lance)) |lf| (gs.companyOf(lance) == company and (lf.echelon != .lance or lf.units.items.len < force_mod.lance_size)) else false;
-    const raise_log = if (days == 0)
+    const raise_log: ?state_mod.LogEntry = if (dest.outfit != .player)
+        null
+    else if (days == 0)
         try gs.prepareLog(.market, .{ .company = company }, "[raise] {s} #{d} joins {s}", .{ l.item_key, gs.next_unit_id, dest.name })
     else
         try gs.prepareLog(.market, .{ .company = company }, "[raise] {s} #{d} bought at {s} — {d} days to {s}", .{ l.item_key, gs.next_unit_id, gs.hqs.getPtr(board_hq).?.name, days, dest.name });
@@ -2113,7 +2222,7 @@ pub fn buyHullFor(gs: *GameState, listing: usize, company: types.ForceId, lance:
         u.status = .in_transit;
         gs.unit_transfers.appendAssumeCapacity(.{ .unit = uid, .to_company = company, .eta_day = gs.clock.day_index + days });
     }
-    gs.commitLog(raise_log);
+    if (raise_log) |entry| gs.commitLog(entry);
     return .{ .unit = uid, .eta_days = days };
 }
 

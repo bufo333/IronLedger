@@ -8093,8 +8093,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 17085146904362029322), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 8001991610741758544), hash_before);
+    try std.testing.expectEqual(@as(u64, 15009631524049671901), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 16602324848578853295), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -8522,8 +8522,8 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // service requires available, physically local technicians and local pool
     // teams (docs/p2-artillery-operations-design.md,
     // Condition, maintenance, repairs and shared hours).
-    try std.testing.expectEqual(@as(u64, 17085146904362029322), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 8001991610741758544), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 15009631524049671901), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 16602324848578853295), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -10997,9 +10997,7 @@ test "a replacement company that bought nothing keeps its empty skeleton across 
     defer gs.deinit();
     _ = try foundCampaignForTest(&gs, "T", .LC, .line_officer);
     gs.market_listings.clearRetainingCapacity();
-    var rng = gs.rng;
-    const spawned = try @import("../sim/merc_lifecycle.zig").spawnReplacementCompany(&gs, gs.allocator(), 0, &rng);
-    gs.rng = rng;
+    const spawned = try @import("../sim/merc_lifecycle.zig").spawnReplacementCompany(&gs);
     try std.testing.expectEqual(@as(usize, 0), (try @import("../sim/rivals.zig").mercCompanyHullsForTest(&gs, gs.allocator(), spawned)).len);
     try std.testing.expect(@import("../sim/rivals.zig").mercCompanyForce(&gs, spawned) != null);
     const before = digest.stateHash(&gs);

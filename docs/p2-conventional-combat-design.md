@@ -111,9 +111,12 @@ mechbay repair: structural repair, rebuilds and component fabrication in
 the company's own base HQ's bay by the player's bay owners, its write-offs
 by `hq_ops.beyondEconomicalRepair` (`rivals.mercCompanyDepotPass`; R8).
 
-`sim/merc_lifecycle.zig` owns the delivered selector. It derives logical slots
-from the hull pool: active meks meet the named mek target, vehicles occupy only
-otherwise open line slots, and fighters occupy only the bounded air reserve.
+`rivals.mercCompanyHullPick` owns the delivered selector, and every pick is
+bought by the player's buy owner (`contract_market.buyHullFor`;
+docs/p5d-conflict-world-design.md R9a). It derives logical slots from the
+company's owned hulls: active meks meet the named mek target, vehicles occupy
+only otherwise open line slots, and fighters occupy only the bounded air
+reserve.
 `tuning.generation.merc_company_air_reserve_lances` is one lance // TUNE,
 because this design authorizes an air reserve without supplying an NPC air-lance
 count. Candidate traversal is market-board insertion order; accepted purchases

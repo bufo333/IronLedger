@@ -24,6 +24,7 @@ const hq_mod = @import("../domain/hq.zig");
 const planet = @import("../domain/planet.zig");
 const hq_ops = @import("hq_ops.zig");
 const held_hulls = @import("held_hulls.zig");
+const contract_market = @import("contract_market.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -516,6 +517,50 @@ pub fn mercCompanyNeedsHull(band: *const merc_band.Band, counts: MercHullCounts,
         .aerospace => counts.aerospace < air_target,
         else => false,
     };
+}
+
+/// The kinds a merc company buys, in the order its policy wants them
+/// (`mercCompanyHullPick`).
+const hull_pick_order = [_]unit.UnitKind{ .mek, .vehicle, .aerospace };
+
+/// Single owner of a merc company's hull-buying policy: which listings it may
+/// buy next, the choice the player makes by hand
+/// (docs/p5d-conflict-world-design.md §L principle 5, R9a, R9-D1;
+/// docs/p2-conventional-combat-design.md §NPC Policy). The wanted kind is
+/// the first of mek, vehicle, aerospace it still needs
+/// (`mercCompanyNeedsHull` on `mercCompanyHullCounts`), falling through to
+/// the next needed kind while no listing of the wanted one qualifies. A
+/// candidate is a unit listing of a known chassis of that kind, available
+/// on `day`, that its base HQ's board shows (`contract_market.listingOnHqBoard`:
+/// its own lot, world-less surplus and liquidation at its seat, a dispersed
+/// black-market listing on its own world), conventionally eligible
+/// (`chassis.conventionalMarketEligible`) unless a mek, and whose quote
+/// (`contract_market.listingPrice`) its base HQ's funds cover. Returns the
+/// candidates' indices into `gs.market_listings` in board order, from
+/// `alloc`; empty when it needs nothing or nothing qualifies. Draws nothing
+/// and changes nothing. `CorruptSave` for an unknown company or band or no
+/// base HQ.
+pub fn mercCompanyHullPick(alloc: std.mem.Allocator, gs: *GameState, id: types.MercCompanyId, day: u32) ![]const usize {
+    const company = gs.merc_companies.get(id) orelse return error.CorruptSave;
+    const band = try mercCompanyBand(company);
+    const board = contract_market.hqBoard(gs, mercCompanyBaseHq(gs, id) orelse return error.CorruptSave).?;
+    const funds = try mercCompanyFunds(gs, id);
+    const counts = mercCompanyHullCounts(gs, id);
+    var candidates: std.ArrayListUnmanaged(usize) = .empty;
+    for (hull_pick_order) |kind| {
+        if (!mercCompanyNeedsHull(band, counts, kind)) continue;
+        for (gs.market_listings.items, 0..) |listing, i| {
+            if (listing.kind != .unit or listing.available_after > day) continue;
+            const chassis = chassis_mod.find(listing.item_key) orelse continue;
+            if (chassis.kind != kind) continue;
+            if (kind != .mek and !chassis_mod.conventionalMarketEligible(chassis, gs.clock.date.year)) continue;
+            if (!contract_market.listingOnHqBoard(gs, listing, board, day)) continue;
+            if (contract_market.listingPrice(gs, listing, board.outfit) > funds) continue;
+            try candidates.append(alloc, i);
+        }
+        if (candidates.items.len > 0) break;
+    }
+    return candidates.toOwnedSlice(alloc);
 }
 
 /// Named outcome→delta owner for operation resolution (P4i, rule 20).

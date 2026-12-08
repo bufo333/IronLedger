@@ -349,6 +349,13 @@ player.
 
 **Owner:** `src/sim/black_market.zig` — `runNpcBlackMarketDraw`
 
+**Changed by P5d R9a** (docs/p5d-conflict-world-design.md R9-D3): the draw
+is the pirates' alone. A merc company's black-market buy is one of its
+monthly lifecycle buys through the player's buy owner: the player's
+dispersed buy of a listing on its own world, at the listing price, with the
+fence's fraud roll on `.rivals` and no standing change. The doc comment
+below records the P3f.3 and P5d.4a shape.
+
 ```zig
 /// Monthly NPC consumption of dispersed black-market listings (shipped P3f.3).
 /// Called from tick.zig runMarkets on gs.clock.date.day == 1, after
@@ -396,9 +403,11 @@ The day-one order inside `runMarkets` is fixed:
 
 1. Existing `contract_market.refresh` and `refreshListings` refresh contract and site listings.
 2. `faction_surplus.runMonthly` generates new faction/market listings.
-3. `runNpcBlackMarketDraw` lets NPC buyers consume eligible dispersed listings.
+3. `runNpcBlackMarketDraw` lets the pirates consume eligible dispersed
+   listings (merc companies buy theirs in step 5 since P5d R9a).
 4. `runPirateReplenishment` mints pirate trickle hulls.
-5. `runMercLifecycle` sees the month's refreshed listings and pirate trickle.
+5. `runMercLifecycle` sees the month's refreshed listings and pirate trickle;
+   its buys include each merc company's black-market buys.
 
 This order is documented here so any reordering is caught by the determinism
 tests.

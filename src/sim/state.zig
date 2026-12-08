@@ -1254,15 +1254,20 @@ pub const GameState = struct {
         });
     }
 
-    /// A new player-owned hull and its first provenance interval, prepared so a
-    /// compound purchase can commit its unit, instance, and history without allocation.
+    /// A new hull and its first provenance interval, prepared so a compound
+    /// purchase can commit its unit, instance, and history without allocation.
     pub const PreparedHullAcquisition = struct {
         instance: hull_instance_mod.HullInstance,
         history: hull_instance_mod.HullOwnershipHistory,
     };
 
-    pub fn prepareHullAcquisition(self: *GameState, u: *const unit_mod.Unit, prior_owner_key: []const u8) !PreparedHullAcquisition {
+    /// Prepare a new hull instance of `u`'s chassis and loadout owned by
+    /// `owner`, under the next hull instance id, with its `.purchase`
+    /// interval naming `prior_owner_key`. `HullInstanceIdExhausted` when no
+    /// id is left. Changes no campaign value.
+    pub fn prepareHullAcquisition(self: *GameState, u: *const unit_mod.Unit, prior_owner_key: []const u8, owner: hull_instance_mod.HullOwner) !PreparedHullAcquisition {
         const design = chassis_mod.find(u.chassis_key) orelse return error.UnknownChassis;
+        if (self.next_hull_instance_id == std.math.maxInt(u32)) return error.HullInstanceIdExhausted;
         try self.hull_instances.ensureUnusedCapacity(self.allocator(), 1);
         try self.hull_ownership_history.ensureUnusedCapacity(self.allocator(), 1);
         var instance: hull_instance_mod.HullInstance = .{
@@ -1270,7 +1275,7 @@ pub const GameState = struct {
             .base_key = u.chassis_key,
             .status = .active,
             .intro_year = design.intro_year,
-            .owner = .player,
+            .owner = owner,
         };
         for (u.slots.items) |slot| try instance.loadout.append(self.allocator(), .{ .part_key = slot.part_key });
         return .{

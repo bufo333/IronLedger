@@ -241,11 +241,23 @@ A package has one primary invariant or subsystem outcome.
   `.rivals` and write no log line; a dissolved company's base loses its bay
   jobs and keeps its stock; schema v85 with a chained v71–v84 → v85
   migration that changes no row.
-- [ ] P5d R9 NPC procurement parity: meks and parts bought through the
-  player's listing and part-order owners at the company's HQ or site, chosen
-  by band policy and spare and component demand. Needs R6b.2 and R8.
+- [x] P5d R9a NPC hull procurement: every merc company hull buy — the
+  monthly fill-to-line buy, a replacement's founding buy and every
+  black-market buy — is the player's buy owner (`buyHullFor` → `buyListing`)
+  at its base HQ in its outfit's buy scope: the listing price, a quiet funds
+  debit with no ledger row or line, the listing's condition and the fence's
+  fraud rolled on `.rivals`, no standing change; NPC policy
+  (`rivals.mercCompanyHullPick`) picks only the listing, its own lot's meks
+  included; the world-less surplus is one market; the monthly pass runs
+  dissolutions and foundings, then buys in id order, then understrength
+  records and the crew pass; the private NPC buy staging and the merc
+  black-market draw are gone, the pirates' draw unchanged; no schema step.
+- [ ] P5d R9b NPC parts procurement: field spares and short components
+  bought by the player's board part buy and `sites.orderPart` at the
+  company's base, chosen by `spareDemand` and `componentDemand`, quiet
+  deliveries, schema v86. Needs R9a.
 - [ ] P5d R10 NPC sale parity: every NPC sale, liquidation included, through
-  the player's sale owner at real condition. Needs R9.
+  the player's sale owner at real condition. Needs R9b.
 - [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
   company forces as contracts under the player's acceptance, travel, pay and
   release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6b.2 and P5.

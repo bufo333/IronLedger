@@ -642,10 +642,10 @@ fn runMarkets(gs: *GameState) !void {
     if (gs.clock.date.day != 1) return;
     try contract_market.refreshListings(gs);
     try faction_surplus.runMonthly(gs);
-    // Order is part of the spec: new faction listings first, then NPC consumption, then pirate trickle.
-    try black_market.runNpcBlackMarketDraw(gs); // NPC buyers consume dispersed listings before the player board
+    // Order is part of the spec: new faction listings first, then the pirates' draw, then pirate trickle.
+    try black_market.runNpcBlackMarketDraw(gs); // the pirates consume dispersed listings before the player board
     try black_market.runPirateReplenishment(gs); // pirate pool monthly trickle (independent of market)
-    // Lifecycle runs last so it sees the month's fresh listings and pirate trickle.
+    // Lifecycle runs last so its buys see the month's fresh listings.
     try merc_lifecycle.runMercLifecycle(gs);
 }
 

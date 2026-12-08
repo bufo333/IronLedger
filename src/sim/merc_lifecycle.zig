@@ -34,6 +34,7 @@ const personnel = @import("personnel.zig");
 const crew = @import("crew.zig");
 const hq_mod = @import("../domain/hq.zig");
 const hq_ops = @import("hq_ops.zig");
+const campaign_backup = @import("campaign_backup.zig");
 const state_mod = @import("state.zig");
 const GameState = state_mod.GameState;
 
@@ -70,7 +71,7 @@ pub fn liquidateMercCompany(
         .cause = cause,
         .listings = listings,
     } }};
-    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, .{ .listing = next_listing_id, .merc_company = gs.next_merc_company_id, .hull_instance = gs.next_hull_instance_id, .hq = gs.next_hq_id }, day);
+    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, .{ .listing = next_listing_id, .merc_company = gs.next_merc_company_id, .hq = gs.next_hq_id }, day);
     var crew_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer crew_arena.deinit();
     // No company is crewed, so the copy draws nothing.
@@ -85,130 +86,76 @@ pub fn liquidateMercCompany(
     gs.commitLogBatch(log);
 }
 
-/// Single owner of "buy eligible hulls toward full strength" (rule 20/76).
-/// Uses the same purchase plan and staged lifecycle commit as replacement spawn
-/// and the monthly `runMercLifecycle` tick.
-///
-/// The selector maintains a mek target, temporary vehicle line substitutions,
-/// and a bounded aerospace reserve from eligible market listings the board
-/// rule gives its base HQ (`contract_market.listingOnHqBoard`). It returns
-/// without a draw when no affordable candidate on that board can fill the
-/// next slot. Each bought hull reaches the company by the player's delivery,
-/// zero days from its own board, and becomes a pristine `.ready` unit of the
-/// company the same day,
-/// placed by `toe.placementDestination` in purchase order, its price comes
-/// off its base HQ's funds (`rivals.mercCompanyFunds`), and the company
-/// hires to its manning table and its base HQ's desks and reseats
-/// (`prepareCrews`).
-///
-/// Does NOT write `gs.rng` — the caller commits the rng copy.
-/// Failure-atomic (rules 7, 11-13).
-pub fn buyHullsForCompany(
-    gs: *GameState,
-    alloc: std.mem.Allocator,
-    company_id: types.MercCompanyId,
-    day: u32,
-    rng: *rng_mod.Rng,
-) !void {
-    const company = gs.merc_companies.get(company_id) orelse return;
-    var scratch_arena = std.heap.ArenaAllocator.init(alloc);
-    defer scratch_arena.deinit();
-    const scratch = scratch_arena.allocator();
-    var listings = std.ArrayListUnmanaged(PlannedListing).empty;
-    try listings.ensureTotalCapacity(scratch, gs.market_listings.items.len);
-    for (gs.market_listings.items) |listing| listings.appendAssumeCapacity(.{ .listing = listing });
-
-    var planned_company = try plannedCompany(gs, company_id, company);
-    var rng_copy = rng.*;
-    var next_hull_instance_id = gs.next_hull_instance_id;
-    const buy = try planBuy(scratch, gs, &listings, &planned_company, day, &rng_copy, &next_hull_instance_id);
-    if (buy.purchases.len == 0) {
-        rng.* = rng_copy;
-        return;
-    }
-
-    const transaction_arena = try gs.lifecycleArena();
-    errdefer gs.discardLifecycleArena(transaction_arena);
-    const transaction_alloc = transaction_arena.arena.allocator();
-    const actions = [_]LifecycleAction{.{ .buy = buy }};
-    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, .{ .listing = gs.next_listing_id, .merc_company = gs.next_merc_company_id, .hull_instance = next_hull_instance_id, .hq = gs.next_hq_id }, day);
-    const crews = try prepareCrews(gs, scratch, transaction_alloc, stagedHoldings(&stage), &rng_copy, &.{company_id}, &.{});
-    const people = try stagePeople(gs, transaction_alloc, crews.hires.len);
-    gs.people = people;
-    gs.replaceLifecycleArena(transaction_arena);
-    commitLifecycleStage(gs, stage);
-    commitCrews(gs, crews);
-    rng.* = rng_copy;
+/// Single owner of "buy a merc company's hulls toward full strength"
+/// outside the monthly pass (rule 20/76), on the campaign day: its buys
+/// through the player's buy owner (`buyCompanyHulls`), then, when it bought
+/// any, its crew pass (`prepareCrews`: it hires to its manning table and
+/// its base HQ's desks and reseats). Commits its draws to `gs.rng`; with
+/// nothing to buy it draws nothing and changes nothing. An unknown company
+/// does nothing. Failure-atomic (rules 11-13): a failure restores the
+/// campaign from a backup taken first (`campaign_backup`), so nothing
+/// changes.
+pub fn buyHullsForCompany(gs: *GameState, company_id: types.MercCompanyId) !void {
+    if (!gs.merc_companies.contains(company_id)) return;
+    var backup = try campaign_backup.take(gs);
+    buyAndCrew(gs, company_id) catch |err| {
+        campaign_backup.restore(gs, backup);
+        return err;
+    };
+    campaign_backup.discard(&backup);
 }
 
-/// Single owner of replacement merc company spawn (rule 20/76).
-/// Draws the next archetype, hiring faction and identity in the same order
-/// as `seedMercCompanies`, then its base world (`rivals.drawMercCompanyBase`,
-/// on `.rivals`) before its founding buy, which buys off the board of its
-/// base HQ as staged: world-less listings, and a dispersed black-market
-/// listing on its world (`contract_market.listingOnHqBoard`). Its base HQ
-/// (`rivals.prepareMercCompanyBaseHq`) stands there under the next HQ id
-/// and holds its band's capital less the buy (R6b-D4). Its `ready_day` is
-/// `day`. Its logo is
-/// `merc_identity.firstUnusedLogo`: the first catalog key no company, active
-/// or dissolved, has ever held and never the player's reserved
-/// `player_logo_key`, or `""` once the catalog is used up.
-/// Its name is `merc_identity.unitName`, distinct from every company's name.
-/// It is founded at `merc_band.replacementBand` with that band's capital
-/// (docs/p5d-conflict-world-design.md §L8) and uses
-/// the shared purchase plan to form the hull pool from market supply. Its
-/// `understrength_since` is `day` when that buy leaves it below its line,
-/// else null. The company holds its skeleton (`toe.npcCompanySkeleton`),
-/// empty when nothing was bought, hires its crews and its base HQ's desks
-/// (`prepareCrews`), and its founding is logged. Planning and the
-/// taken-name list use an arena over `gs.scratch()`, released on return
-/// (rule 78); `alloc` is unused.
-///
-/// Does NOT write `gs.rng` — the caller commits the rng copy.
-pub fn spawnReplacementCompany(
-    gs: *GameState,
-    alloc: std.mem.Allocator,
-    day: u32,
-    rng: *rng_mod.Rng,
-) !types.MercCompanyId {
-    _ = alloc;
+fn buyAndCrew(gs: *GameState, company_id: types.MercCompanyId) !void {
+    var scratch_arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer scratch_arena.deinit();
+    const day = gs.clock.day_index;
+    if (try buyCompanyHulls(gs, company_id, day) == 0) return;
+    try commitCrewPass(gs, scratch_arena.allocator(), day, .{ .crewed = &.{company_id} });
+}
+
+/// Single owner of replacement merc company spawn (rule 20/76) outside the
+/// monthly pass, on the campaign day: its founding (`planReplacement`),
+/// committed with its log line, then its founding buy (`buyCompanyHulls`),
+/// then its `understrength_since` and crew pass (`commitCrewPass`). Returns
+/// its id.
+/// Commits its draws to `gs.rng`. Planning uses an arena over
+/// `gs.scratch()`, released on return (rule 78). Failure-atomic (rules
+/// 11-13): a failure restores the campaign from a backup taken first
+/// (`campaign_backup`), so no company, HQ or id is left behind.
+pub fn spawnReplacementCompany(gs: *GameState) !types.MercCompanyId {
+    var backup = try campaign_backup.take(gs);
+    const id = foundAndBuy(gs) catch |err| {
+        campaign_backup.restore(gs, backup);
+        return err;
+    };
+    campaign_backup.discard(&backup);
+    return id;
+}
+
+fn foundAndBuy(gs: *GameState) !types.MercCompanyId {
     var scratch_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer scratch_arena.deinit();
     const scratch = scratch_arena.allocator();
-    var listings = std.ArrayListUnmanaged(PlannedListing).empty;
-    try listings.ensureTotalCapacity(scratch, gs.market_listings.items.len);
-    for (gs.market_listings.items) |listing| listings.appendAssumeCapacity(.{ .listing = listing });
-    var companies = std.ArrayListUnmanaged(PlannedCompany).empty;
-    try companies.ensureTotalCapacity(scratch, gs.merc_companies.count() + 1);
-    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
-        companies.appendAssumeCapacity(try plannedCompany(gs, id, company));
-    }
-
-    var rng_copy = rng.*;
-    var next = Counters{ .listing = gs.next_listing_id, .merc_company = gs.next_merc_company_id, .hull_instance = gs.next_hull_instance_id, .hq = gs.next_hq_id };
-    const replacement = try planReplacement(scratch, gs, &companies, &listings, day, &rng_copy, &next);
-    const transaction_arena = try gs.lifecycleArena();
-    errdefer gs.discardLifecycleArena(transaction_arena);
-    const transaction_alloc = transaction_arena.arena.allocator();
-    var actions = [_]LifecycleAction{.{ .spawn = replacement }};
-    try allocateReplacementNames(transaction_alloc, scratch, gs, &actions);
-    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, next, day);
-    const crews = try prepareCrews(gs, scratch, transaction_alloc, stagedHoldings(&stage), &rng_copy, &.{replacement.company.id}, &.{});
-    const people = try stagePeople(gs, transaction_alloc, crews.hires.len);
-    const log = try prepareLifecycleLog(gs, transaction_alloc, &actions);
-    gs.people = people;
-    gs.replaceLifecycleArena(transaction_arena);
-    commitLifecycleStage(gs, stage);
-    commitCrews(gs, crews);
-    gs.commitLogBatch(log);
-    rng.* = rng_copy;
-    return replacement.company.id;
+    const day = gs.clock.day_index;
+    var held = try heldLogos(scratch, gs);
+    var rng = gs.rng;
+    var next = campaignCounters(gs);
+    var actions = [_]LifecycleAction{.{ .spawn = try planReplacement(scratch, gs, &held, day, &rng, &next) }};
+    try commitLifecycle(gs, scratch, &actions, next, day, rng, null);
+    const id = actions[0].spawn.company.id;
+    _ = try buyCompanyHulls(gs, id, day);
+    try commitCrewPass(gs, scratch, day, .{ .judged = &.{id}, .crewed = &.{id} });
+    return id;
 }
 
-const PlannedListing = struct {
-    listing: market.Listing,
-    available: bool = true,
-};
+/// Every company's logo key, dissolved ones included, into `alloc`: the
+/// keys a replacement's logo must avoid (`merc_identity.firstUnusedLogo`).
+fn heldLogos(alloc: std.mem.Allocator, gs: *const GameState) !std.ArrayListUnmanaged([]const u8) {
+    var held: std.ArrayListUnmanaged([]const u8) = .empty;
+    try held.ensureTotalCapacity(alloc, gs.merc_companies.count());
+    for (gs.merc_companies.values()) |company| held.appendAssumeCapacity(company.logo_key);
+    return held;
+}
 
 /// The faction that sells a liquidated company's hulls, named by each hull's
 /// new open ownership interval: the company's own
@@ -217,56 +164,14 @@ fn liquidationSeller(company: merc_company_mod.MercCompany) []const u8 {
     return company.faction_key;
 }
 
-const PlannedCompany = struct {
-    id: types.MercCompanyId,
-    band: *const merc_band.Band,
-    /// The company's base world (`rivals.mercCompanyBaseWorld`).
-    base: *const planet.Planet,
-    /// The company's base HQ (`rivals.mercCompanyBaseHq`), its seat, whose
-    /// board it buys from and whose funds pay for its buys.
-    hq: types.HqId,
-    /// Its base HQ's funds as the plan spends them.
-    funds: types.CBills,
-    counts: rivals.MercHullCounts,
-    dissolved_day: u32,
-    logo_key: []const u8,
-};
-
-/// A stored company's planning record. `CorruptSave` for an unknown band, no
-/// base HQ or a base on no world (rule 1).
-fn plannedCompany(gs: *GameState, id: types.MercCompanyId, company: merc_company_mod.MercCompany) error{CorruptSave}!PlannedCompany {
-    return .{
-        .id = id,
-        .band = try rivals.mercCompanyBand(company),
-        .base = try rivals.mercCompanyBaseWorld(gs, id),
-        .hq = rivals.mercCompanyBaseHq(gs, id) orelse return error.CorruptSave,
-        .funds = try rivals.mercCompanyFunds(gs, id),
-        .counts = rivals.mercCompanyHullCounts(gs, id),
-        .dissolved_day = company.dissolved_day,
-        .logo_key = company.logo_key,
-    };
-}
-
 /// The id counters a lifecycle operation stages: each the next id its
 /// creations take.
-const Counters = struct { listing: u32, merc_company: u32, hull_instance: u32, hq: u32 };
+const Counters = struct { listing: u32, merc_company: u32, hq: u32 };
 
-const PurchaseAcquisition = union(enum) { transfer: types.HullInstanceId, mint: types.HullInstanceId };
-
-const Purchase = struct {
-    listing_index: usize,
-    listing_id: types.ListingId,
-    price: types.CBills,
-    acquisition: PurchaseAcquisition,
-};
-
-const BuyPlan = struct {
-    company_id: types.MercCompanyId,
-    /// The buyer's base HQ, whose funds pay.
-    hq: types.HqId,
-    purchases: []const Purchase,
-    remove_order: []const Purchase,
-};
+/// The campaign's counters as they stand.
+fn campaignCounters(gs: *const GameState) Counters {
+    return .{ .listing = gs.next_listing_id, .merc_company = gs.next_merc_company_id, .hq = gs.next_hq_id };
+}
 
 const ReplacementPlan = struct {
     company: merc_company_mod.MercCompany,
@@ -274,7 +179,6 @@ const ReplacementPlan = struct {
     /// Its base world and the id its base HQ takes.
     base: *const planet.Planet,
     hq: types.HqId,
-    buy: ?BuyPlan,
 };
 
 const LifecycleStage = struct {
@@ -286,8 +190,8 @@ const LifecycleStage = struct {
     /// The operation's day: every interval the stage closes or opens.
     day: u32,
     /// The campaign's HQs, staged like `hull_instances`
-    /// (`stageLifecycleHqs`), each buyer's base HQ funds spent and each
-    /// replacement's base HQ added under its id, in action order.
+    /// (`stageLifecycleHqs`), each replacement's base HQ added under its
+    /// id, in action order.
     hqs: std.AutoArrayHashMapUnmanaged(types.HqId, hq_mod.Hq) = .empty,
     /// Units the liquidations strike off, in campaign unit order.
     removed_units: std.ArrayListUnmanaged(types.UnitId) = .empty,
@@ -299,28 +203,19 @@ const LifecycleStage = struct {
     liquidated_bases: std.ArrayListUnmanaged(types.HqId) = .empty,
     /// Replacements whose skeleton is created, in action order.
     skeletons: std.ArrayListUnmanaged(Skeleton) = .empty,
-    /// Hulls that become units, in purchase order.
-    new_units: std.ArrayListUnmanaged(NewUnit) = .empty,
     /// The campaign's units and forces, staged in the transaction arena like
-    /// `hull_instances` (`prepareLifecycleHoldings`), with room for the new ones.
+    /// `hull_instances` (`prepareLifecycleHoldings`), with room for the new
+    /// forces.
     units: std.AutoArrayHashMapUnmanaged(types.UnitId, unit.Unit) = .empty,
     forces: std.AutoArrayHashMapUnmanaged(types.ForceId, force.Force) = .empty,
-    /// The new skeletons' forces and the new units, prepared under the next
-    /// ids, in order.
+    /// The new skeletons' forces, prepared under the next ids, in order.
     new_forces: []const force.Force = &.{},
-    prepared_units: []const unit.Unit = &.{},
-    /// Each new unit's company force, by `prepared_units` index.
-    unit_companies: []const types.ForceId = &.{},
 };
 
 /// A replacement company whose force skeleton this stage creates.
 const Skeleton = struct { company: types.MercCompanyId, name: []const u8, band: *const merc_band.Band };
 
-/// A bought hull that becomes a pristine unit of its buyer.
-const NewUnit = struct { hull: types.HullInstanceId, chassis_key: []const u8, company: types.MercCompanyId };
-
 const LifecycleAction = union(enum) {
-    buy: BuyPlan,
     liquidate: struct {
         company_id: types.MercCompanyId,
         cause: DissolutionCause,
@@ -333,7 +228,7 @@ const LifecycleAction = union(enum) {
         liquidation_listings: []const market.Listing,
         replacement: ReplacementPlan,
     },
-    /// A surviving company's new `understrength_since`, judged after its buy.
+    /// A company's new `understrength_since`, judged after its buys.
     record_understrength: struct {
         company_id: types.MercCompanyId,
         since: ?u32,
@@ -374,10 +269,10 @@ pub fn dissolutionCause(gs: *GameState, company_id: types.MercCompanyId) error{C
     return .{ .runway_exhausted = .{ .understrength_months = months } };
 }
 
-/// A surviving company's `understrength_since` after a monthly pass, judged
-/// on its post-buy `counts` (docs/p5d-conflict-world-design.md §L7 step 5):
-/// the recorded day is kept while it stays below its line, `day` starts one,
-/// and reaching the line clears it. Pure.
+/// A company's `understrength_since` after its buys, judged on its `counts`
+/// (docs/p5d-conflict-world-design.md §L7 step 5): the recorded day is kept
+/// while it stays below its line, `day` starts one, and reaching the line
+/// clears it. Pure.
 fn understrengthSince(band: *const merc_band.Band, counts: rivals.MercHullCounts, recorded: ?u32, day: u32) ?u32 {
     if (!rivals.mercCompanyUnderstrength(band, counts)) return null;
     return recorded orelse day;
@@ -400,14 +295,13 @@ pub fn dissolutionLine(alloc: std.mem.Allocator, company: merc_company_mod.MercC
 }
 
 /// Prepare the lifecycle lines of `actions` in action order: a dissolution
-/// before its replacement's founding; buys and understrength records log
-/// nothing. Bodies are formatted
-/// in `alloc` and copied into the campaign arena by the final allocation, so
-/// call this last, after staging (rule 12).
+/// before its replacement's founding; understrength records log nothing.
+/// Bodies are formatted in `alloc` and copied into the campaign arena by
+/// the final allocation, so call this last, after staging (rule 12).
 fn prepareLifecycleLog(gs: *GameState, alloc: std.mem.Allocator, actions: []const LifecycleAction) !GameState.PreparedLogBatch {
     var bodies = std.ArrayListUnmanaged([]const u8).empty;
     for (actions) |action| switch (action) {
-        .buy, .record_understrength => {},
+        .record_understrength => {},
         .liquidate => |liquidation| try bodies.append(alloc, try dissolutionLine(alloc, gs.merc_companies.get(liquidation.company_id).?, liquidation.cause)),
         .spawn => |replacement| try bodies.append(alloc, try foundingLine(alloc, replacement.company)),
         .replace => |replace| {
@@ -419,100 +313,154 @@ fn prepareLifecycleLog(gs: *GameState, alloc: std.mem.Allocator, actions: []cons
 }
 
 /// Monthly lifecycle pass (docs/p3f-faction-loop-design.md §5;
-/// docs/p5d-conflict-world-design.md §L7).
-/// Each initially active company, in id order, either dissolves under
-/// `dissolutionCause` and is replaced, or plans its buy and then records its
-/// `understrength_since` from the post-buy counts. A replacement carries the
-/// pass day when its founding buy leaves it below its line.
-/// It stages the complete initial-company pass in reclaimable scratch memory,
-/// then reserves persistent storage and commits every action, an
-/// understrength record alone included, with the staged RNG state and its
-/// campaign-log lines. Company iteration and draw order match the
-/// monthly lifecycle rule; replacements are not processed until the next
-/// pass. Its last stage, inside the same commit, is the crew pass
-/// (`prepareCrews`, docs/p5d-conflict-world-design.md R5b-D2,
-/// R6b-D2): every dissolved company's people are released, then every
-/// company active after the pass, replacements included, hires to its
-/// manning table and reseats, in id order, then hires its base HQ's desks,
-/// in id order. A pass whose only change is a hire or a seat still
-/// commits.
+/// docs/p5d-conflict-world-design.md §L7, R9a), in three steps:
+/// 1. Dissolutions and foundings (`commitDissolutions`): each company
+///    active at the pass's start, in id order, that dissolves under
+///    `dissolutionCause` is liquidated and replaced, in one commit. The
+///    liquidated hulls are on the board of every buyer in step 2.
+/// 2. Buys (`buyCompanyHulls`): every company now active, replacements
+///    included, in id order, each through the player's buy owner, so a
+///    replacement buys after every survivor.
+/// 3. Understrength records and the crew pass (`commitCrewPass`), in one
+///    commit: each active company's `understrength_since` from its counts
+///    after its buys, then every dissolved company's people released, then
+///    every active company hired to its manning table and reseated, then
+///    its base HQ's desks hired, in id order (R5b-D2, R6b-D2), so every
+///    hull bought in step 2 is crewed. A step whose only change is a hire,
+///    a seat or a record still commits.
+/// Each step prepares before it mutates; an error in a later step leaves
+/// the earlier steps committed, and the daily tick's campaign backup
+/// restores the whole day (`tick.advance`; rule 17).
 pub fn runMercLifecycle(gs: *GameState) !void {
     var scratch_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer scratch_arena.deinit();
     const scratch = scratch_arena.allocator();
     const day = gs.clock.day_index;
-    const initial = gs.merc_companies.count();
+    const dissolved = try commitDissolutions(gs, scratch, day);
+    const active = try activeCompanies(scratch, &gs.merc_companies);
+    for (active) |id| _ = try buyCompanyHulls(gs, id, day);
+    try commitCrewPass(gs, scratch, day, .{ .judged = active, .dissolved = dissolved, .crewed = active });
+}
 
-    var listings = std.ArrayListUnmanaged(PlannedListing).empty;
-    try listings.ensureTotalCapacity(scratch, gs.market_listings.items.len);
-    for (gs.market_listings.items) |listing| listings.appendAssumeCapacity(.{ .listing = listing });
-
-    var companies = std.ArrayListUnmanaged(PlannedCompany).empty;
-    try companies.ensureTotalCapacity(scratch, gs.merc_companies.count());
-    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, mc| {
-        companies.appendAssumeCapacity(try plannedCompany(gs, id, mc));
-    }
-
+/// Step 1 of the monthly pass (`runMercLifecycle`): each company active at
+/// its start, in id order, that dissolves under `dissolutionCause` lists
+/// its hulls (`planLiquidation`) and is replaced (`planReplacement`), in
+/// one commit with its dissolution and founding lines and the replacements'
+/// `.rivals` draws. Returns the dissolved ids in that order, in `scratch`;
+/// with none, nothing changes.
+fn commitDissolutions(gs: *GameState, scratch: std.mem.Allocator, day: u32) ![]const types.MercCompanyId {
+    var held = try heldLogos(scratch, gs);
     var actions = std.ArrayListUnmanaged(LifecycleAction).empty;
-    var rng_copy = gs.rng;
-    var next = Counters{ .listing = gs.next_listing_id, .merc_company = gs.next_merc_company_id, .hull_instance = gs.next_hull_instance_id, .hq = gs.next_hq_id };
-
-    for (0..initial) |i| {
-        const company = &companies.items[i];
+    var dissolved = std.ArrayListUnmanaged(types.MercCompanyId).empty;
+    var rng = gs.rng;
+    var next = campaignCounters(gs);
+    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
         if (company.dissolved_day != 0) continue;
-
-        if (try dissolutionCause(gs, company.id)) |cause| {
-            const liquidation_listings = try planLiquidation(scratch, gs, company.id, day, &next.listing);
-            // Later buyers in this pass see these listings at their seats.
-            for (liquidation_listings) |listing| try listings.append(scratch, .{ .listing = listing });
-            company.dissolved_day = day;
-
-            const replacement = try planReplacement(scratch, gs, &companies, &listings, day, &rng_copy, &next);
-            try actions.append(scratch, .{ .replace = .{
-                .dissolved_id = company.id,
-                .cause = cause,
-                .liquidation_listings = liquidation_listings,
-                .replacement = replacement,
-            } });
-        } else {
-            const buy = try planBuy(scratch, gs, &listings, company, day, &rng_copy, &next.hull_instance);
-            if (buy.purchases.len > 0) try actions.append(scratch, .{ .buy = buy });
-            const recorded = gs.merc_companies.get(company.id).?.understrength_since;
-            const since = understrengthSince(company.band, company.counts, recorded, day);
-            if (!std.meta.eql(since, recorded)) try actions.append(scratch, .{ .record_understrength = .{ .company_id = company.id, .since = since } });
-        }
+        const cause = (try dissolutionCause(gs, id)) orelse continue;
+        const liquidation_listings = try planLiquidation(scratch, gs, id, day, &next.listing);
+        const replacement = try planReplacement(scratch, gs, &held, day, &rng, &next);
+        try actions.append(scratch, .{ .replace = .{
+            .dissolved_id = id,
+            .cause = cause,
+            .liquidation_listings = liquidation_listings,
+            .replacement = replacement,
+        } });
+        try dissolved.append(scratch, id);
     }
+    if (actions.items.len == 0) return &.{};
+    try commitLifecycle(gs, scratch, actions.items, next, day, rng, null);
+    return dissolved.items;
+}
 
+/// Step 2 for merc company `id` (`runMercLifecycle`): while its pick
+/// (`rivals.mercCompanyHullPick`) is not empty, one `.market` draw over it
+/// chooses a listing, and the player's buy owner buys it for the company's
+/// force (`contract_market.buyHullFor`, no lance) in its outfit's scope:
+/// paid from its base HQ, the listing removed, the hull acquired or moved
+/// to it, its condition and the fence's fraud rolled on `.rivals`, and the
+/// unit placed (`toe.placeUnitInCompany`), quietly. Each pick reads the
+/// state the last buy left; every buy adds a hull it needs or, defrauded,
+/// takes its listing, so the loop ends. An empty pick draws nothing.
+/// Returns the buys made, frauds included. A buy that fails leaves its
+/// draw unconsumed and returns its error, the earlier buys committed.
+/// `CorruptSave` for a company with no company force.
+fn buyCompanyHulls(gs: *GameState, id: types.MercCompanyId, day: u32) !usize {
+    var arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer arena.deinit();
+    var bought: usize = 0;
+    while (true) : (bought += 1) {
+        _ = arena.reset(.retain_capacity);
+        const candidates = try rivals.mercCompanyHullPick(arena.allocator(), gs, id, day);
+        if (candidates.len == 0) return bought;
+        const company_force = rivals.mercCompanyForce(gs, id) orelse return error.CorruptSave;
+        const before = gs.rng;
+        const listing = candidates[gs.rng.random(.market).uintLessThan(usize, candidates.len)];
+        _ = contract_market.buyHullFor(gs, listing, company_force, .none) catch |err| {
+            gs.rng = before;
+            return err;
+        };
+    }
+}
+
+/// The companies a crew pass judges, releases and crews (`commitCrewPass`).
+const CrewPass = struct {
+    /// Companies whose `understrength_since` is judged on their counts now.
+    judged: []const types.MercCompanyId = &.{},
+    /// Companies whose people are released, in this order.
+    dissolved: []const types.MercCompanyId = &.{},
+    /// Companies hired for and reseated, then their desks hired, in this
+    /// order.
+    crewed: []const types.MercCompanyId,
+};
+
+/// Step 3 of a pass (`runMercLifecycle`): each company of `pass.judged`
+/// takes its `understrength_since` from its counts now (`understrengthSince`
+/// on `rivals.mercCompanyHullCounts`), then the crew pass releases
+/// `pass.dissolved` and crews `pass.crewed` (`prepareCrews`), in one commit
+/// with its `.rivals` draws. With no record to change, it commits only when
+/// the crew pass, probed on a copy of the stream with its storage in
+/// `scratch`, would change something. `CorruptSave` for a judged company
+/// with an unknown band.
+fn commitCrewPass(gs: *GameState, scratch: std.mem.Allocator, day: u32, pass: CrewPass) !void {
+    var actions = std.ArrayListUnmanaged(LifecycleAction).empty;
+    for (pass.judged) |id| {
+        const company = gs.merc_companies.get(id).?;
+        const since = understrengthSince(try rivals.mercCompanyBand(company), rivals.mercCompanyHullCounts(gs, id), company.understrength_since, day);
+        if (!std.meta.eql(since, company.understrength_since)) try actions.append(scratch, .{ .record_understrength = .{ .company_id = id, .since = since } });
+    }
     if (actions.items.len == 0) {
-        // Nothing else to stage: the pass commits only when its crew pass,
-        // probed on a copy of the stream with its storage in scratch, would
-        // change something.
-        var probe_rng = rng_copy;
-        const probe = try prepareCrews(gs, scratch, scratch, .{ .units = &gs.units, .forces = &gs.forces }, &probe_rng, try activeCompanies(scratch, &gs.merc_companies), &.{});
+        var probe_rng = gs.rng;
+        const probe = try prepareCrews(gs, scratch, scratch, .{ .units = &gs.units, .forces = &gs.forces }, &probe_rng, pass.crewed, pass.dissolved);
         if (!probe.changes()) return;
     }
+    try commitLifecycle(gs, scratch, actions.items, campaignCounters(gs), day, gs.rng, pass);
+}
 
+/// Stage `actions` in a new lifecycle transaction arena
+/// (`stageLifecycleCommit`, replacements named first), then, given `crews`,
+/// the crew pass on the holdings they leave (`prepareCrews`, drawing on
+/// `rng`), and the people map, then commit everything with the actions'
+/// campaign-log lines and `rng`, the staged stream state. `next` is the
+/// counters the actions leave. Fails with the campaign unchanged.
+fn commitLifecycle(gs: *GameState, scratch: std.mem.Allocator, actions: []LifecycleAction, next: Counters, day: u32, rng: rng_mod.Rng, crews: ?CrewPass) !void {
+    var rng_copy = rng;
     const transaction_arena = try gs.lifecycleArena();
     errdefer gs.discardLifecycleArena(transaction_arena);
     const transaction_alloc = transaction_arena.arena.allocator();
-    try allocateReplacementNames(transaction_alloc, scratch, gs, actions.items);
-    const stage = try stageLifecycleCommit(gs, transaction_alloc, actions.items, next, day);
-    var dissolved = std.ArrayListUnmanaged(types.MercCompanyId).empty;
-    for (actions.items) |action| switch (action) {
-        .liquidate => |liquidation| try dissolved.append(scratch, liquidation.company_id),
-        .replace => |replace| try dissolved.append(scratch, replace.dissolved_id),
-        .buy, .spawn, .record_understrength => {},
-    };
-    const crews = try prepareCrews(gs, scratch, transaction_alloc, stagedHoldings(&stage), &rng_copy, try activeCompanies(scratch, &stage.merc_companies), dissolved.items);
-    const people = try stagePeople(gs, transaction_alloc, crews.hires.len);
-    const log = try prepareLifecycleLog(gs, transaction_alloc, actions.items);
+    try allocateReplacementNames(transaction_alloc, scratch, gs, actions);
+    const stage = try stageLifecycleCommit(gs, transaction_alloc, actions, next, day);
+    const prepared_crews: ?PreparedCrews = if (crews) |pass|
+        try prepareCrews(gs, scratch, transaction_alloc, stagedHoldings(&stage), &rng_copy, pass.crewed, pass.dissolved)
+    else
+        null;
+    const people = try stagePeople(gs, transaction_alloc, if (prepared_crews) |prepared| prepared.hires.len else 0);
+    const log = try prepareLifecycleLog(gs, transaction_alloc, actions);
     // The staged people map is installed before the arena that may own the
     // live one is released.
     gs.people = people;
     gs.replaceLifecycleArena(transaction_arena);
-
     commitLifecycleStage(gs, stage);
-    commitCrews(gs, crews);
+    if (prepared_crews) |prepared| commitCrews(gs, prepared);
     gs.commitLogBatch(log);
     gs.rng = rng_copy;
 }
@@ -537,8 +485,6 @@ fn stagedHoldings(stage: *const LifecycleStage) PendingHoldings {
         .forces = &stage.forces,
         .removed_units = stage.removed_units.items,
         .new_forces = stage.new_forces,
-        .new_units = stage.prepared_units,
-        .unit_companies = stage.unit_companies,
         .hqs = &stage.hqs,
     };
 }
@@ -583,11 +529,12 @@ fn planLiquidation(scratch: std.mem.Allocator, gs: *const GameState, company_id:
     return result.items;
 }
 
-/// Plan one replacement company: its identity, base world and logo, its id
-/// and its base HQ's from `next`, and its founding buy. `HqIdExhausted`
-/// when no HQ id is left; `CorruptSave` for a broken HQ counter or a
-/// faction with no world.
-fn planReplacement(scratch: std.mem.Allocator, gs: *GameState, companies: *std.ArrayListUnmanaged(PlannedCompany), listings: *std.ArrayListUnmanaged(PlannedListing), day: u32, rng: *rng_mod.Rng, next: *Counters) !ReplacementPlan {
+/// Plan one replacement company: its identity and base world, drawn on
+/// `.rivals` in the seeding order, its logo (the first key `held` does not
+/// hold, which it then joins), its id and its base HQ's from `next`.
+/// `HqIdExhausted` when no HQ id is left; `CorruptSave` for a broken HQ
+/// counter or a faction with no world.
+fn planReplacement(scratch: std.mem.Allocator, gs: *GameState, held: *std.ArrayListUnmanaged([]const u8), day: u32, rng: *rng_mod.Rng, next: *Counters) !ReplacementPlan {
     var hiring_faction_idx: [32]usize = undefined;
     var num_hiring: usize = 0;
     for (faction_mod.table, 0..) |*f, i| if (f.hires) {
@@ -599,13 +546,11 @@ fn planReplacement(scratch: std.mem.Allocator, gs: *GameState, companies: *std.A
     const archetype = &rival_mod.table.archetypes[rng.random(.rivals).uintLessThan(usize, rival_mod.table.archetypes.len)];
     const faction = &faction_mod.table[hiring_faction_idx[rng.random(.rivals).uintLessThan(usize, num_hiring)]];
     const identity = roster_gen.rollMercCompanyIdentity(rng, .rivals, archetype, faction.key);
-    // The founding buy reads the base's board, so the base is drawn first.
     const base = rivals.drawMercCompanyBase(rng, faction.key) orelse return error.CorruptSave;
-    // `companies` holds every company, dissolved ones and this pass's earlier
-    // replacements included, so no key is ever handed out twice.
-    const held = try scratch.alloc([]const u8, companies.items.len);
-    for (companies.items, held) |company, *key| key.* = company.logo_key;
-    const logo_key = merc_identity.firstUnusedLogo(gs.player_logo_key, held);
+    // `held` holds every company's key, dissolved ones and this pass's
+    // earlier replacements included, so no key is ever handed out twice.
+    const logo_key = merc_identity.firstUnusedLogo(gs.player_logo_key, held.items);
+    try held.append(scratch, logo_key);
 
     const id: types.MercCompanyId = @enumFromInt(next.merc_company);
     next.merc_company += 1;
@@ -616,101 +561,12 @@ fn planReplacement(scratch: std.mem.Allocator, gs: *GameState, companies: *std.A
     const hq: types.HqId = @enumFromInt(next.hq);
     next.hq += 1;
     const band = merc_band.replacementBand();
-    var company = PlannedCompany{ .id = id, .band = band, .base = base, .hq = hq, .funds = band.capital_cbills, .counts = .{}, .dissolved_day = 0, .logo_key = logo_key };
-    try companies.append(scratch, company);
-    const buy = try planBuy(scratch, gs, listings, &company, day, rng, &next.hull_instance);
-    companies.items[companies.items.len - 1].counts = company.counts;
-    companies.items[companies.items.len - 1].funds = company.funds;
     return .{
-        .company = .{ .id = id, .archetype_key = archetype.key, .commander_first = identity.first, .commander_last = identity.last, .faction_key = faction.key, .side = identity.side, .doctrine = identity.doctrine, .founded_day = day, .logo_key = logo_key, .band_key = band.key, .understrength_since = understrengthSince(band, company.counts, null, day), .ready_day = day },
+        .company = .{ .id = id, .archetype_key = archetype.key, .commander_first = identity.first, .commander_last = identity.last, .faction_key = faction.key, .side = identity.side, .doctrine = identity.doctrine, .founded_day = day, .logo_key = logo_key, .band_key = band.key, .understrength_since = understrengthSince(band, .{}, null, day), .ready_day = day },
         .unit_name_parts = .{ .last = identity.last, .noun = archetype.unit_noun },
         .base = base,
         .hq = hq,
-        .buy = if (buy.purchases.len > 0) buy else null,
     };
-}
-
-/// The board of `company`'s base HQ, its seat, as the board rule reads it
-/// (`contract_market.listingOnHqBoard`). A replacement's base HQ is only
-/// staged, so the board resolves from its planned id and world; it holds no
-/// listing of its own yet.
-fn companyBoard(company: *const PlannedCompany) contract_market.Board {
-    return .{ .hq = company.hq, .world_key = company.base.key, .outfit = .{ .merc_company = company.id }, .seat = true };
-}
-
-/// Select one NPC procurement intent. Priority is mek, vehicle substitution,
-/// then aerospace reserve; candidate order is the market board's stable order.
-/// Only a listing the board rule gives the company's base HQ is a candidate
-/// (`contract_market.listingOnHqBoard`; docs/p5d-conflict-world-design.md
-/// R6b-D3). Failed availability, affordability or board searches draw no
-/// RNG. The hull is the player's delivery from that board to the company's
-/// home HQ, its base: zero days, so it joins at once.
-fn selectNpcProcurement(scratch: std.mem.Allocator, gs: *GameState, listings: *std.ArrayListUnmanaged(PlannedListing), company: *PlannedCompany, day: u32, rng: *rng_mod.Rng, next_hull_instance_id: *u32) !?Purchase {
-    const counts = company.counts;
-    const band = company.band;
-    const board = companyBoard(company);
-    var wanted_kind: unit.UnitKind = if (rivals.mercCompanyNeedsHull(band, counts, .mek)) .mek else if (rivals.mercCompanyNeedsHull(band, counts, .vehicle)) .vehicle else if (rivals.mercCompanyNeedsHull(band, counts, .aerospace)) .aerospace else return null;
-    var candidates = std.ArrayListUnmanaged(usize).empty;
-    collect: while (true) {
-        for (listings.items, 0..) |planned, i| {
-            const listing = planned.listing;
-            if (!planned.available or listing.kind != .unit or listing.price > company.funds) continue;
-            if (listing.available_after > day) continue;
-            if (listing.black_market and !black_market.buyerEligible(gs, listing, .merc_company, day)) continue;
-            const chassis = chassis_mod.find(listing.item_key) orelse continue;
-            if (chassis.kind != wanted_kind) continue;
-            if (wanted_kind == .mek and listing.hull_instance_id == .none) continue;
-            if ((wanted_kind == .vehicle or wanted_kind == .aerospace) and !chassis_mod.conventionalMarketEligible(chassis, gs.clock.date.year)) continue;
-            if (!contract_market.listingOnHqBoard(gs, listing, board, day)) continue;
-            try candidates.append(scratch, i);
-        }
-        if (candidates.items.len > 0) break :collect;
-        if (wanted_kind == .mek and rivals.mercCompanyNeedsHull(band, counts, .vehicle)) {
-            wanted_kind = .vehicle;
-            continue :collect;
-        }
-        if (wanted_kind != .aerospace and rivals.mercCompanyNeedsHull(band, counts, .aerospace)) {
-            wanted_kind = .aerospace;
-            continue :collect;
-        }
-        return null;
-    }
-    if (candidates.items.len == 0) return null;
-    const listing_index = candidates.items[rng.random(.market).uintLessThan(usize, candidates.items.len)];
-    const listing = listings.items[listing_index].listing;
-    // The board's HQ is the listing's own, else the buyer's seat, its base;
-    // either stands on the base world, so the delivery takes no day.
-    const board_world = if (listing.hq != .none) planet.find(gs.hqs.get(listing.hq).?.planet_key).? else company.base;
-    std.debug.assert(contract_market.hullDeliveryDays(board_world, company.base) == 0);
-    const acquisition: PurchaseAcquisition = if (listing.hull_instance_id == .none) blk: {
-        if (next_hull_instance_id.* == std.math.maxInt(u32)) return error.HullInstanceIdExhausted;
-        const id: types.HullInstanceId = @enumFromInt(next_hull_instance_id.*);
-        next_hull_instance_id.* += 1;
-        break :blk .{ .mint = id };
-    } else .{ .transfer = listing.hull_instance_id };
-    listings.items[listing_index].available = false;
-    company.funds -= listing.price;
-    switch (wanted_kind) {
-        .mek => company.counts.meks += 1,
-        .vehicle => company.counts.vehicles += 1,
-        .aerospace => company.counts.aerospace += 1,
-        else => unreachable,
-    }
-    return .{ .listing_index = listing_index, .listing_id = listing.id, .price = listing.price, .acquisition = acquisition };
-}
-
-fn planBuy(scratch: std.mem.Allocator, gs: *GameState, listings: *std.ArrayListUnmanaged(PlannedListing), company: *PlannedCompany, day: u32, rng: *rng_mod.Rng, next_hull_instance_id: *u32) !BuyPlan {
-    var purchases = std.ArrayListUnmanaged(Purchase).empty;
-    while (try selectNpcProcurement(scratch, gs, listings, company, day, rng, next_hull_instance_id)) |purchase| {
-        try purchases.append(scratch, purchase);
-    }
-    const remove_order = try scratch.dupe(Purchase, purchases.items);
-    std.mem.sort(Purchase, remove_order, {}, struct {
-        fn descending(_: void, a: Purchase, b: Purchase) bool {
-            return a.listing_index > b.listing_index;
-        }
-    }.descending);
-    return .{ .company_id = company.id, .hq = company.hq, .purchases = try purchases.toOwnedSlice(scratch), .remove_order = remove_order };
 }
 
 /// Name every replacement in `actions`, in action order, through
@@ -726,7 +582,7 @@ fn allocateReplacementNames(alloc: std.mem.Allocator, scratch: std.mem.Allocator
         const replacement: *ReplacementPlan = switch (action.*) {
             .spawn => |*replacement| replacement,
             .replace => |*replace| &replace.replacement,
-            .buy, .liquidate, .record_understrength => continue,
+            .liquidate, .record_understrength => continue,
         };
         if (!taken_listed) {
             try taken.ensureTotalCapacity(scratch, gs.merc_companies.count() + actions.len);
@@ -776,12 +632,11 @@ fn stageLifecycleCommit(
     try stageLifecycleHqs(gs, alloc, &stage.hqs);
 
     for (actions) |action| switch (action) {
-        .buy => |buy| try stageBuy(&stage, alloc, buy, day),
         .liquidate => |liquidation| try stageLiquidation(gs, &stage, alloc, liquidation.company_id, liquidation.listings, day),
-        .spawn => |replacement| try stageReplacement(&stage, alloc, replacement, day),
+        .spawn => |replacement| try stageReplacement(&stage, alloc, replacement),
         .replace => |replace| {
             try stageLiquidation(gs, &stage, alloc, replace.dissolved_id, replace.liquidation_listings, day);
-            try stageReplacement(&stage, alloc, replace.replacement, day);
+            try stageReplacement(&stage, alloc, replace.replacement);
         },
         .record_understrength => |record| stage.merc_companies.getPtr(record.company_id).?.understrength_since = record.since,
     };
@@ -855,8 +710,8 @@ fn stageLifecycleHqs(gs: *const GameState, alloc: std.mem.Allocator, hqs: *std.A
 
 /// A replacement joins with its skeleton and its base HQ
 /// (`rivals.prepareMercCompanyBaseHq`) under its planned id, holding its
-/// band's capital, then its founding buy.
-fn stageReplacement(stage: *LifecycleStage, alloc: std.mem.Allocator, replacement: ReplacementPlan, day: u32) !void {
+/// band's capital. Its founding buy follows the commit (`buyCompanyHulls`).
+fn stageReplacement(stage: *LifecycleStage, alloc: std.mem.Allocator, replacement: ReplacementPlan) !void {
     try stage.merc_companies.put(alloc, replacement.company.id, replacement.company);
     // A company holds its skeleton and its base from spawn, even with
     // nothing bought.
@@ -865,55 +720,15 @@ fn stageReplacement(stage: *LifecycleStage, alloc: std.mem.Allocator, replacemen
     var hq = try rivals.prepareMercCompanyBaseHq(alloc, replacement.company.id, band, replacement.base, band.capital_cbills);
     hq.id = replacement.hq;
     try stage.hqs.put(alloc, hq.id, hq);
-    if (replacement.buy) |buy| try stageBuy(stage, alloc, buy, day);
-}
-
-fn stageBuy(stage: *LifecycleStage, alloc: std.mem.Allocator, buy: BuyPlan, day: u32) !void {
-    var spent: types.CBills = 0;
-    for (buy.purchases) |purchase| {
-        const hull_id = switch (purchase.acquisition) {
-            .transfer => |id| blk: {
-                const hull = stage.hull_instances.getPtr(id).?;
-                hull.owner = .{ .merc_company = buy.company_id };
-                hull.status = .active;
-                closeOwnershipHistory(&stage.hull_ownership_history, id, day);
-                try stage.hull_ownership_history.append(alloc, .{ .hull_instance_id = id, .from_day = day, .acquisition_type = .transfer, .prior_owner_key = "market" });
-                break :blk id;
-            },
-            .mint => |id| blk: {
-                const listing = findListing(stage.market_listings.items, purchase.listing_id).?;
-                const chassis = chassis_mod.find(listing.item_key).?;
-                var hull: hull_instance_mod.HullInstance = .{
-                    .id = id,
-                    .base_key = chassis.key,
-                    .status = .active,
-                    .intro_year = chassis.intro_year,
-                    .owner = .{ .merc_company = buy.company_id },
-                };
-                try hull.loadout.ensureTotalCapacity(alloc, chassis.loadout.len);
-                for (chassis.loadout) |slot| hull.loadout.appendAssumeCapacity(.{ .part_key = slot.part });
-                try stage.hull_instances.put(alloc, id, hull);
-                try stage.hull_ownership_history.append(alloc, .{ .hull_instance_id = id, .from_day = day, .acquisition_type = .purchase, .prior_owner_key = "market" });
-                break :blk id;
-            },
-        };
-        try stage.new_units.append(alloc, .{ .hull = hull_id, .chassis_key = stage.hull_instances.get(hull_id).?.base_key, .company = buy.company_id });
-        spent += purchase.price;
-    }
-    stage.hqs.getPtr(buy.hq).?.funds -= spent;
-    for (buy.remove_order) |purchase| {
-        _ = stage.market_listings.orderedRemove(indexOfListing(stage.market_listings.items, purchase.listing_id));
-    }
 }
 
 /// Stage the campaign's units and forces maps in `alloc`, the transaction
 /// arena, as `hull_instances` is staged: a prior pass's arena may own an NPC
 /// unit's slots or an NPC force's name and lists, so each is copied before
 /// that arena is released. Then prepare the stage's skeletons
-/// (`toe.npcCompanySkeleton`) and one pristine `.ready` unit per new hull,
-/// with room in the staged maps and in its company's forces for every unit
-/// placed there. Nothing in the campaign changes, and the campaign arena is
-/// not touched.
+/// (`toe.npcCompanySkeleton`) under the next force ids, with room for them
+/// in the staged forces map. Nothing in the campaign changes, and the
+/// campaign arena is not touched.
 fn prepareLifecycleHoldings(gs: *GameState, alloc: std.mem.Allocator, stage: *LifecycleStage) !void {
     stage.units = try gs.units.clone(alloc);
     for (stage.units.values()) |*u| if (!u.ownedByPlayer()) {
@@ -931,39 +746,13 @@ fn prepareLifecycleHoldings(gs: *GameState, alloc: std.mem.Allocator, stage: *Li
     };
 
     const specs = try alloc.alloc(GameState.ForceSpec, stage.skeletons.items.len * toe.max_npc_skeleton_forces);
-    const roots = try alloc.alloc(types.ForceId, stage.skeletons.items.len);
     var spec_len: usize = 0;
-    for (stage.skeletons.items, roots) |skeleton, *root| {
-        root.* = @enumFromInt(gs.next_force_id + @as(u32, @intCast(spec_len)));
+    for (stage.skeletons.items) |skeleton| {
         spec_len += toe.npcCompanySkeleton(specs, spec_len, skeleton.company, skeleton.name, skeleton.band).len;
     }
     const new_forces = (try gs.newForces(alloc, alloc, specs[0..spec_len])).forces;
-
-    const units = try alloc.alloc(unit.Unit, stage.new_units.items.len);
-    const companies = try alloc.alloc(types.ForceId, stage.new_units.items.len);
-    for (stage.new_units.items, units, companies, 0..) |new_unit, *u, *company, i| {
-        u.* = try gs.newUnit(alloc, new_unit.chassis_key, gs.next_unit_id + @as(u32, @intCast(i)));
-        u.outfit = .{ .merc_company = new_unit.company };
-        u.hull_instance_id = new_unit.hull;
-        company.* = for (stage.skeletons.items, roots) |skeleton, root| {
-            if (skeleton.company == new_unit.company) break root;
-        } else rivals.mercCompanyForce(gs, new_unit.company) orelse return error.CorruptSave;
-    }
-    for (new_forces) |*f| {
-        var seats: usize = 0;
-        for (companies) |co| seats += @intFromBool(co == f.id or co == f.parent);
-        try f.units.ensureTotalCapacityPrecise(alloc, seats);
-    }
-    for (companies, 0..) |co, i| {
-        if (std.mem.indexOfScalar(types.ForceId, companies[0..i], co) != null) continue;
-        if (std.mem.indexOfScalar(types.ForceId, roots, co) != null) continue;
-        try toe.reserveCompanyPlacements(&stage.forces, alloc, co, std.mem.count(types.ForceId, companies, &.{co}));
-    }
-    try stage.units.ensureUnusedCapacity(alloc, units.len);
     try stage.forces.ensureUnusedCapacity(alloc, new_forces.len);
     stage.new_forces = new_forces;
-    stage.prepared_units = units;
-    stage.unit_companies = companies;
 }
 
 fn closeOwnershipHistory(history: *std.ArrayListUnmanaged(hull_instance_mod.HullOwnershipHistory), hull_id: types.HullInstanceId, day: u32) void {
@@ -974,9 +763,7 @@ fn closeOwnershipHistory(history: *std.ArrayListUnmanaged(hull_instance_mod.Hull
 
 /// Install the stage: its maps, the staged units and forces included, then
 /// the liquidated units struck off, their wrecks' hulls finalized and their
-/// bases' bay jobs struck off, then the new skeletons and units, each
-/// unit placed in its company in purchase order
-/// (`toe.commitPlacementInCompany`). Cannot fail.
+/// bases' bay jobs struck off, then the new skeletons. Cannot fail.
 fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
     gs.merc_companies = stage.merc_companies;
     gs.market_listings = stage.market_listings;
@@ -984,7 +771,6 @@ fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
     gs.hull_instances = stage.hull_instances;
     gs.next_listing_id = stage.next.listing;
     gs.next_merc_company_id = stage.next.merc_company;
-    gs.next_hull_instance_id = stage.next.hull_instance;
     gs.hqs = stage.hqs;
     gs.next_hq_id = stage.next.hq;
     gs.units = stage.units;
@@ -999,19 +785,6 @@ fn commitLifecycleStage(gs: *GameState, stage: LifecycleStage) void {
     }
     for (stage.new_forces) |f| gs.forces.putAssumeCapacity(f.id, f);
     gs.next_force_id += @intCast(stage.new_forces.len);
-    for (stage.prepared_units) |u| gs.units.putAssumeCapacity(u.id, u);
-    gs.next_unit_id += @intCast(stage.prepared_units.len);
-    for (stage.prepared_units, stage.unit_companies) |u, company| toe.commitPlacementInCompany(gs, u.id, company);
-}
-
-fn findListing(listings: []const market.Listing, id: types.ListingId) ?market.Listing {
-    for (listings) |listing| if (listing.id == id) return listing;
-    return null;
-}
-
-fn indexOfListing(listings: []const market.Listing, id: types.ListingId) usize {
-    for (listings, 0..) |listing, i| if (listing.id == id) return i;
-    unreachable;
 }
 
 // ---- NPC crews (docs/p5d-conflict-world-design.md R5b) ----------------------
@@ -1566,8 +1339,7 @@ test "buyHullsForCompany: buys affordable+eligible hulls, spends cbills, asset-s
     gs.next_listing_id = 4;
 
     const initial_funds = gs.funds;
-    var rng_copy = gs.rng;
-    try buyHullsForCompany(&gs, alloc, mcid, 1, &rng_copy);
+    try buyHullsForCompany(&gs, mcid);
 
     // Bought the two affordable hulls; player funds unchanged.
     const mc = gs.merc_companies.getPtr(mcid).?;
@@ -1580,7 +1352,7 @@ test "buyHullsForCompany: buys affordable+eligible hulls, spends cbills, asset-s
     try std.testing.expect(hulls.len < testLineTarget());
 }
 
-test "selectNpcProcurement: affordable mek beats affordable vehicle" {
+test "a merc company's hull buy: affordable mek beats affordable vehicle" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 2026 });
     defer gs.deinit();
@@ -1604,20 +1376,21 @@ test "selectNpcProcurement: affordable mek beats affordable vehicle" {
     try gs.hull_ownership_history.append(gs.allocator(), .{ .hull_instance_id = backed_mek, .acquisition_type = .initial, .prior_owner_key = "DC" });
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hull_instance_id = backed_mek });
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(2), .kind = .unit, .item_key = "SCP-1N", .rarity = .common, .price = 1, .hq = board });
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
     const counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, testLineTarget()), counts.meks);
     try std.testing.expectEqual(@as(usize, 0), counts.vehicles);
     try std.testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
     try std.testing.expectEqualStrings("SCP-1N", gs.market_listings.items[0].item_key);
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = company_id }, gs.hull_instances.get(backed_mek).?.owner);
-    try std.testing.expectEqual(@as(?u32, 1), gs.hull_ownership_history.items[0].to_day);
-    try std.testing.expectEqual(hull_instance_mod.AcquisitionType.transfer, gs.hull_ownership_history.items[1].acquisition_type);
+    // The player's buy owner moves the instance on the campaign day with its
+    // market transfer row.
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index), gs.hull_ownership_history.items[0].to_day);
+    try std.testing.expectEqual(hull_instance_mod.AcquisitionType.salvage, gs.hull_ownership_history.items[1].acquisition_type);
     try std.testing.expectEqualStrings("market", gs.hull_ownership_history.items[1].prior_owner_key);
 }
 
-test "selectNpcProcurement: a later mek remains eligible after vehicle substitution" {
+test "a merc company's hull buy: a later mek remains eligible after vehicle substitution" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 2027 });
     defer gs.deinit();
@@ -1638,20 +1411,20 @@ test "selectNpcProcurement: a later mek remains eligible after vehicle substitut
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 11, .hull_instance_id = mek });
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(2), .kind = .unit, .item_key = "SCP-1N", .rarity = .common, .price = 1, .hq = board });
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(3), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hull_instance_id = later_mek, .available_after = 2 });
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 0), rivals.mercCompanyHullCounts(&gs, company_id).meks);
     try std.testing.expectEqual(@as(usize, 1), rivals.mercCompanyHullCounts(&gs, company_id).vehicles);
     try std.testing.expectEqual(@as(usize, 2), gs.market_listings.items.len);
     try std.testing.expectEqual(mek, gs.market_listings.items[0].hull_instance_id);
 
-    try buyHullsForCompany(&gs, a, company_id, 2, &rng);
+    gs.clock.day_index = 2;
+    try buyHullsForCompany(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 1), rivals.mercCompanyHullCounts(&gs, company_id).meks);
     try std.testing.expectEqual(@as(usize, 1), rivals.mercCompanyHullCounts(&gs, company_id).vehicles);
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = company_id }, gs.hull_instances.get(later_mek).?.owner);
 }
 
-test "selectNpcProcurement: fighters fill only the air reserve" {
+test "a merc company's hull buy: fighters fill only the air reserve" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 20271 });
     defer gs.deinit();
@@ -1674,8 +1447,7 @@ test "selectNpcProcurement: fighters fill only the air reserve" {
         try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1 + @as(u32, @intCast(i))), .kind = .unit, .item_key = "TR-7", .rarity = .common, .price = 1, .hq = board });
     }
 
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
 
     const counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, testLineTarget()), counts.meks);
@@ -1684,7 +1456,7 @@ test "selectNpcProcurement: fighters fill only the air reserve" {
     try std.testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
 }
 
-test "selectNpcProcurement: fighters never fill line positions" {
+test "a merc company's hull buy: fighters never fill line positions" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 20273 });
     defer gs.deinit();
@@ -1695,8 +1467,7 @@ test "selectNpcProcurement: fighters never fill line positions" {
     try rivals.giveMercCompanyHullsForTest(&gs, company_id, &.{});
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1), .kind = .unit, .item_key = "TR-7", .rarity = .common, .price = 1, .hq = try baseBoardForTest(&gs, company_id) });
 
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
 
     const counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 0), counts.meks);
@@ -1733,7 +1504,7 @@ fn seedBandProcurementFixture(gs: *GameState, band_key: []const u8, reserve_full
     return company_id;
 }
 
-test "a lifecycle buy makes each hull a pristine unit placed by the TO&E rule: a vehicle in the first free lance seat, a fighter in the company's pool" {
+test "a lifecycle buy of listings with no condition makes each hull a pristine unit placed by the TO&E rule: a vehicle in the first free lance seat, a fighter in the company's pool" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 20275 });
     defer gs.deinit();
     const company_id = try seedBandProcurementFixture(&gs, "band_3", false);
@@ -1743,8 +1514,7 @@ test "a lifecycle buy makes each hull a pristine unit placed by the TO&E rule: a
     try std.testing.expectEqual(@as(usize, 3), gs.force(lances[3]).?.units.items.len);
     const units_before = gs.units.count();
 
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, std.testing.allocator, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
 
     try std.testing.expectEqual(units_before + 2, gs.units.count());
     for (gs.units.values()[units_before..]) |u| {
@@ -1766,7 +1536,7 @@ test "a lifecycle buy makes each hull a pristine unit placed by the TO&E rule: a
     try std.testing.expectEqual(@as(usize, 4), gs.force(lances[3]).?.units.items.len);
 }
 
-test "selectNpcProcurement: a band that fills its line with meks only never buys a vehicle" {
+test "a merc company's hull buy: a band that fills its line with meks only never buys a vehicle" {
     const a = std.testing.allocator;
     // band_4 under target with its reserve full: nothing to buy, no RNG draw.
     {
@@ -1774,11 +1544,10 @@ test "selectNpcProcurement: a band that fills its line with meks only never buys
         defer gs.deinit();
         const company_id = try seedBandProcurementFixture(&gs, "band_4", true);
         const before = digest.stateHash(&gs);
-        var rng = gs.rng;
-        const rng_before = rng;
-        try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+        const rng_before = gs.rng;
+        try buyHullsForCompany(&gs, company_id);
         try std.testing.expectEqual(before, digest.stateHash(&gs));
-        try std.testing.expectEqual(rng_before, rng);
+        try std.testing.expectEqual(rng_before, gs.rng);
         try std.testing.expectEqual(@as(usize, 0), rivals.mercCompanyHullCounts(&gs, company_id).vehicles);
     }
     // band_4 under target with its reserve short: the fighter, never the vehicle.
@@ -1786,8 +1555,7 @@ test "selectNpcProcurement: a band that fills its line with meks only never buys
         var gs = GameState.init(a, .{ .seed = 2032 });
         defer gs.deinit();
         const company_id = try seedBandProcurementFixture(&gs, "band_4", false);
-        var rng = gs.rng;
-        try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+        try buyHullsForCompany(&gs, company_id);
         const counts = rivals.mercCompanyHullCounts(&gs, company_id);
         try std.testing.expectEqual(@as(usize, 0), counts.vehicles);
         try std.testing.expectEqual(@as(usize, 1), counts.aerospace);
@@ -1799,14 +1567,13 @@ test "selectNpcProcurement: a band that fills its line with meks only never buys
         var gs = GameState.init(a, .{ .seed = 2031 });
         defer gs.deinit();
         const company_id = try seedBandProcurementFixture(&gs, "band_3", true);
-        var rng = gs.rng;
-        try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+        try buyHullsForCompany(&gs, company_id);
         try std.testing.expectEqual(@as(usize, 1), rivals.mercCompanyHullCounts(&gs, company_id).vehicles);
         try std.testing.expectEqual(@as(usize, 0), gs.market_listings.items.len);
     }
 }
 
-test "selectNpcProcurement: a full vehicle line does not block a later mek" {
+test "a merc company's hull buy: a full vehicle line does not block a later mek" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 20272 });
     defer gs.deinit();
@@ -1831,8 +1598,7 @@ test "selectNpcProcurement: a full vehicle line does not block a later mek" {
     try sellAsDcSurplusForTest(&gs, later_mek);
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(testLineTarget() + 1), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .hull_instance_id = later_mek });
 
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
 
     const counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 1), counts.meks);
@@ -1842,7 +1608,7 @@ test "selectNpcProcurement: a full vehicle line does not block a later mek" {
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = company_id }, gs.hull_instances.get(later_mek).?.owner);
 }
 
-test "selectNpcProcurement: a full vehicle line buys air reserve before a later mek" {
+test "a merc company's hull buy: a full vehicle line buys air reserve before a later mek" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 20274 });
     defer gs.deinit();
@@ -1870,8 +1636,7 @@ test "selectNpcProcurement: a full vehicle line buys air reserve before a later 
         try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(2 + @as(u32, @intCast(i))), .kind = .unit, .item_key = "TR-7", .rarity = .common, .price = 1, .hq = board });
     }
 
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
     var counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 0), counts.meks);
     try std.testing.expectEqual(@as(usize, testLineTarget()), counts.vehicles);
@@ -1879,7 +1644,8 @@ test "selectNpcProcurement: a full vehicle line buys air reserve before a later 
     try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(later_mek).?.owner);
     try std.testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
 
-    try buyHullsForCompany(&gs, a, company_id, 2, &rng);
+    gs.clock.day_index = 2;
+    try buyHullsForCompany(&gs, company_id);
     counts = rivals.mercCompanyHullCounts(&gs, company_id);
     try std.testing.expectEqual(@as(usize, 1), counts.meks);
     try std.testing.expectEqual(@as(usize, testLineTarget()), counts.vehicles);
@@ -1888,7 +1654,7 @@ test "selectNpcProcurement: a full vehicle line buys air reserve before a later 
     try std.testing.expectEqual(@as(usize, 0), gs.market_listings.items.len);
 }
 
-test "selectNpcProcurement: minted vehicle has design loadout and purchase provenance" {
+test "a merc company's hull buy: an own-lot vehicle is minted as the player's buy mints it, owned by the company" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 2028 });
     defer gs.deinit();
@@ -1899,13 +1665,18 @@ test "selectNpcProcurement: minted vehicle has design loadout and purchase prove
     try rivals.giveMercCompanyHullsForTest(&gs, company_id, &.{});
     const minted_id: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1), .kind = .unit, .item_key = "SCP-1N", .rarity = .common, .price = 1, .hq = try baseBoardForTest(&gs, company_id) });
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    try buyHullsForCompany(&gs, company_id);
     const hull = gs.hull_instances.get(minted_id).?;
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = company_id }, hull.owner);
-    try std.testing.expectEqual(@as(usize, chassis_mod.find("SCP-1N").?.loadout.len), hull.loadout.items.len);
+    // The player's buy owner mints it from the bought unit's slots, with its
+    // purchase row.
+    const bought = for (gs.units.values()) |u| {
+        if (u.hull_instance_id == minted_id) break u;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(bought.slots.items.len, hull.loadout.items.len);
+    for (bought.slots.items, hull.loadout.items) |slot, design| try std.testing.expectEqualStrings(slot.part_key, design.part_key);
     try std.testing.expectEqual(hull_instance_mod.AcquisitionType.purchase, gs.hull_ownership_history.items[0].acquisition_type);
-    try std.testing.expectEqualStrings("market", gs.hull_ownership_history.items[0].prior_owner_key);
+    try std.testing.expectEqualStrings("unknown", gs.hull_ownership_history.items[0].prior_owner_key);
 }
 
 test "buyHullsForCompany: saturated minted hull ID refuses without mutation or RNG draw" {
@@ -1935,15 +1706,14 @@ test "buyHullsForCompany: saturated minted hull ID refuses without mutation or R
 
     const state_before = digest.stateHash(&gs);
     const id_before = gs.next_hull_instance_id;
-    var rng = gs.rng;
-    const rng_before = rng;
-    try std.testing.expectError(error.HullInstanceIdExhausted, buyHullsForCompany(&gs, a, company_id, 1, &rng));
+    const rng_before = gs.rng;
+    try std.testing.expectError(error.HullInstanceIdExhausted, buyHullsForCompany(&gs, company_id));
     try std.testing.expectEqual(state_before, digest.stateHash(&gs));
     try std.testing.expectEqual(id_before, gs.next_hull_instance_id);
-    try std.testing.expectEqual(rng_before, rng);
+    try std.testing.expectEqual(rng_before, gs.rng);
 }
 
-test "selectNpcProcurement: future listing admits no candidate, mutation, or RNG draw" {
+test "a merc company's hull buy: future listing admits no candidate, mutation, or RNG draw" {
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 2029 });
     defer gs.deinit();
@@ -1954,15 +1724,15 @@ test "selectNpcProcurement: future listing admits no candidate, mutation, or RNG
     try rivals.giveMercCompanyHullsForTest(&gs, company_id, &.{});
     try gs.market_listings.append(gs.allocator(), .{ .id = @enumFromInt(1), .kind = .unit, .item_key = "SCP-1N", .rarity = .common, .price = 1, .available_after = 2, .hq = try baseBoardForTest(&gs, company_id) });
     const before = digest.stateHash(&gs);
-    var rng = gs.rng;
-    const rng_before = rng;
-    try buyHullsForCompany(&gs, a, company_id, 1, &rng);
+    const rng_before = gs.rng;
+    try buyHullsForCompany(&gs, company_id);
     try std.testing.expectEqual(before, digest.stateHash(&gs));
-    try std.testing.expectEqual(rng_before, rng);
+    try std.testing.expectEqual(rng_before, gs.rng);
 }
 
-test "buyHullsForCompany: OOM atomicity — stateHash unchanged on failure" {
-    // Rule 69: a failing allocator at index 0 leaves stateHash unchanged.
+test "buyHullsForCompany: every allocation failure leaves the campaign unchanged" {
+    // Rule 69: the buy and its crew pass run against a campaign backup, so a
+    // failure at any allocation restores the whole campaign.
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 2002 });
     defer gs.deinit();
@@ -1986,58 +1756,20 @@ test "buyHullsForCompany: OOM atomicity — stateHash unchanged on failure" {
     try gs.market_listings.append(alloc, .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 500_000, .id = @enumFromInt(1), .hull_instance_id = h1, .black_market = false });
 
     const hash_before = digest.stateHash(&gs);
-    var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = 0 });
-    var rng = gs.rng;
-    const result = buyHullsForCompany(&gs, failing.allocator(), mcid, 1, &rng);
-    try std.testing.expectError(error.OutOfMemory, result);
-    try std.testing.expectEqual(hash_before, digest.stateHash(&gs));
-}
-
-test "buyHullsForCompany: late transaction OOM leaves no unit or retained allocation" {
-    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer outer.deinit();
-
+    // Fail each allocation in turn, the backup's first, until the buy lands.
+    const child = gs.arena.child_allocator;
     var fail_index: usize = 0;
     while (true) : (fail_index += 1) {
-        var gs = GameState.init(outer.allocator(), .{ .seed = 2003 });
-        _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
-        const company_id: types.MercCompanyId = @enumFromInt(1);
-        const hull_id: types.HullInstanceId = @enumFromInt(1);
-        try gs.merc_companies.put(gs.allocator(), company_id, .{
-            .id = company_id,
-            .archetype_key = "enemy_raiders",
-            .unit_name = "Buying Co",
-            .faction_key = "DC",
-            .band_key = test_band,
-        });
-        _ = try rivals.giveMercCompanyBaseForTest(&gs, company_id, test_base, 10_000_000);
-        try rivals.giveMercCompanyHullsForTest(&gs, company_id, &.{});
-        try gs.hull_instances.put(gs.allocator(), hull_id, .{ .id = hull_id, .base_key = "LCT-1V", .owner = .market });
-        try sellAsDcSurplusForTest(&gs, hull_id);
-        try gs.market_listings.append(gs.allocator(), .{ .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = 1, .id = @enumFromInt(1), .hull_instance_id = hull_id });
-
-        const before = digest.stateHash(&gs);
-        const capacity_before = gs.arena.queryCapacity();
-        const units_before = gs.units.keys().ptr;
-        const forces_before = gs.forces.keys().ptr;
-        var rng = gs.rng;
-        const rng_before = rng;
-        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
         gs.arena.child_allocator = failing.allocator();
-        if (buyHullsForCompany(&gs, outer.allocator(), company_id, 1, &rng)) |_| {
-            try std.testing.expect(rivals.mercCompanyForce(&gs, company_id) != null);
-            gs.deinit();
-            break;
-        } else |err| {
+        if (buyHullsForCompany(&gs, mcid)) |_| break else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
-            try std.testing.expectEqual(before, digest.stateHash(&gs));
-            try std.testing.expectEqual(capacity_before, gs.arena.queryCapacity());
-            try std.testing.expectEqual(units_before, gs.units.keys().ptr);
-            try std.testing.expectEqual(forces_before, gs.forces.keys().ptr);
-            try std.testing.expectEqual(rng_before, rng);
-            gs.deinit();
+            try std.testing.expectEqual(hash_before, digest.stateHash(&gs));
         }
     }
+    gs.arena.child_allocator = child;
+    try std.testing.expect(fail_index > 0);
+    try std.testing.expectEqual(@as(usize, 1), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), mcid)).len);
 }
 
 test "spawnReplacementCompany: unique id, founded_day, dissolved_day==0, lowest band and its capital, logo distinct from active" {
@@ -2064,9 +1796,9 @@ test "spawnReplacementCompany: unique id, founded_day, dissolved_day==0, lowest 
     try rivals.giveMercCompanyHullsForTest(&gs, existing_id, &.{});
     gs.next_merc_company_id = 2;
 
-    var rng = gs.rng;
     const log_before = gs.event_log.items.len;
-    const new_id = try spawnReplacementCompany(&gs, alloc, 60, &rng);
+    gs.clock.day_index = 60;
+    const new_id = try spawnReplacementCompany(&gs);
 
     // Exactly one founding line, naming the new company.
     try std.testing.expectEqual(log_before + 1, gs.event_log.items.len);
@@ -2102,14 +1834,13 @@ test "spawnReplacementCompany: never picks the player's reserved logo_key" {
     var gs = GameState.init(a, .{ .seed = 3002 });
     defer gs.deinit();
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
-    const alloc = gs.allocator();
 
     // Reserve the first catalog key for the player (not held by any active company).
     gs.player_logo_key = logo.all_keys[0];
     gs.next_merc_company_id = 1;
 
-    var rng = gs.rng;
-    const new_id = try spawnReplacementCompany(&gs, alloc, 10, &rng);
+    gs.clock.day_index = 10;
+    const new_id = try spawnReplacementCompany(&gs);
 
     try std.testing.expectEqual(@as(types.MercCompanyId, @enumFromInt(1)), new_id);
     const spawned = gs.merc_companies.getPtr(new_id) orelse return error.TestFailed;
@@ -2136,8 +1867,8 @@ test "spawnReplacementCompany never reuses a logo a dissolved company held" {
     try rivals.giveMercCompanyHullsForTest(&gs, dissolved, &.{});
     gs.next_merc_company_id = 2;
 
-    var rng = gs.rng;
-    const new_id = try spawnReplacementCompany(&gs, gs.allocator(), 10, &rng);
+    gs.clock.day_index = 10;
+    const new_id = try spawnReplacementCompany(&gs);
     try std.testing.expectEqualStrings(logo.all_keys[1], gs.merc_companies.get(new_id).?.logo_key);
 }
 
@@ -2164,11 +1895,11 @@ test "spawnReplacementCompany founds logo-less companies under distinct names on
     }
     gs.next_merc_company_id = @intCast(logo.all_keys.len);
 
-    var rng = gs.rng;
     var spawned: [2]types.MercCompanyId = undefined;
     for (&spawned) |*id| {
         const log_before = gs.event_log.items.len;
-        id.* = try spawnReplacementCompany(&gs, gs.allocator(), 10, &rng);
+        gs.clock.day_index = 10;
+        id.* = try spawnReplacementCompany(&gs);
         const company = gs.merc_companies.get(id.*).?;
         try std.testing.expectEqualStrings("", company.logo_key);
         try std.testing.expect(rivals.mercCompanyForce(&gs, id.*) != null);
@@ -2191,8 +1922,8 @@ test "replacements named in one pass from the same parts take the base name, the
     defer arena.deinit();
     const parts: @FieldType(ReplacementPlan, "unit_name_parts") = .{ .last = "Baxter", .noun = "Guard" };
     var actions = [_]LifecycleAction{
-        .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none, .buy = null } },
-        .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none, .buy = null } },
+        .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none } },
+        .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none } },
     };
     try allocateReplacementNames(arena.allocator(), a, &gs, &actions);
     try std.testing.expectEqualStrings("Baxter Guard", actions[0].spawn.company.unit_name);
@@ -2220,8 +1951,8 @@ test "allocateReplacementNames: the taken list is scratch, released on every exi
         defer names.deinit();
         var failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
         var actions = [_]LifecycleAction{
-            .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none, .buy = null } },
-            .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none, .buy = null } },
+            .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none } },
+            .{ .spawn = .{ .company = .{}, .unit_name_parts = parts, .base = planet.find(test_base).?, .hq = .none } },
         };
         if (allocateReplacementNames(names.allocator(), failing.allocator(), &gs, &actions)) |_| {
             try std.testing.expectEqualStrings("Baxter Guard II", actions[1].spawn.company.unit_name);
@@ -2246,7 +1977,7 @@ test "runMercLifecycle gives each replacement in a pass its own never-held logo"
     try std.testing.expectEqualStrings(logo.all_keys[4], gs.merc_companies.get(@enumFromInt(5)).?.logo_key);
 }
 
-test "spawnReplacementCompany: late transaction OOM leaves no company or ID advance" {
+test "spawnReplacementCompany: every allocation failure leaves no company, HQ, id advance or draw" {
     var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer outer.deinit();
 
@@ -2255,13 +1986,10 @@ test "spawnReplacementCompany: late transaction OOM leaves no company or ID adva
         var gs = GameState.init(outer.allocator(), .{ .seed = 3003 });
         _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
         const before = digest.stateHash(&gs);
-        const capacity_before = gs.arena.queryCapacity();
-        const companies_before = gs.merc_companies.keys().ptr;
-        var rng = gs.rng;
-        const rng_before = rng;
+        const rng_before = gs.rng;
         var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
         gs.arena.child_allocator = failing.allocator();
-        if (spawnReplacementCompany(&gs, outer.allocator(), 1, &rng)) |new_id| {
+        if (spawnReplacementCompany(&gs)) |new_id| {
             try std.testing.expectEqual(@as(types.MercCompanyId, @enumFromInt(1)), new_id);
             try std.testing.expectEqual(@as(usize, 1), gs.merc_companies.count());
             try std.testing.expectEqual(@as(u32, 2), gs.next_merc_company_id);
@@ -2270,9 +1998,7 @@ test "spawnReplacementCompany: late transaction OOM leaves no company or ID adva
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             try std.testing.expectEqual(before, digest.stateHash(&gs));
-            try std.testing.expectEqual(capacity_before, gs.arena.queryCapacity());
-            try std.testing.expectEqual(companies_before, gs.merc_companies.keys().ptr);
-            try std.testing.expectEqual(rng_before, rng);
+            try std.testing.expectEqual(rng_before, gs.rng);
             gs.deinit();
         }
     }
@@ -2293,16 +2019,14 @@ test "a replacement founds its base HQ under the next HQ id with its capital and
         const kept = gs.next_hq_id;
         gs.next_hq_id = case.counter;
         const before = digest.stateHash(&gs);
-        var rng = gs.rng;
-        const rng_before = rng;
-        try std.testing.expectError(case.err, spawnReplacementCompany(&gs, a, 1, &rng));
+        const rng_before = gs.rng;
+        try std.testing.expectError(case.err, spawnReplacementCompany(&gs));
         try std.testing.expectEqual(before, digest.stateHash(&gs));
-        try std.testing.expectEqual(rng_before, rng);
+        try std.testing.expectEqual(rng_before, gs.rng);
         gs.next_hq_id = kept;
     }
     const hq_id: types.HqId = @enumFromInt(gs.next_hq_id);
-    var rng = gs.rng;
-    const id = try spawnReplacementCompany(&gs, a, 1, &rng);
+    const id = try spawnReplacementCompany(&gs);
     try std.testing.expectEqual(hq_id, rivals.mercCompanyBaseHq(&gs, id).?);
     try std.testing.expectEqual(@intFromEnum(hq_id) + 1, gs.next_hq_id);
     const base = gs.hqs.getPtr(hq_id).?;
@@ -2338,12 +2062,11 @@ test "spawnReplacementCompany: planning scratch comes from gs.scratch() and is r
     }
     gs.next_merc_company_id = 17;
     try std.testing.expect(gs.lifecycle_arena == null);
-    const planned_bytes = gs.market_listings.items.len * @sizeOf(PlannedListing) +
-        (gs.merc_companies.count() + 1) * @sizeOf(PlannedCompany);
+    const planned_bytes = (gs.merc_companies.count() + 1) * @sizeOf([]const u8);
     var counting = std.testing.FailingAllocator.init(a, .{});
     gs.arena.child_allocator = counting.allocator();
-    var rng = gs.rng;
-    _ = try spawnReplacementCompany(&gs, gs.allocator(), 10, &rng);
+    gs.clock.day_index = 10;
+    _ = try spawnReplacementCompany(&gs);
     try std.testing.expect(counting.freed_bytes >= planned_bytes);
 }
 
@@ -2666,8 +2389,7 @@ test "a replacement founded below its line carries its founding day" {
         try std.testing.expectEqual(expected, replacement.understrength_since);
 
         // spawnReplacementCompany founds by the same rule.
-        var rng = gs.rng;
-        const spawned = try spawnReplacementCompany(&gs, gs.allocator(), gs.clock.day_index, &rng);
+        const spawned = try spawnReplacementCompany(&gs);
         try std.testing.expectEqual(@as(?u32, gs.clock.day_index), gs.merc_companies.get(spawned).?.understrength_since);
     }
 }
@@ -2789,9 +2511,7 @@ fn seedLifecycleAtomicityFixture(gs: *GameState) !void {
     // leave it bankrupt.
     (try rivals.mercCompanyBase(gs, bankrupt)).funds = 1;
     const bought = try listDcSurplusMekForTest(gs, 1);
-    var rng = gs.rng;
-    try buyHullsForCompany(gs, gs.scratch(), bankrupt, gs.clock.day_index, &rng);
-    gs.rng = rng;
+    try buyHullsForCompany(gs, bankrupt);
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = bankrupt }, gs.hull_instances.get(bought).?.owner);
     (try rivals.mercCompanyBase(gs, bankrupt)).funds = -1;
     for (0..2) |_| {
@@ -2904,65 +2624,59 @@ test "a replacement that bought nothing is under strength and no OpFor, yet keep
     try std.testing.expectEqual(log_before, gs.event_log.items.len);
 }
 
-test "runMercLifecycle: allocator failures leave a multi-action pass unchanged" {
-    // Rule 69: the fixture executes two runway dissolutions with their
-    // replacements, one striking its board's listings, and a separate
-    // under-strength purchase off its own board that clears its
-    // `understrength_since`, and the crew pass releases and hires; every
-    // preparation failure preserves gameplay (listings, units and forces
-    // included), live collection storage, and campaign-arena capacity.
+test "advance_day over a 1st with dissolutions, foundings, NPC buys and the crew pass leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69: the fixture executes two runway dissolutions with
+    // their replacements, one striking its board's listings, an
+    // under-strength company's buys off its own board and the surplus that
+    // clear its `understrength_since`, the replacements' founding buys, and
+    // the crew pass's releases and hires. The pass commits step by step, so
+    // the day's campaign backup is what restores it: every failure leaves
+    // the campaign as it was, and the retry is the unfailed day.
+    const commands = @import("commands.zig");
     var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer outer.deinit();
-
-    var fail_index: usize = 0;
-    while (true) : (fail_index += 1) {
-        var gs = GameState.init(outer.allocator(), .{ .seed = 4004 });
-        try seedLifecycleAtomicityFixture(&gs);
+    var gs = GameState.init(outer.allocator(), .{ .seed = 4004 });
+    try seedLifecycleAtomicityFixture(&gs);
+    // Step back onto the eve of the 1st the fixture stands on. The 1st's
+    // refresh keeps the fixture's surplus listed for the month's buys.
+    gs.clock = clockOnEveForTest(gs.clock);
+    for (gs.market_listings.items) |*l| if (l.hq == .none) {
+        l.expires_day = std.math.maxInt(u32);
+    };
+    const struck_board = rivals.mercCompanyBaseHq(&gs, @enumFromInt(1)).?;
+    const next_person_before = gs.next_person_id;
+    var index: usize = 0;
+    while (true) : (index += 1) {
         const before = digest.stateHash(&gs);
-        const capacity_before = gs.arena.queryCapacity();
-        const companies_before = gs.merc_companies.keys().ptr;
-        const units_before = gs.units.keys().ptr;
-        const forces_before = gs.forces.keys().ptr;
-        const listings_before = gs.market_listings.items.ptr;
-        const history_before = gs.hull_ownership_history.items.ptr;
-        const hulls_before = gs.hull_instances.keys().ptr;
-        const people_before = gs.people.keys().ptr;
-        const struck_board = rivals.mercCompanyBaseHq(&gs, @enumFromInt(1)).?;
-        var struck_before: usize = 0;
-        for (gs.market_listings.items) |l| struck_before += @intFromBool(l.hq == struck_board);
-        try std.testing.expectEqual(@as(usize, 2), struck_before);
-        const next_person_before = gs.next_person_id;
-
-        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
         gs.arena.child_allocator = failing.allocator();
-        if (runMercLifecycle(&gs)) |_| {
-            try std.testing.expect(digest.stateHash(&gs) != before);
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expectEqual(@as(u8, 1), gs.clock.date.day);
             try std.testing.expect(gs.merc_companies.getPtr(@enumFromInt(1)).?.dissolved_day != 0);
             try std.testing.expect(gs.merc_companies.getPtr(@enumFromInt(3)).?.dissolved_day != 0);
-            try std.testing.expect((try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), @enumFromInt(2))).len >= testLineTarget());
+            try std.testing.expect(rivals.mercCompanyHullCounts(&gs, @enumFromInt(2)).meks >= testLineTarget());
             try std.testing.expectEqual(@as(?u32, null), gs.merc_companies.get(@enumFromInt(2)).?.understrength_since);
-            // The dissolved company's board is struck in the same commit.
+            // The dissolved company's board is struck.
             for (gs.market_listings.items) |l| try std.testing.expect(l.hq != struck_board);
             // The crew pass hired for the bought hulls and the replacements.
             try std.testing.expect(gs.next_person_id > next_person_before);
             for (gs.people.values()) |p| if (@intFromEnum(p.id) >= next_person_before) try std.testing.expect(!p.ownedByPlayer());
             try rivals.validateMercCompanyReadyDays(&gs);
-            gs.deinit();
             break;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             try std.testing.expectEqual(before, digest.stateHash(&gs));
-            try std.testing.expectEqual(capacity_before, gs.arena.queryCapacity());
-            try std.testing.expectEqual(companies_before, gs.merc_companies.keys().ptr);
-            try std.testing.expectEqual(units_before, gs.units.keys().ptr);
-            try std.testing.expectEqual(forces_before, gs.forces.keys().ptr);
-            try std.testing.expectEqual(listings_before, gs.market_listings.items.ptr);
-            try std.testing.expectEqual(history_before, gs.hull_ownership_history.items.ptr);
-            try std.testing.expectEqual(hulls_before, gs.hull_instances.keys().ptr);
-            try std.testing.expectEqual(people_before, gs.people.keys().ptr);
-            gs.deinit();
         }
     }
+    try std.testing.expect(index > 0);
+}
+
+/// The clock one day before `clock` (`Date.prev`). For tests that build a
+/// fixture on a 1st and then advance into it.
+fn clockOnEveForTest(clock: @import("../domain/clock.zig").Clock) @import("../domain/clock.zig").Clock {
+    return .{ .date = clock.date.prev(), .day_index = clock.day_index - 1 };
 }
 
 test "runMercLifecycle: repeated active monthly passes retain bounded staging memory" {
@@ -3071,16 +2785,15 @@ test "two companies on unequal bases each buy only their own board's listings an
     // board and the player's board stocked.
     _ = try listMekOnBoardForTest(&gs, try baseBoardForTest(&gs, second), 1);
     const before = digest.stateHash(&gs);
-    var rng = gs.rng;
-    const rng_before = rng;
-    try buyHullsForCompany(&gs, a, first, gs.clock.day_index, &rng);
+    const rng_before = gs.rng;
+    try buyHullsForCompany(&gs, first);
     try std.testing.expectEqual(before, digest.stateHash(&gs));
-    try std.testing.expectEqual(rng_before, rng);
+    try std.testing.expectEqual(rng_before, gs.rng);
 
     // Either can buy a world-less listing: each takes the one it is offered.
     for ([_]types.MercCompanyId{ first, second }) |id| {
         const surplus = try listDcSurplusMekForTest(&gs, 1);
-        try buyHullsForCompany(&gs, a, id, gs.clock.day_index, &rng);
+        try buyHullsForCompany(&gs, id);
         try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = id }, gs.hull_instances.get(surplus).?.owner);
     }
     try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(player_mek).?.owner);
@@ -3110,9 +2823,7 @@ test "a merc company's buy joins its line as a ready unit on the buy day and cou
     try std.testing.expectEqual(gs.seat(), gs.homeHqFor(player_company));
 
     const day = gs.clock.day_index;
-    var rng = gs.rng;
-    try buyHullsForCompany(&gs, a, id, day, &rng);
-    gs.rng = rng;
+    try buyHullsForCompany(&gs, id);
     try std.testing.expectEqual(day, gs.clock.day_index);
     const bought = for (gs.units.values()) |*u| {
         if (u.hull_instance_id == hull) break u;
@@ -3183,9 +2894,7 @@ test "a dissolving company's hulls are offered world-less to buyers later in the
         (try rivals.mercCompanyBase(&gs, folding)).planet_key = lc_capital.key;
         if (bought_one) {
             const bought = try listDcSurplusMekForTest(&gs, 1);
-            var rng = gs.rng;
-            try buyHullsForCompany(&gs, a, folding, gs.clock.day_index, &rng);
-            gs.rng = rng;
+            try buyHullsForCompany(&gs, folding);
             try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = folding }, gs.hull_instances.get(bought).?.owner);
         }
         const hulls = try a.dupe(types.HullInstanceId, (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), folding)));
@@ -3228,8 +2937,8 @@ test "a replacement is based on a world of its own faction, ready on its foundin
     defer probe.deinit();
     _ = try founding.createCommander(&probe, "T", .LC, .line_officer);
     probe.market_listings.clearRetainingCapacity();
-    var probe_rng = probe.rng;
-    const spawned_id = try spawnReplacementCompany(&probe, a, 30, &probe_rng);
+    probe.clock.day_index = 30;
+    const spawned_id = try spawnReplacementCompany(&probe);
     const spawned = probe.merc_companies.get(spawned_id).?;
     const base = try rivals.mercCompanyBaseWorld(&probe, spawned_id);
     try std.testing.expectEqualStrings(spawned.faction_key, base.faction);
@@ -3243,8 +2952,8 @@ test "a replacement is based on a world of its own faction, ready on its foundin
     gs.market_listings.clearRetainingCapacity();
     const at_base = try listMekOnBoardForTest(&gs, try boardOnForTest(&gs, base.key), 1);
     const surplus = try listDcSurplusMekForTest(&gs, 1);
-    var rng = gs.rng;
-    const id = try spawnReplacementCompany(&gs, a, 30, &rng);
+    gs.clock.day_index = 30;
+    const id = try spawnReplacementCompany(&gs);
     try std.testing.expectEqualStrings(base.key, (try rivals.mercCompanyBase(&gs, id)).planet_key);
     try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = id }, gs.hull_instances.get(surplus).?.owner);
     try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(at_base).?.owner);
@@ -3335,7 +3044,8 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // cored wrecks stay units of their company until its weekly depot pass
     // rebuilds or writes them off (docs/p5d-conflict-world-design.md R8): a
     // kept wreck counts toward the owned line and a written-off one is
-    // replaced by a lifecycle buy, and every lifecycle buy, paid draw,
+    // replaced by a lifecycle buy through the player's buy owner, whose
+    // condition and fence rolls draw on `.rivals`, and every lifecycle buy,
     // liquidation and replacement draws in unit order. A fabrication job
     // covers its company's demand until its part lands
     // (`hq_ops.comingToHq`), so a pass never fabricates or pays twice.
@@ -3347,7 +3057,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 8756527471154896452), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 15553574175404780711), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew
@@ -3583,4 +3293,122 @@ test "a liquidated company's people are all released with no seat and no treasur
     for (gs.units.values()) |u| try std.testing.expect(!rivals.ownedByMercCompany(u.outfit, id));
     try std.testing.expectEqual(funds, gs.funds);
     try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+}
+
+/// A damaged LCT-1V listing's condition: some armour gone, weapons damaged
+/// and destroyed, so a roll places each hit.
+const worn_condition: market.HullCondition = .{ .armor_pct = 60, .quality = .c, .damaged_slots = 2, .destroyed_slots = 1, .missing_components = 0 };
+
+test "a merc company buys a mek off its own lot at the listing price, in the condition the player's buy of the same listing under the same roll gets, while the player pays the difficulty's price" {
+    // docs/p5d-conflict-world-design.md R9-D1, R9-D2; rule 26. The player's
+    // roll draws on `.market`, the company's on `.rivals`, so the player's
+    // stream is set to the company's state to roll the same hull.
+    const a = std.testing.allocator;
+    var gs = GameState.init(a, .{ .seed = 2041 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    gs.difficulty = .veteran;
+    gs.market_listings.clearRetainingCapacity();
+    const price: types.CBills = 1_000_000;
+    const funds: types.CBills = 10_000_000;
+    const company_id: types.MercCompanyId = @enumFromInt(1);
+    try gs.merc_companies.put(gs.allocator(), company_id, .{ .id = company_id, .archetype_key = "enemy_raiders", .unit_name = "Lot Co", .faction_key = "DC", .band_key = test_band });
+    const base = try rivals.giveMercCompanyBaseForTest(&gs, company_id, test_base, funds);
+    try rivals.giveMercCompanyHullsForTest(&gs, company_id, &.{});
+    gs.next_merc_company_id = 2;
+    const lot = market.Listing{ .id = @enumFromInt(gs.next_listing_id), .kind = .unit, .item_key = "LCT-1V", .rarity = .common, .price = price, .hq = base, .condition = worn_condition };
+    gs.next_listing_id += 1;
+    try gs.market_listings.append(gs.allocator(), lot);
+    try std.testing.expectEqual(@as(usize, 1), (try rivals.mercCompanyHullPick(gs.allocator(), &gs, company_id, gs.clock.day_index)).len);
+    const roll_state = gs.rng.prngs[@intFromEnum(rng_mod.Stream.rivals)];
+    const ledger_before = gs.ledger.transactions.items.len;
+
+    try buyHullsForCompany(&gs, company_id);
+
+    const npc = for (gs.units.values()) |u| {
+        if (rivals.ownedByMercCompany(u.outfit, company_id)) break u;
+    } else return error.TestUnexpectedResult;
+    try std.testing.expectEqual(funds - price, try rivals.mercCompanyFunds(&gs, company_id));
+    try std.testing.expectEqual(ledger_before, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = company_id }, gs.hull_instances.get(npc.hull_instance_id).?.owner);
+    try std.testing.expect(npc.armor_pct < 100);
+
+    // The player's buy of the same listing on its seat's board, its stream
+    // where the company's stood.
+    const seat = gs.seat();
+    var player_lot = lot;
+    player_lot.id = @enumFromInt(gs.next_listing_id);
+    player_lot.hq = seat;
+    gs.next_listing_id += 1;
+    try gs.market_listings.append(gs.allocator(), player_lot);
+    gs.hqs.getPtr(seat).?.funds = funds;
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.market)] = roll_state;
+    const bought = try contract_market.buyListing(&gs, gs.market_listings.items.len - 1, .{ .hq = seat });
+    const player = gs.unit(bought.unit).?;
+    try std.testing.expectEqual(funds - types.applyBp(price, gs.diff().purchase_bp), gs.hqs.getPtr(seat).?.funds);
+    try std.testing.expect(gs.diff().purchase_bp != 10_000);
+    try std.testing.expectEqual(contract_market.listingPrice(&gs, lot, .player), types.applyBp(price, gs.diff().purchase_bp));
+    try std.testing.expectEqual(contract_market.listingPrice(&gs, lot, .{ .merc_company = company_id }), price);
+    try std.testing.expectEqual(player.armor_pct, npc.armor_pct);
+    try std.testing.expectEqual(player.quality, npc.quality);
+    try std.testing.expectEqual(player.slots.items.len, npc.slots.items.len);
+    for (player.slots.items, npc.slots.items) |p, n| try std.testing.expectEqual(p.condition, n.condition);
+}
+
+test "a company one C-bill short of its only candidate buys nothing and draws nothing, and the pass still records it under strength" {
+    // Rule 13 and docs/p5d-conflict-world-design.md R9 ("refusal consumes
+    // nothing").
+    const a = std.testing.allocator;
+    var gs = GameState.init(a, .{ .seed = 2042 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    gs.market_listings.clearRetainingCapacity();
+    advancePaydays(&gs, 1);
+    const price: types.CBills = 1_000_000;
+    const id = try putLifecycleCompany(&gs, 1, "Short Co", 3, price - 1, null);
+    _ = try listDcSurplusMekForTest(&gs, price);
+    try std.testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullPick(gs.allocator(), &gs, id, gs.clock.day_index)).len);
+    const before = digest.stateHash(&gs);
+    try buyHullsForCompany(&gs, id);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+
+    const market_before = gs.rng.encode(.market);
+    try runMercLifecycle(&gs);
+    try std.testing.expectEqual(market_before, gs.rng.encode(.market));
+    try std.testing.expectEqual(@as(usize, 1), gs.market_listings.items.len);
+    try std.testing.expectEqual(price - 1, try rivals.mercCompanyFunds(&gs, id));
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index), gs.merc_companies.get(id).?.understrength_since);
+}
+
+test "the world-less surplus is one market: a listing a merc company buys is gone for the player, and one the player buys is gone for the company" {
+    // docs/p5d-conflict-world-design.md R9 ("shared market").
+    const commands = @import("commands.zig");
+    const a = std.testing.allocator;
+    for ([_]bool{ true, false }) |company_first| {
+        var gs = GameState.init(a, .{ .seed = 2043 });
+        defer gs.deinit();
+        _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+        gs.market_listings.clearRetainingCapacity();
+        const id = try putLifecycleCompany(&gs, 1, "Surplus Co", 0, 10_000_000, null);
+        const hull = try listDcSurplusMekForTest(&gs, 1);
+        const listing_id = gs.market_listings.items[0].id;
+        // On both the player's seat board and the company's.
+        try std.testing.expect(contract_market.listingOnBoard(&gs, gs.market_listings.items[0], .{ .hq = gs.seat() }));
+        try std.testing.expectEqual(@as(usize, 1), (try rivals.mercCompanyHullPick(gs.allocator(), &gs, id, gs.clock.day_index)).len);
+        gs.hqs.getPtr(gs.seat()).?.funds = 10_000_000;
+        if (company_first) {
+            try buyHullsForCompany(&gs, id);
+            try std.testing.expectEqual(hull_instance_mod.HullOwner{ .merc_company = id }, gs.hull_instances.get(hull).?.owner);
+            const before = digest.stateHash(&gs);
+            try std.testing.expectError(error.NoSuchListing, commands.execute(&gs, .{ .buy_listing = .{ .listing = listing_id, .buyer = .{ .hq = gs.seat() } } }));
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        } else {
+            _ = try commands.execute(&gs, .{ .buy_listing = .{ .listing = listing_id, .buyer = .{ .hq = gs.seat() } } });
+            try std.testing.expectEqual(hull_instance_mod.HullOwner.player, gs.hull_instances.get(hull).?.owner);
+            try std.testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullPick(gs.allocator(), &gs, id, gs.clock.day_index)).len);
+            const before = digest.stateHash(&gs);
+            try buyHullsForCompany(&gs, id);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
 }
