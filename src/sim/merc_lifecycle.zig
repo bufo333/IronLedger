@@ -2624,27 +2624,115 @@ test "a replacement that bought nothing is under strength and no OpFor, yet keep
     try std.testing.expectEqual(log_before, gs.event_log.items.len);
 }
 
-test "advance_day over a 1st with dissolutions, foundings, NPC buys and the crew pass leaves the campaign unchanged at every allocation failure" {
-    // Rules 11, 17, 69: the fixture executes two runway dissolutions with
-    // their replacements, one striking its board's listings, an
-    // under-strength company's buys off its own board and the surplus that
-    // clear its `understrength_since`, the replacements' founding buys, and
-    // the crew pass's releases and hires. The pass commits step by step, so
-    // the day's campaign backup is what restores it: every failure leaves
-    // the campaign as it was, and the retry is the unfailed day.
+/// The listings `seedNpcBuyDayForTest` adds for company 2's buys, to find
+/// after the day.
+const NpcBuyDay = struct {
+    /// The two own-lot TR-7 abstraction listings company 2 mints from.
+    own_lot: [2]types.ListingId,
+    /// The dispersed TR-7 on Luthien and its market hull.
+    dispersed: types.ListingId,
+    dispersed_hull: types.HullInstanceId,
+};
+
+/// `seedLifecycleAtomicityFixture` on the eve of its 1st, set so company 2
+/// buys every NPC hull path that day. Every world-less listing outlasts the
+/// 1st's refresh, as do two of the TR-7s on company 2's own board; a
+/// dispersed TR-7 on Luthien, company 2's base world, joins them. Those three,
+/// and at most one fighter the refresh's transport slot posts, fit company
+/// 2's one-lance air reserve, so it buys all of them once its line is full.
+/// The dispersed hull was sold by DC, whose roster a seeded campaign always
+/// holds (`roster_seed.seedFactionRosters`), so it is given one. `rivals_burn`
+/// `.rivals` draws steer the fence's roll.
+fn seedNpcBuyDayForTest(gs: *GameState, rivals_burn: usize) !NpcBuyDay {
+    const alloc = gs.allocator();
+    try seedLifecycleAtomicityFixture(gs);
+    gs.clock = clockOnEveForTest(gs.clock);
+    const board = try baseBoardForTest(gs, @enumFromInt(2));
+    var own_lot: [2]types.ListingId = undefined;
+    var kept: usize = 0;
+    var i: usize = 0;
+    while (i < gs.market_listings.items.len) {
+        const l = &gs.market_listings.items[i];
+        if (l.hq == board and std.mem.eql(u8, l.item_key, "TR-7")) {
+            if (kept == own_lot.len) {
+                _ = gs.market_listings.orderedRemove(i);
+                continue;
+            }
+            own_lot[kept] = l.id;
+            kept += 1;
+            l.expires_day = std.math.maxInt(u32);
+        } else if (l.hq == .none) l.expires_day = std.math.maxInt(u32);
+        i += 1;
+    }
+    try std.testing.expectEqual(own_lot.len, kept);
+    try gs.faction_rosters.put(alloc, "DC", .empty);
+    const hull_id: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
+    gs.next_hull_instance_id += 1;
+    try gs.hull_instances.put(alloc, hull_id, .{ .id = hull_id, .base_key = "TR-7", .owner = .market });
+    try sellAsDcSurplusForTest(gs, hull_id);
+    const dispersed: types.ListingId = @enumFromInt(gs.next_listing_id);
+    gs.next_listing_id += 1;
+    try gs.market_listings.append(alloc, .{
+        .id = dispersed,
+        .kind = .unit,
+        .item_key = "TR-7",
+        .rarity = .common,
+        .price = 1,
+        .black_market = true,
+        .planet_key = test_base,
+        .hull_instance_id = hull_id,
+        .expires_day = std.math.maxInt(u32),
+    });
+    for (0..rivals_burn) |_| _ = gs.rng.random(.rivals).int(u32);
+    return .{ .own_lot = own_lot, .dispersed = dispersed, .dispersed_hull = hull_id };
+}
+
+/// No listing on any board has id `id`.
+fn listingGoneForTest(gs: *const GameState, id: types.ListingId) bool {
+    for (gs.market_listings.items) |l| if (l.id == id) return false;
+    return true;
+}
+
+/// The fence defrauded company 2 of the dispersed TR-7: its listing is gone
+/// and its hull is back on DC's roster.
+fn npcFraudForTest(gs: *const GameState, day: NpcBuyDay) bool {
+    const owner = gs.hull_instances.get(day.dispersed_hull).?.owner;
+    return listingGoneForTest(gs, day.dispersed) and owner == .faction and std.mem.eql(u8, owner.faction, "DC");
+}
+
+test "advance_day over a 1st with dissolutions, foundings, every NPC buy path, an NPC fraud and the crew pass leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69. The day executes two runway dissolutions with their
+    // founded replacements, one striking its board's listings; an
+    // under-strength company's buys of
+    // world-less surplus meks (hull transfers) that clear its
+    // `understrength_since`, of own-lot TR-7s (minted hulls) and of a
+    // dispersed TR-7 the fence takes as a fraud (its price and listing
+    // gone, its hull back on DC's roster); the replacements' founding buys;
+    // and the crew pass's releases and hires. The pass commits step by
+    // step, so the day's campaign backup is what restores it. Every failure
+    // leaves `stateHash` as it was, and the hash covers each thing a buy
+    // changes: base HQ funds (`hqs`), `market_listings`, `hull_instances`,
+    // `hull_ownership_history`, `faction_rosters`, `units` and `rng`. The
+    // retry is the unfailed day.
     const commands = @import("commands.zig");
     var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer outer.deinit();
+    // Steer the fence: the fewest `.rivals` draws ahead of the day that make
+    // its roll on company 2's dispersed buy a fraud (2d6 <= 4, 1 in 6).
+    const rivals_burn = for (0..64) |burn| {
+        var probe = GameState.init(outer.allocator(), .{ .seed = 4004 });
+        const day = try seedNpcBuyDayForTest(&probe, burn);
+        _ = try commands.execute(&probe, .advance_day);
+        if (npcFraudForTest(&probe, day)) break burn;
+    } else return error.TestUnexpectedResult;
+
     var gs = GameState.init(outer.allocator(), .{ .seed = 4004 });
-    try seedLifecycleAtomicityFixture(&gs);
-    // Step back onto the eve of the 1st the fixture stands on. The 1st's
-    // refresh keeps the fixture's surplus listed for the month's buys.
-    gs.clock = clockOnEveForTest(gs.clock);
-    for (gs.market_listings.items) |*l| if (l.hq == .none) {
-        l.expires_day = std.math.maxInt(u32);
-    };
+    const day = try seedNpcBuyDayForTest(&gs, rivals_burn);
+    const buyer: types.MercCompanyId = @enumFromInt(2);
     const struck_board = rivals.mercCompanyBaseHq(&gs, @enumFromInt(1)).?;
     const next_person_before = gs.next_person_id;
+    const next_company_before = gs.next_merc_company_id;
+    const funds_before = try rivals.mercCompanyFunds(&gs, buyer);
     var index: usize = 0;
     while (true) : (index += 1) {
         const before = digest.stateHash(&gs);
@@ -2653,11 +2741,42 @@ test "advance_day over a 1st with dissolutions, foundings, NPC buys and the crew
         const result = commands.execute(&gs, .advance_day);
         gs.arena.child_allocator = outer.allocator();
         if (result) |_| {
+            const today = gs.clock.day_index;
             try std.testing.expectEqual(@as(u8, 1), gs.clock.date.day);
             try std.testing.expect(gs.merc_companies.getPtr(@enumFromInt(1)).?.dissolved_day != 0);
             try std.testing.expect(gs.merc_companies.getPtr(@enumFromInt(3)).?.dissolved_day != 0);
-            try std.testing.expect(rivals.mercCompanyHullCounts(&gs, @enumFromInt(2)).meks >= testLineTarget());
-            try std.testing.expectEqual(@as(?u32, null), gs.merc_companies.get(@enumFromInt(2)).?.understrength_since);
+            // Two foundings, each today.
+            try std.testing.expectEqual(next_company_before + 2, gs.next_merc_company_id);
+            for (next_company_before..gs.next_merc_company_id) |id| {
+                try std.testing.expectEqual(today, gs.merc_companies.get(@enumFromInt(id)).?.founded_day);
+            }
+            try std.testing.expect(rivals.mercCompanyHullCounts(&gs, buyer).meks >= testLineTarget());
+            try std.testing.expectEqual(@as(?u32, null), gs.merc_companies.get(buyer).?.understrength_since);
+            // Each path ran. Surplus: a hull instance moved from the market
+            // to an NPC company, the first replacement's founding buy among
+            // them. Own lot: both TR-7 listings gone, each a hull minted
+            // today for company 2 with its purchase row. Black market: the
+            // fraud, paid from company 2's base.
+            var transferred: usize = 0;
+            var founding_bought = false;
+            var minted: usize = 0;
+            for (gs.hull_ownership_history.items) |h| {
+                if (h.from_day != today or !h.isOpen()) continue;
+                const owner = gs.hull_instances.get(h.hull_instance_id).?.owner;
+                if (owner != .merc_company) continue;
+                if (h.acquisition_type == .salvage and std.mem.eql(u8, h.prior_owner_key, "market")) {
+                    transferred += 1;
+                    if (@intFromEnum(owner.merc_company) == next_company_before) founding_bought = true;
+                }
+                if (h.acquisition_type == .purchase and owner.merc_company == buyer and std.mem.eql(u8, gs.hull_instances.get(h.hull_instance_id).?.base_key, "TR-7")) minted += 1;
+            }
+            try std.testing.expect(transferred > 0);
+            try std.testing.expect(founding_bought);
+            for (day.own_lot) |id| try std.testing.expect(listingGoneForTest(&gs, id));
+            try std.testing.expect(minted >= day.own_lot.len);
+            try std.testing.expect(npcFraudForTest(&gs, day));
+            try std.testing.expect(std.mem.indexOfScalar(types.HullInstanceId, gs.faction_rosters.get("DC").?.items, day.dispersed_hull) != null);
+            try std.testing.expect(try rivals.mercCompanyFunds(&gs, buyer) < funds_before);
             // The dissolved company's board is struck.
             for (gs.market_listings.items) |l| try std.testing.expect(l.hq != struck_board);
             // The crew pass hired for the bought hulls and the replacements.
@@ -2877,10 +2996,11 @@ test "a dissolving company's hulls are offered world-less to buyers later in the
     // the liquidating company's wholesale offer, on every buyer's seat. An
     // LC company based on its capital dissolves holding a hull first sold by
     // DC and, in one case, a hull it bought through `buyHullsForCompany`
-    // (open interval: the market). Its replacement and a DC company based on
-    // the DC capital plan after the liquidation in the same pass, before its
-    // LC interval is committed; whoever buys a listed hull fields it the
-    // same day.
+    // (open interval: the market). Step 1 of the pass commits the
+    // liquidation, each listed hull's open interval naming LC as seller;
+    // step 2's buyers, its replacement and a DC company based on the DC
+    // capital, then find those listings on their own seats' boards. Whoever
+    // buys a listed hull fields it the same day.
     const a = std.testing.allocator;
     for ([_]bool{ true, false }) |bought_one| {
         errdefer std.debug.print("with a bought hull: {}\n", .{bought_one});
@@ -2929,7 +3049,9 @@ test "a dissolving company's hulls are offered world-less to buyers later in the
 
 test "a replacement is based on a world of its own faction, ready on its founding day, and its founding buy takes world-less listings, never an HQ board's" {
     // docs/p5d-conflict-world-design.md §L1, R6b-D3; decision M3. Its base
-    // HQ is only staged when it buys, so its board holds nothing yet.
+    // HQ is committed with its founding before it buys, but no refresh has
+    // posted that board yet, so it holds nothing: the founding buy finds
+    // only world-less listings, never a board's on its world.
     const a = std.testing.allocator;
     // A dry run on an empty market finds the base: it is drawn before the
     // founding buy, so the market a same-seed campaign holds cannot move it.
