@@ -349,11 +349,13 @@ pub fn breachNoticeServed(c: *const contract_mod.Contract, day: u32) bool {
 /// `committed_bv` is the snapshot taken at acceptance; only battle moves
 /// the live figure against it, because selling, stripping, mothballing
 /// and transferring a hull are refused while its company is deployed.
+/// The player's contracts only (`contractOwnedByPlayer`): the breach clause
+/// is the player's.
 pub fn checkEffectiveness(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.committed_bv <= 0) continue;
+        if (c.status != .active or c.committed_bv <= 0 or !gs.contractOwnedByPlayer(c)) continue;
         const now = fieldableBv(gs, c.assigned_company);
         const effective = combatEffective(now, c.committed_bv);
         if (effective) {
@@ -876,14 +878,16 @@ fn findOffer(gs: *GameState, offer_id: types.ContractId) ?usize {
 /// Whether a position may still be taken (docs/p5d-conflict-world-design.md
 /// §A "Arriving late" and "Both sides"; decisions D15, D16):
 /// `error.TooLateToArrive` once the day is past its `close_day`, and
-/// `error.OppositeSide` while the outfit holds a position on the other side
-/// of the same conflict (`Contract.holdsPosition`). A position with no
-/// backer is never refused for either. Pure.
-pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract) error{ TooLateToArrive, OppositeSide }!void {
+/// `error.OppositeSide` while `outfit`, the accepting company's, holds a
+/// position on the other side of the same conflict
+/// (`Contract.holdsPosition`, `GameState.contractOutfit`): both sides are
+/// barred per outfit, so another outfit's position never refuses it. A
+/// position with no backer is never refused for either. Pure.
+pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
     if (offer.close_day) |close| if (gs.clock.day_index > close) return error.TooLateToArrive;
     if (offer.conflict_id == .none) return;
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id == offer.conflict_id and c.side != offer.side and c.holdsPosition()) return error.OppositeSide;
+        if (c.conflict_id == offer.conflict_id and c.side != offer.side and c.holdsPosition() and std.meta.eql(gs.contractOutfit(c), outfit)) return error.OppositeSide;
     }
 }
 
@@ -893,13 +897,15 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
     const company = gs.force(company_id) orelse return error.UnknownForce;
     if (company.echelon != .company) return error.NotACompany;
     if (!contract_market.offerEligible(gs, &gs.contract_offers.items[offer_index], company_id)) return error.OutOfRange;
+    // Every outfit's contracts: the walk is keyed by the company, and a
+    // company out on its own contract is deployed whoever owns it.
     var cit = gs.contracts.iterator();
     while (cit.next()) |entry| {
         const c = entry.value_ptr;
         if (c.assigned_company == company_id and c.isRunning()) return error.CompanyDeployed;
     }
     if (company.return_eta_day != null) return error.CompanyInTransit;
-    try requireOpenPosition(gs, &gs.contract_offers.items[offer_index]);
+    try requireOpenPosition(gs, &gs.contract_offers.items[offer_index], gs.forceOutfit(company_id));
 
     // ---- PREPARE: reserve every fallible destination; no GameState mutation ----
 
@@ -1238,8 +1244,51 @@ test "holding one side of a conflict refuses the other side's positions with not
         gs.contracts.getPtr(first).?.status = .completed;
         try requireOpenPosition(&gs, for (gs.contract_offers.items) |*o| {
             if (o.id == second) break o;
-        } else unreachable);
+        } else unreachable, .player);
     }
+}
+
+test "another outfit holding one side of a conflict leaves the player's acceptance of the other side open" {
+    // docs/p5d-conflict-world-design.md §A "Both sides" is per outfit
+    // (decision D16; ARCHITECTURE.md §5 "Ownership"); rule 13.
+    const digest = @import("digest.zig");
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 74014 });
+    defer gs.deinit();
+    const w = try bothSidesForTest(&gs);
+    // A merc company's root company force holds the aggressor position, in
+    // memory under the next contract id.
+    const company: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), company, .{ .id = company, .faction_key = "DC", .band_key = "band_1_2" });
+    const root = try gs.createForce("Npc Company", .company, .none);
+    gs.force(root).?.outfit = .{ .merc_company = company };
+    const npc_force = rivals.mercCompanyForce(&gs, company).?;
+    try std.testing.expectEqual(root, npc_force);
+    var held = for (gs.contract_offers.items) |o| {
+        if (o.id == w.aggressor) break o;
+    } else unreachable;
+    held.id = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    held.status = .active;
+    held.assigned_company = npc_force;
+    try gs.contracts.put(gs.allocator(), held.id, held);
+    try std.testing.expectEqual(types.Outfit{ .merc_company = company }, gs.contractOutfit(gs.contracts.getPtr(held.id).?));
+    const defender = for (gs.contract_offers.items) |*o| {
+        if (o.id == w.defender) break o;
+    } else unreachable;
+    // The merc company's own outfit is barred from the other side; the
+    // player's is not.
+    try std.testing.expectError(error.OppositeSide, requireOpenPosition(&gs, defender, .{ .merc_company = company }));
+    try requireOpenPosition(&gs, defender, .player);
+    const taken = try commands.execute(&gs, .{ .accept_contract = .{ .offer = w.defender, .company = w.alpha } });
+    try std.testing.expectEqual(w.defender, taken.contract);
+    try std.testing.expectEqual(contract_mod.ContractStatus.active, gs.contracts.get(held.id).?.status);
+    // The player's own defender-side hold still refuses the aggressor side,
+    // consuming nothing.
+    const before = digest.stateHash(&gs);
+    try std.testing.expectError(commands.Error.OppositeSide, commands.execute(&gs, .{ .accept_contract = .{ .offer = w.aggressor, .company = w.bravo } }));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
 }
 
 test "accepting a position changes nothing when any allocation fails" {

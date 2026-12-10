@@ -348,6 +348,112 @@ pub const ForeignOutfitForTest = struct {
     }
 };
 
+/// Another outfit's contracts for tests that prove the player's contract
+/// rules, stops, views and commands pass them by (ARCHITECTURE.md §5
+/// "Ownership"; `GameState.contractOwnedByPlayer`), built in memory under
+/// the next contract ids. They stand on the root company forces
+/// (`rivals.mercCompanyForce`) of the second and third merc companies, so
+/// the position rules, which see every outfit's contracts, leave the first
+/// company's `ForeignOutfitForTest` holdings where they are. Each is on the
+/// world and conflict side given (a player contract's) and in a state a
+/// player contract rule acts on:
+/// - `transit`, on the third company: an opposed raid arriving tomorrow
+///   (arrival, interdiction, the payday projection);
+/// - `active`, on the second: an opposed raid on station with no
+///   engagement scheduled, far below its committed strength, its attrition
+///   objective met, an arc with a committed non-combat operation, employer
+///   support terms, a monthly net and a term ending inside a month
+///   (scheduling, events, effectiveness, operations, arc clocks, command
+///   capacity, the contract-world board, payday, end of term, warnings);
+/// - `closed`, on the second: a completed tour with victory points (the
+///   rating, history and worked worlds).
+pub const ForeignContractsForTest = struct {
+    pub const Which = enum { transit, active, closed };
+    const count = @typeInfo(Which).@"enum".fields.len;
+
+    ids: [count]types.ContractId,
+    operation: types.OperationId,
+
+    /// Take the fixture's ids from the counters without inserting anything,
+    /// so a twin advances its counters exactly as `insert` does.
+    pub fn reserve(gs: *GameState) ForeignContractsForTest {
+        const first = gs.next_contract_id;
+        gs.next_contract_id += count;
+        const operation: types.OperationId = @enumFromInt(gs.next_operation_id);
+        gs.next_operation_id += 1;
+        var ids: [count]types.ContractId = undefined;
+        for (&ids, 0..) |*id_out, i| id_out.* = @enumFromInt(first + @as(u32, @intCast(i)));
+        return .{ .ids = ids, .operation = operation };
+    }
+
+    pub fn id(self: ForeignContractsForTest, which: Which) types.ContractId {
+        return self.ids[@intFromEnum(which)];
+    }
+
+    /// `reserve`, then insert the contracts under those ids.
+    pub fn insert(gs: *GameState, planet_key: []const u8, conflict: types.ConflictId, side: contract_mod.ConflictSide) !ForeignContractsForTest {
+        const rivals = @import("rivals.zig");
+        if (gs.merc_companies.count() < 3) return error.TestUnexpectedResult;
+        const second = rivals.mercCompanyForce(gs, gs.merc_companies.keys()[1]).?;
+        const third = rivals.mercCompanyForce(gs, gs.merc_companies.keys()[2]).?;
+        const fx = reserve(gs);
+        const alloc = gs.allocator();
+        const day = gs.clock.day_index;
+        try gs.contracts.ensureUnusedCapacity(alloc, count);
+        for (std.enums.values(Which)) |which| {
+            var c: contract_mod.Contract = .{ .id = fx.id(which), .kind = .objective_raid, .employer_key = "LC", .enemy_key = "DC", .planet_key = planet_key, .terms = .{ .length_months = 3, .base_pay_month = 400_000, .overhead_pct = 50 }, .monthly_net = 300_000, .enemy_lances = 2, .enemy_lance_bv = 4_000, .enemy_lance_tons = 200, .conflict_id = conflict, .side = side };
+            switch (which) {
+                .transit => {
+                    c.status = .transit;
+                    c.assigned_company = third;
+                    c.transit_days = 10;
+                    c.arrive_day = day + 1;
+                },
+                .active => {
+                    c.status = .active;
+                    c.assigned_company = second;
+                    c.start_day = day;
+                    c.end_day = day + 20;
+                    c.objective = .attrition;
+                    c.committed_bv = 100_000_000;
+                    c.enemy_pool_bv = 100;
+                    c.enemy_pool_remaining = 10;
+                    c.arc_key = "enemy_supply_network";
+                    try c.operations.append(alloc, .{ .id = fx.operation, .template_key = "map_supply_routes", .state = .committed, .opened_day = 0, .committed_day = 0 });
+                },
+                .closed => {
+                    c.status = .completed;
+                    c.assigned_company = second;
+                    c.start_day = 0;
+                    c.end_day = day;
+                    c.victory_points = 60;
+                    c.score = 5;
+                },
+            }
+            gs.contracts.putAssumeCapacity(c.id, c);
+        }
+        return fx;
+    }
+
+    /// Remove the inserted contracts, leaving every other entry in order.
+    pub fn remove(self: ForeignContractsForTest, gs: *GameState) void {
+        for (self.ids) |contract_id| std.debug.assert(gs.contracts.orderedRemove(contract_id));
+    }
+
+    /// A digest of the inserted contracts as they stand.
+    pub fn hash(self: ForeignContractsForTest, gs: *GameState) u64 {
+        const digest = @import("digest.zig");
+        var h = std.hash.Wyhash.init(0);
+        for (self.ids) |contract_id| digest.update(&h, gs.contracts.get(contract_id).?);
+        return h.final();
+    }
+
+    /// Whether `contract_id` is one of the inserted contracts.
+    pub fn holds(self: ForeignContractsForTest, contract_id: types.ContractId) bool {
+        return std.mem.indexOfScalar(types.ContractId, &self.ids, contract_id) != null;
+    }
+};
+
 /// Twelve reachable wrecks: a salvage decision long enough to scroll in the
 /// smallest supported modal.
 const many_wrecks = blk: {
@@ -712,17 +818,23 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 /// people may change (R7), and its stock, which holds the wreck's parts, so
 /// no player rule moved its staff either; the miserable veteran is still on
 /// the books (no turnover) and the trainee's program unchanged. NPC policy
-/// may heal its wounded. As the player's systems see them
+/// may heal its wounded. A also holds another outfit's contracts
+/// (`ForeignContractsForTest`) on the player's contract world and conflict
+/// side (galatea, unbacked, at home): they come out as they went in, and
+/// no ledger row, log line, decision, battle report or contract-world
+/// listing names them or their companies; the rating and the payday
+/// projection read as B's. As the player's systems see them
 /// (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = seed }), GameState.init(std.testing.allocator, .{ .seed = seed }) };
     defer for (&twins) |*g| g.deinit();
+    var player_contract: types.ContractId = .none;
     for (&twins) |*g| {
         _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
         const co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
-        if (deployed) _ = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
+        if (deployed) player_contract = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
     }
     const a = &twins[0];
     const b = &twins[1];
@@ -730,6 +842,11 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     try std.testing.expectEqual(fx, ForeignOutfitForTest.reserve(b));
     a.unit(fx.units[1]).?.markWreckedBy(.scrap);
     const inserted = fx.holdingsHash(a);
+    const held: contract_mod.Contract = if (a.contracts.get(player_contract)) |c| c else .{ .id = .none, .kind = .objective_raid, .employer_key = "LC", .enemy_key = "DC", .planet_key = "galatea", .terms = .{ .length_months = 3, .base_pay_month = 400_000 } };
+    const fc = try ForeignContractsForTest.insert(a, held.planet_key, held.conflict_id, held.side);
+    try std.testing.expectEqual(fc, ForeignContractsForTest.reserve(b));
+    const contracts_inserted = fc.hash(a);
+    const npc_companies = [_]types.ForceId{ a.contracts.get(fc.id(.transit)).?.assigned_company, a.contracts.get(fc.id(.active)).?.assigned_company };
     const training = a.person(fx.person(.trainee)).?.training;
     const start = a.clock.day_index;
     var reports: usize = 0;
@@ -769,6 +886,15 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     digest.update(&base_a, base_without_funds);
     digest.update(&base_b, b.hqs.getPtr(fx.hq).?.*);
     try std.testing.expectEqual(base_b.final(), base_a.final());
+    try std.testing.expectEqual(contracts_inserted, fc.hash(a));
+    for (a.ledger.transactions.items) |t| try std.testing.expect(!fc.holds(t.contract) and std.mem.indexOfScalar(types.ForceId, &npc_companies, t.company) == null);
+    for (a.event_log.items) |e| try std.testing.expect(!fc.holds(e.contract) and std.mem.indexOfScalar(types.ForceId, &npc_companies, e.company) == null);
+    for (a.event_queue.pending.items) |ev| try std.testing.expect(!fc.holds(ev.contract));
+    for (a.battle_reports.kept.items) |r| try std.testing.expect(!fc.holds(r.contract));
+    for (a.market_listings.items) |l| try std.testing.expect(std.mem.indexOfScalar(types.ForceId, &npc_companies, l.company) == null);
+    try std.testing.expectEqual(try @import("rating.zig").score(b), try @import("rating.zig").score(a));
+    try std.testing.expectEqual(@import("treasury.zig").nextPaydayContractPay(b), @import("treasury.zig").nextPaydayContractPay(a));
+    fc.remove(a);
     fx.remove(a);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();

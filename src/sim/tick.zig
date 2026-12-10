@@ -658,10 +658,13 @@ fn runMarkets(gs: *GameState) !void {
 }
 
 /// contract lifecycle: transit arrivals and completions, checked daily.
+/// The player's contracts only (`GameState.contractOwnedByPlayer`): another
+/// outfit's neither arrives nor ends by the player's rules here.
 fn runContracts(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
+        if (!gs.contractOwnedByPlayer(c)) continue;
         switch (c.status) {
             .transit => if (c.arrive_day != null and gs.clock.day_index >= c.arrive_day.?) {
                 c.status = .active;
@@ -724,11 +727,12 @@ fn runContracts(gs: *GameState) !void {
 /// player does not wait until end-of-term.  Non-collapse finales (held) may
 /// also be selected here if the terminal beat has been reached.
 /// Failure-atomic per contract: `resolveFinale` follows validate→reserve→commit.
+/// The player's contracts only (`GameState.contractOwnedByPlayer`).
 fn resolveArcFinales(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.arc_key.len == 0) continue;
+        if (c.status != .active or c.arc_key.len == 0 or !gs.contractOwnedByPlayer(c)) continue;
         if (!operations.finaleCollapseDue(c)) continue;
         const f = try operation_control.resolveFinale(gs, c) orelse continue;
         if (f.ends_contract) {
@@ -818,12 +822,14 @@ fn runFinances(gs: *GameState) !void {
     // fresh monthly cap.
     for (gs.policies.items) |*policy| policy.sent_this_month = 0;
 
-    // Active contracts pay monthly; beachhead deployments cost hardship pay
-    // (ARCH §9.6) — both lines itemized per company.
+    // The player's active contracts pay monthly; beachhead deployments cost
+    // hardship pay (ARCH §9.6) — both lines itemized per company. Another
+    // outfit's contract pays nothing into the player's ledger
+    // (`GameState.contractOwnedByPlayer`).
     var cit = gs.contracts.iterator();
     while (cit.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active) continue;
+        if (c.status != .active or !gs.contractOwnedByPlayer(c)) continue;
         try gs.postTransaction(.{
             .day = gs.clock.day_index,
             .amount = c.monthly_net,

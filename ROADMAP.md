@@ -2094,7 +2094,8 @@ matter until something does.
   - R8 mechbay parity.
   - R9 procurement parity.
   - R10 sale parity.
-  - R11 NPC contracts and travel (replaces P5d.1i and P5d.1j).
+  - R11a contract ownership; R11b NPC contracts and travel (replaces P5d.1i
+    and P5d.1j).
   - R12 operating costs and solvency.
   - R13 NPC policy growth (upgrades, the cash-pressure ladder, earned air,
     promotion).

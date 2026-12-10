@@ -783,10 +783,11 @@ pub fn execute(gs: *GameState, cmd: Command) Error!Result {
 }
 
 /// Commands are the player's (ARCHITECTURE.md §5 "Ownership"; rules 7, 32):
-/// a payload `UnitId`, `ForceId`, `PersonId` or `HqId` naming another
-/// outfit's unit, force, person or HQ is refused as `UnknownUnit` /
-/// `UnknownForce` / `UnknownPerson` / `UnknownHq`, the refusal an id naming
-/// nothing gets. Every id of these
+/// a payload `UnitId`, `ForceId`, `PersonId`, `HqId` or `ContractId` naming
+/// another outfit's unit, force, person, HQ or contract
+/// (`GameState.contractOwnedByPlayer`) is refused as `UnknownUnit` /
+/// `UnknownForce` / `UnknownPerson` / `UnknownHq` / `UnknownContract`, the
+/// refusal an id naming nothing gets. Every id of these
 /// types in the active payload is checked, directly or inside a payload
 /// struct, tagged union (`Site`, `Treasury`) or optional. Reads only: no
 /// state, ID or RNG changes (rules 11–13).
@@ -812,6 +813,10 @@ fn refuseForeignIn(gs: *GameState, value: anytype) Error!void {
     }
     if (T == types.HqId) {
         if (gs.hqs.getPtr(value)) |h| if (!h.ownedByPlayer()) return Error.UnknownHq;
+        return;
+    }
+    if (T == types.ContractId) {
+        if (gs.contracts.getPtr(value)) |c| if (!gs.contractOwnedByPlayer(c)) return Error.UnknownContract;
         return;
     }
     switch (@typeInfo(T)) {
@@ -840,21 +845,27 @@ fn carriesEntityIdForTest(comptime T: type, comptime ids: []const type) bool {
     };
 }
 
-test "every command naming another outfit's unit, force, person or HQ is refused as unknown and changes nothing" {
+test "every command naming another outfit's unit, force, person, HQ or contract is refused as unknown and changes nothing" {
     // ARCHITECTURE.md §5 "Ownership"; rules 7, 13, 32.
     const campaign_scripts = @import("campaign_scripts.zig");
     var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 7803 }), GameState.init(std.testing.allocator, .{ .seed = 7803 }) };
     defer for (&twins) |*g| g.deinit();
     var co: types.ForceId = .none;
+    var player_contract: types.ContractId = .none;
     for (&twins) |*g| {
         _ = try execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
         co = (try execute(g, .{ .new_company = "Alpha" })).created_force;
+        player_contract = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
     }
     const a = &twins[0];
     const b = &twins[1];
     const fx = try campaign_scripts.ForeignOutfitForTest.insert(a);
     _ = campaign_scripts.ForeignOutfitForTest.reserve(b);
+    const held = a.contracts.get(player_contract).?;
+    const fc = try campaign_scripts.ForeignContractsForTest.insert(a, held.planet_key, held.conflict_id, held.side);
+    _ = campaign_scripts.ForeignContractsForTest.reserve(b);
     const inserted = fx.hash(a);
+    const contracts_inserted = fc.hash(a);
     const unit = fx.units[0];
     const force = fx.force;
     const lance = fx.lance;
@@ -956,16 +967,40 @@ test "every command naming another outfit's unit, force, person or HQ is refused
         .{ .set_office_staff = .{ .hq = hq, .role = .admin_hr, .delta = 1 } },
         .{ .cover_shortfall = .{ .hq = hq, .part_key = "comp_arm", .quantity = 1 } },
     };
+    // Likewise every other id in a contract case names the player's own
+    // entity, so only the other outfit's contract, on station with an
+    // operation, can draw the refusal.
+    const npc_contract = fc.id(.active);
+    const npc_operation = fc.operation;
+    const player_lance = a.force(co).?.children.items[0];
+    const foreign_contracts = [_]Command{
+        .{ .accept_contract = .{ .offer = npc_contract, .company = co } },
+        .{ .negotiate = .{ .offer = npc_contract, .term = .pay } },
+        .{ .complete_contract = npc_contract },
+        .{ .confirm_orders = npc_contract },
+        .{ .battle_order = .{ .contract = npc_contract, .order = .engage } },
+        .{ .emergency_resupply = npc_contract },
+        .{ .commit_operation = .{ .contract = npc_contract, .operation = npc_operation, .intent = .secure_objective } },
+        .{ .decline_operation = .{ .contract = npc_contract, .operation = npc_operation } },
+        .{ .task_lance = .{ .contract = npc_contract, .operation = npc_operation, .lance = player_lance, .task = .reserve } },
+        .{ .clear_lance_task = .{ .contract = npc_contract, .operation = npc_operation, .lance = player_lance } },
+        .{ .set_operation_tempo = .{ .contract = npc_contract, .operation = npc_operation, .tempo = .advance } },
+        .{ .apply_intervention = .{ .contract = npc_contract, .operation = npc_operation, .intervention = .air_cover } },
+        .{ .withdraw_operation = .{ .contract = npc_contract, .operation = npc_operation } },
+        .{ .exploit_operation = .{ .contract = npc_contract, .operation = npc_operation } },
+        .{ .consolidate_operation = .{ .contract = npc_contract, .operation = npc_operation } },
+    };
     // Each table holds exactly one case for every command whose payload can
     // carry an id of its kinds.
     const tables = .{
         .{ &foreign, &[_]type{ types.UnitId, types.ForceId } },
         .{ &foreign_people, &[_]type{types.PersonId} },
         .{ &foreign_hqs, &[_]type{types.HqId} },
+        .{ &foreign_contracts, &[_]type{types.ContractId} },
     };
-    // Three tables over every command field outgrow the default comptime
+    // Four tables over every command field outgrow the default comptime
     // branch quota.
-    @setEvalBranchQuota(4000);
+    @setEvalBranchQuota(6000);
     inline for (tables) |t| {
         var covered = std.enums.EnumSet(std.meta.Tag(Command)).initEmpty();
         for (t[0]) |cmd| {
@@ -998,6 +1033,11 @@ test "every command naming another outfit's unit, force, person or HQ is refused
         try std.testing.expectError(Error.UnknownHq, execute(a, cmd));
         try std.testing.expectEqual(before, digest.stateHash(a));
     }
+    for (foreign_contracts) |cmd| {
+        errdefer std.debug.print("command {s}\n", .{@tagName(cmd)});
+        try std.testing.expectError(Error.UnknownContract, execute(a, cmd));
+        try std.testing.expectEqual(before, digest.stateHash(a));
+    }
     // One player-id case per payload shape (a bare unit, force, person or
     // HQ, a struct holding one, a site and a treasury) answers as it does in
     // the twin without the foreign entities.
@@ -1015,6 +1055,9 @@ test "every command naming another outfit's unit, force, person or HQ is refused
         .{ .order_part = .{ .part_key = "mlas", .quantity = 1, .dest = .{ .company = co } } },
         .{ .buy_listing = .{ .listing = .none, .buyer = .{ .company = co } } },
         .{ .transfer = .{ .from = .{ .company = co }, .to = .outfit, .amount = 1 } },
+        .{ .confirm_orders = player_contract },
+        .{ .emergency_resupply = player_contract },
+        .{ .complete_contract = player_contract },
     };
     for (player_cases) |cmd| {
         errdefer std.debug.print("player command {s}\n", .{@tagName(cmd)});
@@ -1023,6 +1066,8 @@ test "every command naming another outfit's unit, force, person or HQ is refused
         if (without) |_| _ = try with_foreign else |err| try std.testing.expectError(err, with_foreign);
     }
     try std.testing.expectEqual(inserted, fx.hash(a));
+    try std.testing.expectEqual(contracts_inserted, fc.hash(a));
+    fc.remove(a);
     fx.remove(a);
     try std.testing.expectEqual(digest.stateHash(b), digest.stateHash(a));
 }

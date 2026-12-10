@@ -186,7 +186,9 @@ pub fn sendHome(gs: *GameState, company: types.ForceId, key: []const u8, qty: u3
     sendHomeAssumeCapacity(gs, company, key, qty);
 }
 
-/// The planet a site physically sits on.
+/// The planet a site physically sits on. A company site follows that
+/// company's own contract whichever outfit owns it
+/// (`GameState.deploymentContract`).
 pub fn sitePlanetKey(gs: *GameState, site: types.Site) ?[]const u8 {
     return switch (site) {
         .outfit => gs.seatPlanetKey(),

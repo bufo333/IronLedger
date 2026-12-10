@@ -765,6 +765,8 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
     for (gs.ledger.transactions.items) |*t| {
         if (std.mem.indexOfScalar(types.ForceId, fids.items, t.company) != null) t.company = .none;
     }
+    // Every outfit's contracts: the walk is keyed by the disbanded company,
+    // and only that company's own contracts name it.
     for ([_][]contract_mod.Contract{ gs.contracts.values(), gs.contract_offers.items }) |list| {
         for (list) |*c| if (c.assigned_company == co) {
             c.assigned_company = .none;

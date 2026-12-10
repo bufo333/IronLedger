@@ -171,11 +171,12 @@ pub fn execDeclineOperation(gs: *GameState, args: @FieldType(commands.Command, "
 /// Called once per day, before `operations.advanceClocks`.
 /// (The finale resolution sub-step was removed in P4h; resolveFinale is now called
 /// by tick.resolveArcFinales and tick.runContracts.)
+/// The player's contracts only (`GameState.contractOwnedByPlayer`).
 pub fn resolveDueOperations(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.arc_key.len == 0) continue;
+        if (c.status != .active or c.arc_key.len == 0 or !gs.contractOwnedByPlayer(c)) continue;
 
         // Resolve committed non-combat operations that are due.
         for (c.operations.items) |*op| {

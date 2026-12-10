@@ -277,19 +277,27 @@ A package has one primary invariant or subsystem outcome.
   disposition; a liquidation, judged first, sells every unit of the
   company through it into its inert base, and no sold hull is listed
   (`planLiquidation` is gone); no schema step.
-- [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
-  company forces as contracts under the player's acceptance, travel, pay and
-  release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6b.2 and P5.
+- [x] P5d R11a NPC contract ownership: every contract belongs to its
+  company's outfit (`GameState.contractOutfit`); every player rule,
+  stop, view and command walk of contracts sees only the player's,
+  commands and queries read another outfit's contract id as unknown,
+  `OppositeSide` is the holder's own, and a company's posture, world
+  and a standing need's stand-down see every outfit's; no production
+  path creates an NPC contract; no schema step.
+- [ ] P5d R11b NPC contracts and travel: conflicts' positions are taken
+  by NPC company forces as contracts under the player's acceptance,
+  travel, pay and release rules (replaces P5d.1i and P5d.1j). Needs
+  R11a.
 - [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
   payroll and HQ upkeep owners charge NPC outfits; dissolution by the
-  player's solvency rule (P6). Needs R11.
+  player's solvency rule (P6). Needs R11b.
 - [ ] P5d R13 NPC policy growth: upgrades, the cash-pressure ladder, earned air
   and promotion as policy calling the player's buy and sale owners; the
   no-passive-decay recovery proof. Needs R12.
 - [ ] P5d.1k present forces are the opposition: the NPC companies on a
   contract present on the battle day feed the opposition pool and the
   briefing; the counter-hire is deleted; late-arrival notice. Needs P5d.1f
-  and R11.
+  and R11b.
 - [ ] P5d.5 NPC contract and battle parity, minus the opposition route met by
   P5d.1k: NPC companies on a contract fight with their own units, choose
   doctrine-based withdrawals, concede or breach when unable to field, and
@@ -310,7 +318,7 @@ A package has one primary invariant or subsystem outcome.
   beats. Needs P5d.1c and P5d.1g.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes
   including arrival); a fill is an NPC company's contract. Needs P5d.1f and
-  R11.
+  R11b.
 - [ ] P5d.1p political decisions: in-reach, stake-bearing happenings raise
   personage-owned inbox decisions with a deadline and default. Needs P5d.1g
   and P5d.1n.

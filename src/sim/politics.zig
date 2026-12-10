@@ -706,7 +706,8 @@ pub fn advanceWorld(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
 // ---------------------------------------------------------------- standing needs
 
 /// Whether a contract holding its position (`Contract.holdsPosition`) is
-/// backed by conflict `id`.
+/// backed by conflict `id`. Every outfit's contracts: a standing need does
+/// not stand down while any outfit holds its position.
 fn backsRunningContract(gs: *const GameState, id: types.ConflictId) bool {
     for (gs.contracts.values()) |*c| {
         if (c.conflict_id == id and c.holdsPosition()) return true;
@@ -953,6 +954,7 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
             .offensive => try validateOffensive(gs, c, row, wi, &contested),
         }
     }
+    // Every outfit's contracts: integrity validation sees every owner.
     for ([_][]const contract_mod.Contract{ gs.contracts.values(), gs.contract_offers.items }) |list| {
         for (list) |*c| try validateBacker(gs, c);
     }
@@ -1890,6 +1892,40 @@ test "a month start past the standing lifetime stands needs down and replaces th
     try std.testing.expectEqual(standing_before - 1, stood_down);
     try std.testing.expectEqual(stood_down, replaced);
     try validate(&gs);
+}
+
+test "a standing need does not stand down while another outfit's running contract holds its position" {
+    // ARCHITECTURE.md §5 "Ownership": the stand-down rule sees every
+    // outfit's contracts (docs/p5d-conflict-world-design.md §E, F1).
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 73018 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const held = for (gs.conflicts.values()) |v| {
+        if (v.family == .standing) break v;
+    } else unreachable;
+    const company = gs.merc_companies.keys()[0];
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{
+        .id = cid,
+        .kind = .garrison_duty,
+        .employer_key = held.defender.faction_key,
+        .enemy_key = "PER",
+        .planet_key = held.planet_key,
+        .terms = .{ .length_months = 6, .base_pay_month = 100_000 },
+        .status = .transit,
+        .assigned_company = rivals.mercCompanyForce(&gs, company).?,
+        .conflict_id = held.id,
+    });
+    try std.testing.expect(!gs.contractOwnedByPlayer(gs.contracts.getPtr(cid).?));
+    const day = held.opened_day + tuning.politics.standing_lifetime_days;
+    try std.testing.expect(!standDownDue(&gs, &held, day));
+    gs.contracts.getPtr(cid).?.status = .active;
+    try std.testing.expect(!standDownDue(&gs, &held, day));
+    // Once the contract no longer holds the position, the need stands down.
+    gs.contracts.getPtr(cid).?.status = .completed;
+    try std.testing.expect(standDownDue(&gs, &held, day));
 }
 
 test "every hiring world with a ruler holds one standing need from the campaign's first day, instigated by its ruler" {

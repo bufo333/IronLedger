@@ -115,11 +115,12 @@ pub fn report(gs: *GameState) !Report {
         r.command = .{ .score = desk_score + officer_score, .desks_have = have, .desks_need = need, .officers = officers };
         total += r.command.score;
     }
-    // Combat record: every contract's outcome, plus what events did to the name.
+    // Combat record: every player contract's outcome, plus what events did to the name.
     {
         var pts: i32 = 0;
         var done: u32 = 0;
-        for (gs.contracts.values()) |c| {
+        for (gs.contracts.values()) |*c| {
+            if (!gs.contractOwnedByPlayer(c)) continue;
             switch (c.status) {
                 .completed => {
                     done += 1;

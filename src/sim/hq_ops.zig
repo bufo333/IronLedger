@@ -1169,7 +1169,8 @@ fn payBayJob(gs: *GameState, scope: maintenance.Scope, job: *const state_mod.Bay
 // ---- C4b HQ/network command handlers moved from commands.zig ----
 
 /// A world is reachable for founding if a ring or beachhead band covers
-/// it, or the outfit has worked a contract there.
+/// it, or the player has worked a contract there (another outfit's
+/// contract opens no world to the player, `GameState.contractOwnedByPlayer`).
 fn reachable(gs: *GameState, world: *const planet_mod.Planet) bool {
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| {
@@ -1180,7 +1181,7 @@ fn reachable(gs: *GameState, world: *const planet_mod.Planet) bool {
     }
     var cit = gs.contracts.iterator();
     while (cit.next()) |entry| {
-        if (std.mem.eql(u8, entry.value_ptr.planet_key, world.key)) return true;
+        if (gs.contractOwnedByPlayer(entry.value_ptr) and std.mem.eql(u8, entry.value_ptr.planet_key, world.key)) return true;
     }
     return false;
 }
@@ -1429,6 +1430,7 @@ pub fn validateHqHistory(gs: *const GameState) error{CorruptSave}!void {
     }
     for (gs.ledger.transactions.items) |t| try validateHqReference(gs, t.hq, true);
     for (gs.event_log.items) |e| try validateHqReference(gs, e.hq, true);
+    // Every outfit's contracts: integrity validation sees every owner.
     for (gs.contracts.values()) |c| try validateHqReference(gs, c.offer_hq, true);
     for (gs.contract_offers.items) |c| try validateHqReference(gs, c.offer_hq, false);
     for (gs.part_orders.items) |o| switch (o.dest) {

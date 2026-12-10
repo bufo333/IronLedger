@@ -1082,7 +1082,8 @@ row:
 
 "Evidence" names the specific acceptance proof beyond that floor. A "D"
 prerequisite is a product-policy decision the increment's plan settles with
-John before approval.
+John before approval. R11 is delivered as R11a and R11b; elsewhere in this
+document "R11" where it describes the hire behaviour means the two together.
 
 | Id | One bounded outcome | Prerequisites | Evidence |
 | --- | --- | --- | --- |
@@ -1113,14 +1114,15 @@ John before approval.
 | **R9a** hull procurement (landed) | Every NPC hull bought by `buyHullFor` → `buyListing` at its base HQ in its outfit's buy scope, chosen by `rivals.mercCompanyHullPick`; `selectNpcProcurement`, `stageBuy` and the merc draw path go (R9-D1–D5) | R6b.2, R8 | refusal consumes nothing; shared market |
 | **R9b** parts procurement (landed) | NPC field spares and components bought by the board part buy and `orderPart` at its base, chosen by `spareDemand` / `componentDemand` (`rivals.mercCompanyPartsPass`); quiet deliveries; schema v86 (R9b-D1–D3) | R9a | refusal consumes nothing; shared market |
 | **R10** sale parity (landed) | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9b | sale price equals `unitSaleValue` |
-| **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5b, R6b.2, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
-| **R12** operating costs and solvency | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 | R11, P6 | an idle company's burn equals the player owners' for the same assets |
+| **R11a** contract ownership (landed) | Every contract belongs to its company's outfit; player walks, views and commands see only the player's; no production path creates an NPC contract; no schema step | R5b, R6b.2, P5 | contract isolation twin over a weekly, payday and monthly pass and a deployed engagement; query isolation; command refusals consume nothing; `OppositeSide` per outfit |
+| **R11b** NPC hires, travel, pay and release (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R11a | `arrive_day` equals the player rule for the same route; late candidate refused |
+| **R12** operating costs and solvency | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 | R11b, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof | R12 | §L9 recovery and its no-supply twin |
-| **P5d.1k** present forces are the opposition | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11 | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
+| **P5d.1k** present forces are the opposition | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
 | **P5d.1l** defender reaction and late hiring | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause | 1k | hire only if it can arrive; escalation independent of the player |
 | **P5d.1m** quiet-contract threats | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
-| **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11 | close-day priority; tie order; refusal consumes nothing |
+| **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
@@ -1133,7 +1135,7 @@ that provides the matching income (R12 after R11).
 
 **Delivery order:** P5d.2, P5d.3, 4a, 4b, 4c, 1a, 1b, 1c, 1d, 1e, 1f, 1g, 1h
 (all landed), then the parity increments R1, R2, R3, R4, R5a, R5b, R6a, R6b.1,
-R6b.2, R7, R8, R9, R10, R11, R12, R13, then the political chain R11 → 1k (the companies on
+R6b.2, R7, R8, R9, R10, R11a, R11b, R12, R13, then the political chain R11b → 1k (the companies on
 contracts are the opposition; the counter-hire goes) → P5d.5 → 1l, 1m (hires
 as R11 contracts) → 4k (co-located recruiting reads the base HQ's world) →
 1n, 1o (a fill is an R11 contract), 1p → 4l (D29; NPC artillery can use the

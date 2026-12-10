@@ -90,9 +90,11 @@ fn nextBattleGap(gs: *GameState, c: *const contract_mod.Contract) u32 {
 /// The shortest gap between engagements on a non-garrison contract.
 pub const min_gap_days: u32 = 3;
 
-/// Days until the contract's next engagement; null when none is scheduled.
+/// Days until the contract's next engagement; null when none is scheduled
+/// and for another outfit's contract, which has no contact window, stop or
+/// warning of the player's (`GameState.contractOwnedByPlayer`).
 pub fn daysToContact(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
-    if (c.status != .active) return null;
+    if (c.status != .active or !gs.contractOwnedByPlayer(c)) return null;
     const day = c.next_battle_day orelse return null;
     return day -| gs.clock.day_index;
 }
@@ -123,11 +125,13 @@ pub fn effectiveRoe(gs: *GameState, c: *const contract_mod.Contract, company: ty
     return if (gs.force(company)) |f| f.roe else .standard;
 }
 
-/// An active contract with someone to fight. Garrison work fights too
-/// (ARCH §8): the enemy probes the perimeter, but garrison work with no
+/// An active player contract with someone to fight. Garrison work fights
+/// too (ARCH §8): the enemy probes the perimeter, but garrison work with no
 /// opposing force has nothing to probe with (`Contract.facesNoThreat`).
-fn fightsEngagements(c: *const contract_mod.Contract) bool {
-    if (c.status != .active) return false;
+/// Another outfit's contract is never scheduled, due or started
+/// (`GameState.contractOwnedByPlayer`; ARCHITECTURE.md §5 "Ownership").
+fn fightsEngagements(gs: *const GameState, c: *const contract_mod.Contract) bool {
+    if (c.status != .active or !gs.contractOwnedByPlayer(c)) return false;
     return !c.facesNoThreat();
 }
 
@@ -140,7 +144,7 @@ pub fn runDaily(gs: *GameState) !void {
     while (index < gs.contracts.count()) : (index += 1) {
         const id = gs.contracts.keys()[index];
         const c = gs.contracts.getPtr(id).?;
-        if (!fightsEngagements(c) or c.next_battle_day != null) continue;
+        if (!fightsEngagements(gs, c) or c.next_battle_day != null) continue;
         var scheduling = gs.*;
         const next = std.math.add(u32, gs.clock.day_index, nextBattleGap(&scheduling, c)) catch return error.OutOfRange;
         gs.rng = scheduling.rng;
@@ -152,13 +156,14 @@ pub fn runDaily(gs: *GameState) !void {
 /// commander: it holds the turn (`checklist.turnHold`) until the final
 /// phase publishes and the next engagement is scheduled.
 pub fn engagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    if (!fightsEngagements(c)) return false;
+    if (!fightsEngagements(gs, c)) return false;
     const day = c.next_battle_day orelse return false;
     return gs.clock.day_index >= day;
 }
 
 /// The engagement the turn waits on: the battle in progress, else the first
-/// contract whose engagement is due, in contract order.
+/// contract whose engagement is due (`engagementDue`, the player's only), in
+/// contract order.
 pub fn dueEngagement(gs: *const GameState) ?types.ContractId {
     if (battle_phases.inProgress(gs)) |record| return record.contract;
     for (gs.contracts.values()) |*c| if (engagementDue(gs, c)) return c.id;

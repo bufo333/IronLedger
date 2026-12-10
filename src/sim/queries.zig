@@ -430,7 +430,7 @@ pub fn battleOrders(alloc: Alloc, gs: *GameState, id: types.ContractId) !?Battle
     const battle = @import("battle.zig");
     const field_supply = @import("field_supply.zig");
     const part_mod = @import("../domain/part.zig");
-    const c = gs.contracts.getPtr(id) orelse return null;
+    const c = gs.playerContract(id) orelse return null;
     if (!battle.inContactWindow(gs, c)) return null;
     const company = c.assigned_company;
     const days = battle.daysToContact(gs, c) orelse 0;
@@ -556,7 +556,7 @@ pub fn oddsPercents(odds: battle_phase.Odds) [battle_phase.max_bands]u8 {
 pub fn battlePhaseReport(alloc: Alloc, gs: *GameState, id: types.ContractId) !?BattlePhaseView {
     const battle = @import("battle.zig");
     const battle_phases = @import("battle_phases.zig");
-    const c = gs.contracts.getPtr(id) orelse return null;
+    const c = gs.playerContract(id) orelse return null;
     const record: ?*const battle_phase.BattleInProgress = for (gs.battles_in_progress.items) |*r| {
         if (r.contract == id) break r;
     } else null;
@@ -696,7 +696,7 @@ fn signed(alloc: Alloc, v: i32) ![]const u8 {
 /// The contact warning for one contract: the line a multi-day advance
 /// stopped to show. Empty when the contract is gone or not in its window.
 pub fn contactWarning(alloc: Alloc, gs: *GameState, id: types.ContractId) ![]const u8 {
-    const c = gs.contracts.getPtr(id) orelse return "";
+    const c = gs.playerContract(id) orelse return "";
     if (!@import("battle.zig").inContactWindow(gs, c)) return "";
     return checklist.contactText(alloc, gs, c);
 }
@@ -1321,7 +1321,7 @@ pub fn contracts(alloc: Alloc, gs: *GameState, board_hq_id: types.HqId) !Contrac
     var it = gs.contracts.iterator();
     while (it.next()) |e| {
         const c = e.value_ptr;
-        if (!c.isRunning()) continue;
+        if (!c.isRunning() or !gs.contractOwnedByPlayer(c)) continue;
         var lines: std.ArrayListUnmanaged([]const u8) = .empty;
         try lines.append(alloc, try std.fmt.allocPrint(alloc, "[{d}] {{a}}{s}{{/}}  {s}  co:{d} {s} on {s}  ·  employer {s} · vs {s}  ·  {s} objective", .{
             @intFromEnum(c.id),               c.kind.label(),                               @tagName(c.status),
@@ -3327,7 +3327,8 @@ pub fn summary(alloc: Alloc, gs: *GameState) ![]const []const u8 {
         var breached: u32 = 0;
         var active: u32 = 0;
         var earned: types.CBills = 0;
-        for (gs.contracts.values()) |c| {
+        for (gs.contracts.values()) |*c| {
+            if (!gs.contractOwnedByPlayer(c)) continue;
             switch (c.status) {
                 .completed => {
                     if (c.victory_points >= 50) outstanding += 1 else if (c.victory_points >= 25) strong += 1 else if (c.victory_points >= 0) satisfactory += 1 else poor += 1;
@@ -4020,7 +4021,7 @@ pub fn map(alloc: Alloc, gs: *GameState) !Map {
     }.lt);
     var running: std.ArrayListUnmanaged(MapContract) = .empty;
     for (gs.contracts.values()) |*c| {
-        if (!c.isRunning()) continue;
+        if (!c.isRunning() or !gs.contractOwnedByPlayer(c)) continue;
         const i = catalogIndex(c.planet_key) orelse return error.CorruptSave;
         const f = gs.forces.getPtr(c.assigned_company) orelse return error.CorruptSave;
         try running.append(alloc, .{ .id = c.id, .company = c.assigned_company, .company_name = .{ .raw = f.name }, .world = i, .status = c.status });
@@ -4192,7 +4193,7 @@ pub fn contractHistory(alloc: Alloc, gs: *GameState) ![]HistoryRow {
     while (i > 0) {
         i -= 1;
         const c = &vals[i];
-        if (!c.isClosed()) continue;
+        if (!c.isClosed() or !gs.contractOwnedByPlayer(c)) continue;
         var received: types.CBills = 0;
         for (gs.ledger.transactions.items) |t| if (t.contract == c.id and t.amount > 0) {
             received += t.amount;
@@ -8151,6 +8152,7 @@ pub fn contractLines(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
+        if (!gs.contractOwnedByPlayer(c)) continue;
         const days_left: i64 = if (c.end_day) |e| @as(i64, e) - @as(i64, gs.clock.day_index) else 0;
         const pool: []const u8 = if (c.objective == .attrition) try std.fmt.allocPrint(alloc, " — opposition {d}% destroyed ({d}/{d} BV)", .{ c.poolDestroyedPct(), c.enemy_pool_bv - c.enemy_pool_remaining, c.enemy_pool_bv }) else "";
         try out.append(alloc, try std.fmt.allocPrint(alloc, "[{d}] {s: <17} {s: <9} co:{d} on {s} | {s} objective{s} | {d} VP | score {d} | {d} days left{s}{s}", .{
@@ -8174,7 +8176,7 @@ pub fn contractLines(alloc: Alloc, gs: *GameState) ![]const []const u8 {
 
 /// The newest running contract's one-line echo after `accept`.
 pub fn acceptedLine(alloc: Alloc, gs: *GameState, contract_id: types.ContractId) !?[]const u8 {
-    const c = gs.contracts.getPtr(contract_id) orelse return null;
+    const c = gs.playerContract(contract_id) orelse return null;
     return try std.fmt.allocPrint(alloc, "under contract: {s} on {s}, {d} days transit, {s}/mo net", .{ @tagName(c.kind), planetName(c.planet_key), c.transit_days, try money(alloc, c.monthly_net) });
 }
 
@@ -8232,10 +8234,11 @@ pub fn listingId(gs: *GameState, item_key: []const u8, staple: bool) ?types.List
     return null;
 }
 
-/// The world of the outfit's first contract, if it has taken one.
+/// The world of the player's first contract, if it has taken one; another
+/// outfit's contracts are passed by (`GameState.contractOwnedByPlayer`).
 pub fn firstContractPlanet(gs: *GameState) ?[]const u8 {
-    if (gs.contracts.count() == 0) return null;
-    return gs.contracts.values()[0].planet_key;
+    for (gs.contracts.values()) |*c| if (gs.contractOwnedByPlayer(c)) return c.planet_key;
+    return null;
 }
 
 pub fn companyAtHome(gs: *GameState, company: types.ForceId) bool {
@@ -9536,7 +9539,7 @@ pub const OperationReport = struct {
 /// Return the operations board for an active arc contract.
 /// Caller owns the result (arena-friendly).
 pub fn contractOperations(alloc: Alloc, gs: *GameState, contract_id: types.ContractId) !Operations {
-    const c = gs.contracts.getPtr(contract_id) orelse return Operations{ .briefing = "", .rows = &.{}, .escalation_clock = 0, .collapse_threshold = 0, .actors = &.{}, .rivals = &.{}, .officers = &.{}, .world_state_summary = "" };
+    const c = gs.playerContract(contract_id) orelse return Operations{ .briefing = "", .rows = &.{}, .escalation_clock = 0, .collapse_threshold = 0, .actors = &.{}, .rivals = &.{}, .officers = &.{}, .world_state_summary = "" };
     if (c.arc_key.len == 0) return Operations{ .briefing = "", .rows = &.{}, .escalation_clock = 0, .collapse_threshold = 0, .actors = &.{}, .rivals = &.{}, .officers = &.{}, .world_state_summary = try worldStateSummary(alloc, gs, c.planet_key) };
     const arc_mod = @import("../domain/arc.zig");
     const a = arc_mod.find(c.arc_key) orelse return Operations{ .briefing = "", .rows = &.{}, .escalation_clock = 0, .collapse_threshold = 0, .actors = &.{}, .rivals = &.{}, .officers = &.{}, .world_state_summary = try worldStateSummary(alloc, gs, c.planet_key) };
@@ -9736,7 +9739,7 @@ test "contractOperations: returns rows for arc contract" {
 /// `commit_operation`. Caller owns the result slice; for `integrated` rights
 /// the slice holds exactly one element.
 pub fn intentChoices(alloc: Alloc, gs: *const GameState, contract_id: types.ContractId, operation_id: types.OperationId) ![]operation_mod.Intent {
-    const c = gs.contracts.getPtr(contract_id) orelse return alloc.dupe(operation_mod.Intent, &.{});
+    const c = gs.playerContract(contract_id) orelse return alloc.dupe(operation_mod.Intent, &.{});
     for (c.operations.items) |*op| {
         if (op.id != operation_id) continue;
         const t = operation_mod.findTemplate(op.template_key) orelse return alloc.dupe(operation_mod.Intent, &.{});
@@ -9749,7 +9752,7 @@ pub fn intentChoices(alloc: Alloc, gs: *const GameState, contract_id: types.Cont
 /// TUI tempo_pick modal. Returns the legal tempo postures for this operation type.
 /// Caller owns the result slice. Falls back to advance-only when the op is not found.
 pub fn tempoChoices(alloc: Alloc, gs: *const GameState, contract_id: types.ContractId, operation_id: types.OperationId) ![]operation_mod.TempoPosture {
-    const c = gs.contracts.getPtr(contract_id) orelse return alloc.dupe(operation_mod.TempoPosture, &.{});
+    const c = gs.playerContract(contract_id) orelse return alloc.dupe(operation_mod.TempoPosture, &.{});
     for (c.operations.items) |*op| {
         if (op.id != operation_id) continue;
         const t = operation_mod.findTemplate(op.template_key) orelse return alloc.dupe(operation_mod.TempoPosture, &.{});
@@ -10421,7 +10424,7 @@ pub fn operationReport(alloc: Alloc, gs: *GameState, contract_id: types.Contract
         .world_state_summary = "",
         .rows = &.{},
     };
-    const c = gs.contracts.getPtr(contract_id) orelse return empty_report;
+    const c = gs.playerContract(contract_id) orelse return empty_report;
     if (c.arc_key.len == 0) return OperationReport{
         .briefing = "",
         .arc_finale_key = "",
@@ -11853,7 +11856,7 @@ pub const ContractWhoRow = struct {
 /// Offers and contracts share one id space. `UnknownContract` when neither
 /// a contract nor a board offer has the id.
 pub fn contractWhosWho(alloc: Alloc, gs: *GameState, cid: types.ContractId) ![]ContractWhoRow {
-    const c: *const contract_mod.Contract = gs.contracts.getPtr(cid) orelse findOfferPtr(gs, cid) orelse return error.UnknownContract;
+    const c: *const contract_mod.Contract = gs.playerContract(cid) orelse findOfferPtr(gs, cid) orelse return error.UnknownContract;
     const faction = @import("../domain/faction.zig");
     const rows = try alloc.alloc(ContractWhoRow, 3);
     for (rows, [_]ContractWhoPart{ .world, .employer, .enemy }) |*row, part| {
@@ -12413,10 +12416,12 @@ pub fn conflictRows(alloc: Alloc, gs: *GameState) ![]ConflictRow {
     return rows.toOwnedSlice(alloc);
 }
 
-/// The side of conflict `id` the outfit holds (`Contract.holdsPosition`).
+/// The side of conflict `id` the player holds (`Contract.holdsPosition`);
+/// another outfit's position is not the player's
+/// (`GameState.contractOwnedByPlayer`).
 fn heldSide(gs: *GameState, id: types.ConflictId) ?contract_mod.ConflictSide {
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id == id and c.holdsPosition()) return c.side;
+        if (c.conflict_id == id and c.holdsPosition() and gs.contractOwnedByPlayer(c)) return c.side;
     }
     return null;
 }
@@ -13307,6 +13312,177 @@ test "every player view reads the same with another outfit's units, forces, peop
         if (std.mem.indexOf(u8, line, hired_text) != null) hired_lines += 1;
     }
     try std.testing.expectEqual(@as(usize, 1), hired_lines);
+}
+
+test "every player contract view reads the same with another outfit's contracts present as without them, and reads their ids as unknown ones" {
+    // ARCHITECTURE.md §5 "Ownership"; `GameState.contractOwnedByPlayer`.
+    // Twin A holds another outfit's contracts (`ForeignContractsForTest`) on
+    // the world and conflict side of the player's own accepted position: in
+    // transit, on station with its engagement due today, and closed; twin B
+    // only advanced its counters, so every id agrees and A's foreign
+    // contract ids name nothing in B.
+    const commands = @import("commands.zig");
+    const campaign_scripts = @import("campaign_scripts.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 73303 }), GameState.init(std.testing.allocator, .{ .seed = 73303 }) };
+    defer for (&twins) |*g| g.deinit();
+    var player_contract: types.ContractId = .none;
+    for (&twins) |*g| {
+        _ = try commands.execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+        const co = (try commands.execute(g, .{ .new_company = "Alpha" })).created_force;
+        player_contract = for (g.contract_offers.items) |o| {
+            if (commands.execute(g, .{ .accept_contract = .{ .offer = o.id, .company = co } })) |r| break r.contract else |_| {}
+        } else return error.TestUnexpectedResult;
+    }
+    const a = &twins[0];
+    const b = &twins[1];
+    const held = a.contracts.get(player_contract).?;
+    try std.testing.expect(held.conflict_id != .none);
+    const fc = try campaign_scripts.ForeignContractsForTest.insert(a, held.planet_key, held.conflict_id, held.side);
+    try std.testing.expectEqual(fc, campaign_scripts.ForeignContractsForTest.reserve(b));
+    a.contracts.getPtr(fc.id(.active)).?.next_battle_day = a.clock.day_index;
+    const Ctx = struct { contract: types.ContractId, operation: types.OperationId };
+    const views = .{
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Status {
+                return status(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Desk {
+                return desk(al, gs, 8);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Contracts {
+                return contracts(al, gs, gs.seat());
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]HistoryRow {
+                return contractHistory(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return contractLines(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return summary(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Rating {
+                return rating(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Ledger {
+                return ledger(al, gs, .outfit, 30, 20);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !?[]const u8 {
+                return quietOutlook(al, gs);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, _: Ctx) !TurnHold {
+                return turnHold(gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) !Map {
+                return map(al, gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]ConflictRow {
+                return conflictRows(al, gs);
+            }
+        },
+        struct {
+            fn run(_: Alloc, gs: *GameState, _: Ctx) !?[]const u8 {
+                return firstContractPlanet(gs);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, _: Ctx) ![]const []const u8 {
+                return completionCandidates(al, gs);
+            }
+        },
+        // The views taking a contract id.
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !?BattleOrders {
+                return battleOrders(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !?BattlePhaseView {
+                return battlePhaseReport(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const u8 {
+                return contactWarning(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]const []const u8 {
+                return battleLog(al, gs, c.contract, 20);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !?[]const u8 {
+                return acceptedLine(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !Operations {
+                return contractOperations(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) !OperationReport {
+                return operationReport(al, gs, c.contract);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]operation_mod.Intent {
+                return intentChoices(al, gs, c.contract, c.operation);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]operation_mod.TempoPosture {
+                return tempoChoices(al, gs, c.contract, c.operation);
+            }
+        },
+        struct {
+            fn run(al: Alloc, gs: *GameState, c: Ctx) ![]ContractWhoRow {
+                return contractWhosWho(al, gs, c.contract);
+            }
+        },
+    };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const ids = [_]Ctx{ .{ .contract = player_contract, .operation = fc.operation }, .{ .contract = fc.id(.transit), .operation = fc.operation }, .{ .contract = fc.id(.active), .operation = fc.operation }, .{ .contract = fc.id(.closed), .operation = fc.operation } };
+    inline for (views, 0..) |view, i| for (ids, 0..) |ctx, j| {
+        errdefer std.debug.print("view {d}, ids {d}\n", .{ i, j });
+        const with_foreign = view.run(arena.allocator(), a, ctx);
+        const without = view.run(arena.allocator(), b, ctx);
+        if (without) |want| try std.testing.expectEqualDeep(want, try with_foreign) else |err| try std.testing.expectError(err, with_foreign);
+    };
+    // A standing need whose only position another outfit holds is no
+    // conflict of the player's: it lists only while it posts.
+    const quiet = for (a.conflicts.values()) |c| {
+        const posts = for (a.contract_offers.items) |o| {
+            if (o.conflict_id == c.id) break true;
+        } else false;
+        if (c.family == .standing and !posts and c.id != held.conflict_id) break c.id;
+    } else return error.TestUnexpectedResult;
+    a.contracts.getPtr(fc.id(.active)).?.conflict_id = quiet;
+    try std.testing.expectEqualDeep(try conflictRows(arena.allocator(), b), try conflictRows(arena.allocator(), a));
 }
 
 /// A created campaign with a company of the player's. When `damage`, every

@@ -72,11 +72,13 @@ pub fn playerHqAt(gs: *const GameState, listing: market.Listing) types.HqId {
 /// Returns the active contract that gives the player local access to a
 /// dispersed listing, or null when no deployed company is present there.
 /// The listing must pass the black-market availability and world checks.
+/// Another outfit's contract gives the player no access
+/// (`GameState.contractOwnedByPlayer`).
 pub fn playerDeploymentAt(gs: *const GameState, listing: market.Listing, current_day: u32) ?types.ContractId {
     if (!listing.black_market or listing.available_after > current_day) return null;
     _ = planet_mod.find(listing.planet_key) orelse return null;
-    for (gs.contracts.values()) |c| {
-        if (c.status == .active and c.assigned_company != .none and
+    for (gs.contracts.values()) |*c| {
+        if (c.status == .active and c.assigned_company != .none and gs.contractOwnedByPlayer(c) and
             std.mem.eql(u8, c.planet_key, listing.planet_key)) return c.id;
     }
     return null;

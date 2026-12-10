@@ -603,12 +603,13 @@ pub fn instantiateFollowUps(gs: *GameState, c: *contract_mod.Contract, op: *cons
 /// Phase-7 sub-step: advance each active, arc-bearing contract's escalation
 /// clock by one tick per day, and advance the beat when the threshold is
 /// crossed. Failure-atomic per contract: the log slot is reserved before any
-/// clock or beat mutation (rules 17, 69).
+/// clock or beat mutation (rules 17, 69). The player's contracts only
+/// (`GameState.contractOwnedByPlayer`).
 pub fn advanceClocks(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.arc_key.len == 0) continue;
+        if (c.status != .active or c.arc_key.len == 0 or !gs.contractOwnedByPlayer(c)) continue;
         const a = arc_mod.find(c.arc_key) orelse continue;
         if (c.arc_beat >= a.beats.len) continue;
         const beat = a.beats[c.arc_beat];
@@ -833,13 +834,14 @@ pub fn interventionSummary(alloc: std.mem.Allocator, op: *const operation_mod.Op
 }
 
 /// Phase-7 sub-step: monthly command-capacity refresh on payday.
-/// Iterates active arc contracts; tops up command_capacity up to commandCap.
+/// Iterates the player's active arc contracts (`GameState.contractOwnedByPlayer`);
+/// tops up command_capacity up to commandCap.
 /// Failure-atomic per contract: reserves the log slot before any mutation (rule 17).
 pub fn refreshCommandCapacity(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.arc_key.len == 0) continue;
+        if (c.status != .active or c.arc_key.len == 0 or !gs.contractOwnedByPlayer(c)) continue;
         const grant = commandGrant(gs, c);
         const cap = commandCap(gs, c);
         const new_cap = @min(cap, c.command_capacity +| grant);

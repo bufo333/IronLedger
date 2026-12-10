@@ -221,12 +221,13 @@ pub fn entryForKind(kind: events.EventKind) ?Entry {
     return null;
 }
 
-/// Weekly roll for every active contract: quiet most weeks.
+/// Weekly roll for every active player contract: quiet most weeks. Another
+/// outfit's contract draws no dice (`contractOwnedByPlayer`).
 pub fn rollWeekly(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active) continue;
+        if (c.status != .active or !gs.contractOwnedByPlayer(c)) continue;
         // `weekly_event_chance_bp` thins the rolls; the deck's quiet middle
         // keeps most of the rest silent.
         if (gs.rng.random(.events).uintLessThan(u32, 10_000) >= tuning.contract.weekly_event_chance_bp) continue;
@@ -247,12 +248,13 @@ pub fn rollWeekly(gs: *GameState) !void {
 
 /// Jump-point interdiction: a company in transit without an owned,
 /// crewed DropShip of its own to escort the charter risks raiders at the
-/// jump point — weekly, on 2d6 ≥ `interdiction_target`.
+/// jump point — weekly, on 2d6 ≥ `interdiction_target`. The player's
+/// contracts only (`contractOwnedByPlayer`).
 pub fn rollInterdiction(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .transit or !c.hasOpfor()) continue;
+        if (c.status != .transit or !c.hasOpfor() or !gs.contractOwnedByPlayer(c)) continue;
         const escorted = lift.hasCrewedDropship(gs, c.assigned_company);
         if (escorted) continue;
         const roll = gs.rng.roll2d6(.events);
@@ -386,14 +388,15 @@ test "data: weekly deck: every non-quiet kind resolves through entryForKind" {
 
 // ----------------------------------------------------------------- engine
 
-/// Monthly roll for every active contract (called on the 1st). A contract
-/// whose arc has situations raises its next situation instead, drawing no
-/// dice (`situations.queueDue`); every other contract rolls its deck.
+/// Monthly roll for every active player contract (called on the 1st;
+/// `contractOwnedByPlayer`). A contract whose arc has situations raises its
+/// next situation instead, drawing no dice (`situations.queueDue`); every
+/// other contract rolls its deck.
 pub fn rollMonthly(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active) continue;
+        if (c.status != .active or !gs.contractOwnedByPlayer(c)) continue;
         const ctx: @import("state.zig").LogCtx = .{ .company = c.assigned_company, .contract = c.id };
 
         if (situation_mod.arcHasSituations(c.arc_key)) {

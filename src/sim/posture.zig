@@ -10,7 +10,9 @@ const founding = @import("founding.zig");
 
 /// Where a company stands (ARCH §9.7): the one cascade every screen,
 /// warning and refusal reads. Contract first (en route, then on
-/// station), then the road home, then a world it idles on, else home.
+/// station), then the road home, then a world it idles on, else home. A
+/// company of any outfit stands by its own contract
+/// (`GameState.deploymentContract`).
 pub const CompanyPosture = union(enum) {
     home,
     en_route: *contract_mod.Contract,
@@ -91,6 +93,66 @@ test "company posture is one cascade: contract, then the road home, then a world
     gs.contracts.getPtr(cid).?.status = .active;
     try std.testing.expect(companyPosture(&gs, co) == .deployed);
     try std.testing.expectEqualStrings("skye", companyWorld(&gs, co).?);
+}
+
+test "a merc company stands by its own contract: en route in transit, deployed on station, on the contract's world" {
+    // ARCHITECTURE.md §5 "Ownership": where a company stands is keyed by
+    // the company, so another outfit's contract places its own company.
+    const sites = @import("sites.zig");
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9 });
+    defer gs.deinit();
+    _ = try @import("commands.zig").execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    const company = gs.merc_companies.keys()[0];
+    const co = rivals.mercCompanyForce(&gs, company).?;
+    const base_world = gs.hqs.get(rivals.mercCompanyBaseHq(&gs, company).?).?.planet_key;
+    try std.testing.expect(companyPosture(&gs, co) == .home);
+    try std.testing.expectEqualStrings(base_world, companyWorld(&gs, co).?);
+    const world = if (std.mem.eql(u8, base_world, "skye")) "galatea" else "skye";
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{ .id = cid, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = world, .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = co });
+    try std.testing.expectEqual(types.Outfit{ .merc_company = company }, gs.contractOutfit(gs.contracts.getPtr(cid).?));
+    try std.testing.expect(companyPosture(&gs, co) == .en_route);
+    try std.testing.expect(isCompanyDeployed(&gs, co) and !isCompanyHome(&gs, co));
+    try std.testing.expectEqual(cid, gs.deploymentContract(co).?.id);
+    try std.testing.expectEqualStrings(world, companyWorld(&gs, co).?);
+    try std.testing.expectEqualStrings(world, sites.sitePlanetKey(&gs, .{ .company = co }).?);
+    gs.contracts.getPtr(cid).?.status = .active;
+    try std.testing.expect(companyPosture(&gs, co) == .deployed);
+    try std.testing.expectEqual(cid, gs.deploymentContract(co).?.id);
+    try std.testing.expectEqualStrings(world, companyWorld(&gs, co).?);
+    try std.testing.expectEqualStrings(world, sites.sitePlanetKey(&gs, .{ .company = co }).?);
+}
+
+test "a contract belongs to its company's outfit: an offer and a disbanded company's are the player's" {
+    // ARCHITECTURE.md §5 "Ownership"; `GameState.contractOutfit`.
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 11 });
+    defer gs.deinit();
+    _ = try @import("commands.zig").execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    const player = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const company = gs.merc_companies.keys()[0];
+    var c: contract_mod.Contract = .{ .id = @enumFromInt(1), .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "galatea", .terms = .{ .length_months = 6, .base_pay_month = 100_000 } };
+    // An offer has no company; a disbanded company's contract keeps none.
+    try std.testing.expectEqual(@as(types.Outfit, .player), gs.contractOutfit(&c));
+    try std.testing.expect(gs.contractOwnedByPlayer(&c));
+    c.status = .completed;
+    try std.testing.expect(gs.contractOwnedByPlayer(&c));
+    c.status = .active;
+    c.assigned_company = player;
+    try std.testing.expectEqual(@as(types.Outfit, .player), gs.contractOutfit(&c));
+    c.assigned_company = rivals.mercCompanyForce(&gs, company).?;
+    try std.testing.expectEqual(types.Outfit{ .merc_company = company }, gs.contractOutfit(&c));
+    try std.testing.expect(!gs.contractOwnedByPlayer(&c));
+    // Commands and views resolve only the player's id.
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    c.id = cid;
+    try gs.contracts.put(gs.allocator(), cid, c);
+    try std.testing.expectEqual(@as(?*contract_mod.Contract, null), gs.playerContract(cid));
+    gs.contracts.getPtr(cid).?.assigned_company = player;
+    try std.testing.expectEqual(gs.contracts.getPtr(cid), gs.playerContract(cid));
 }
 
 test "posture x sites.siteForForce: siteForForce returns company site iff !isCompanyHome" {

@@ -157,7 +157,8 @@ pub fn contactText(alloc: std.mem.Allocator, gs: *GameState, c: *const @import("
 }
 
 /// The first contract whose contact window opened with today's tick; a
-/// multi-day advance stops on that day and does not refuse the next.
+/// multi-day advance stops on that day and does not refuse the next. Only
+/// the player's contracts have a contact window (`battle.daysToContact`).
 pub fn contactOpenedToday(gs: *GameState) ?*const @import("../domain/contract.zig").Contract {
     const battle = @import("battle.zig");
     var it = gs.contracts.iterator();
@@ -281,7 +282,7 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     var freight: std.ArrayListUnmanaged(types.ArtilleryFormationId) = .empty;
     for (gs.artillery_formations.values()) |f| if (artilleryInTransit(f.placement)) try freight.append(alloc, f.id);
     var running: std.ArrayListUnmanaged(ContractState) = .empty;
-    for (gs.contracts.values()) |*c| if (c.isRunning()) try running.append(alloc, .{ .id = c.id, .status = c.status });
+    for (gs.contracts.values()) |*c| if (c.isRunning() and gs.contractOwnedByPlayer(c)) try running.append(alloc, .{ .id = c.id, .status = c.status });
     var structural: std.ArrayListUnmanaged(BayJobKey) = .empty;
     for (gs.bay_jobs.items) |j| if (isStructural(j.kind) and playerBayJob(gs, j)) try structural.append(alloc, jobKey(j));
     var projects: std.ArrayListUnmanaged(ProjectKey) = .empty;
@@ -320,7 +321,7 @@ pub fn advanceStop(gs: *GameState, watch: ?*const DayWatch) ?Stop {
     if (contactOpenedToday(gs)) |c| return .{ .reason = .contact, .contract = c.id };
     if (decisionDefaultsBy(gs, day + 1)) return .{ .reason = .decision_due };
     for (gs.event_queue.pending.items) |*ev| if (ev.needsDecision() and @intFromEnum(ev.id) >= w.next_event_id) return .{ .reason = .decision_due };
-    for (gs.contracts.values()) |*c| if (contract_control.breachNoticeServed(c, day)) return .{ .reason = .employer_notice, .contract = c.id };
+    for (gs.contracts.values()) |*c| if (gs.contractOwnedByPlayer(c) and contract_control.breachNoticeServed(c, day)) return .{ .reason = .employer_notice, .contract = c.id };
     if (gs.clock.date.isPayday()) return .{ .reason = .payday };
     for (w.running) |was| if (gs.contracts.getPtr(was.id)) |c| if (c.isClosed()) return .{ .reason = .contract_end, .contract = c.id };
     for (w.running) |was| if (gs.contracts.getPtr(was.id)) |c| if (was.status == .transit and c.status == .active) return .{ .reason = .on_world, .contract = c.id };
@@ -337,10 +338,11 @@ pub fn advanceStop(gs: *GameState, watch: ?*const DayWatch) ?Stop {
     return null;
 }
 
-/// A contract is in transit or active: the stops that apply only between
-/// contracts are notices (ARCH §6 "The stop model").
+/// A player contract is in transit or active: the stops that apply only
+/// between contracts are notices (ARCH §6 "The stop model"). Another
+/// outfit's contract does not count (`GameState.contractOwnedByPlayer`).
 pub fn insideContract(gs: *const GameState) bool {
-    for (gs.contracts.values()) |*c| if (c.isRunning()) return true;
+    for (gs.contracts.values()) |*c| if (c.isRunning() and gs.contractOwnedByPlayer(c)) return true;
     return false;
 }
 
@@ -507,7 +509,7 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         var cit = gs.contracts.iterator();
         while (cit.next()) |ce| {
             const c = ce.value_ptr;
-            if (c.status != .active) continue;
+            if (c.status != .active or !gs.contractOwnedByPlayer(c)) continue;
             if (battle.inContactWindow(gs, c)) {
                 // A due engagement is warned of as the hold above.
                 if (!battle.ordersConfirmed(c) and !battle.engagementDue(gs, c)) try out.append(alloc, .{ .kind = .contact_imminent, .text = try contactText(alloc, gs, c), .contract = c.id });
@@ -646,11 +648,11 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
         }
     }
 
-    // Contract control.
+    // Contract control: the player's contracts.
     var cit = gs.contracts.iterator();
     while (cit.next()) |centry| {
         const c = centry.value_ptr;
-        if (c.status != .active) continue;
+        if (c.status != .active or !gs.contractOwnedByPlayer(c)) continue;
         if (c.ineffective_since) |since| {
             const left = (since + @import("contract_control.zig").grace_days) -| day;
             try out.append(alloc, .{ .kind = .combat_ineffective, .text = try std.fmt.allocPrint(alloc, "{s}: COMBAT-INEFFECTIVE — {d} day(s) to buy local replacements or the employer declares breach", .{ c.kind.label(), left }) });

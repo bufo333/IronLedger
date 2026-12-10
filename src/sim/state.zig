@@ -842,10 +842,11 @@ pub const GameState = struct {
         return false;
     }
 
-    /// Contracts the outfit has taken on a world (offers excepted).
+    /// Contracts the player has taken on a world (offers excepted); another
+    /// outfit's are not the player's history (`contractOwnedByPlayer`).
     pub fn contractsWorkedAt(self: *GameState, planet_key: []const u8) u32 {
         var n: u32 = 0;
-        for (self.contracts.values()) |c| if (std.mem.eql(u8, c.planet_key, planet_key) and c.status != .offer) {
+        for (self.contracts.values()) |*c| if (self.contractOwnedByPlayer(c) and std.mem.eql(u8, c.planet_key, planet_key) and c.status != .offer) {
             n += 1;
         };
         return n;
@@ -977,7 +978,35 @@ pub const GameState = struct {
         };
     }
 
-    /// The contract a company is currently out on (transit or active).
+    /// The outfit a contract belongs to (ARCHITECTURE.md §5 "Ownership";
+    /// docs/p5d-conflict-world-design.md §L principle 3, R11): its assigned
+    /// company's (`forceOutfit`), so the player's for an offer (no company)
+    /// and for a contract whose company was disbanded (`.none`), and a merc
+    /// company's for one on that company's force. Contracts of every outfit
+    /// share `contracts` and its id counter. Pure.
+    pub fn contractOutfit(self: *const GameState, c: *const contract_mod.Contract) types.Outfit {
+        return self.forceOutfit(c.assigned_company);
+    }
+
+    /// The player holds this contract (`contractOutfit`). The one
+    /// player-scope test for contracts (rule 3; ARCHITECTURE.md §5
+    /// "Ownership"): every player rule, stop, view and command walk of
+    /// `contracts` skips a contract it rejects. Pure.
+    pub fn contractOwnedByPlayer(self: *const GameState, c: *const contract_mod.Contract) bool {
+        return self.contractOutfit(c) == .player;
+    }
+
+    /// The player's contract `id`, or null for an id naming no contract or
+    /// another outfit's (`contractOwnedByPlayer`): commands and views resolve
+    /// a contract id here, so another outfit's reads as one naming nothing.
+    pub fn playerContract(self: *const GameState, id: types.ContractId) ?*contract_mod.Contract {
+        const c = self.contracts.getPtr(id) orelse return null;
+        return if (self.contractOwnedByPlayer(c)) c else null;
+    }
+
+    /// The contract a company is currently out on (transit or active). Every
+    /// outfit's: it is keyed by company, and a company's posture, world and
+    /// site follow its own contract whoever owns it.
     pub fn deploymentContract(self: *GameState, company_id: types.ForceId) ?*contract_mod.Contract {
         if (company_id == .none) return null;
         var it = self.contracts.iterator();

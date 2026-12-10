@@ -313,7 +313,24 @@ cheap, copyable, and impossible to mix up.
   `Site` or `Treasury` is refused the same way. Likewise every query taking
   a unit, force, person or HQ id, or a site or treasury naming one,
   resolves it to the player's only, so a view reads another outfit's id
-  exactly as an unknown one. A unit's force, pilot and tech, a force's
+  exactly as an unknown one. **A contract belongs to its company's
+  outfit** (`GameState.contractOutfit`; docs/p5d-conflict-world-design.md
+  R11a): an offer and a contract whose company was disbanded are the
+  player's, and contracts of every outfit share `contracts` and its id
+  counter. Every player contract walk (rules, stops, rating, payday and
+  its projection, engagements, events, operations and arc clocks, the
+  contract-world board, views) skips another outfit's
+  (`GameState.contractOwnedByPlayer`). The company-keyed position rules
+  (`GameState.deploymentContract`, and through it `posture.companyPosture`,
+  `posture.companyWorld` and `sites.sitePlanetKey`, and the acceptance's
+  deployed check) and the standing-need stand-down see every outfit's.
+  `commands.execute` refuses a payload `ContractId` naming another outfit's
+  contract as `UnknownContract`, and every query taking a contract id
+  resolves only the player's (`GameState.playerContract`). `OppositeSide`
+  is per outfit: `contract_control.requireOpenPosition` refuses only a
+  position the accepting company's outfit holds on the other side. No
+  production path creates another outfit's contract, and the loader
+  refuses one. A unit's force, pilot and tech, a force's
   parent, children and units, a person's force, and a non-player unit's
   hull instance share one owner, and the seat owners
   (`personnel.vacateSeats`, `crew.assignSlot`) clear a person's seats only

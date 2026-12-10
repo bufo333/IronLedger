@@ -315,13 +315,14 @@ pub fn nextPayday(gs: *GameState) u32 {
 }
 
 /// What the coming payday pays in contract money: the monthly net (base
-/// pay less the advance's share) of every contract
-/// `Contract.paidOnPayday` holds paid on that day.
+/// pay less the advance's share) of every player contract
+/// (`GameState.contractOwnedByPlayer`) `Contract.paidOnPayday` holds paid on
+/// that day.
 pub fn nextPaydayContractPay(gs: *GameState) types.CBills {
     const payday = nextPayday(gs);
     var total: types.CBills = 0;
     for (gs.contracts.values()) |*c| {
-        if (c.paidOnPayday(payday)) total += c.monthly_net;
+        if (gs.contractOwnedByPlayer(c) and c.paidOnPayday(payday)) total += c.monthly_net;
     }
     return total;
 }

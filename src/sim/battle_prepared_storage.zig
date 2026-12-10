@@ -56,6 +56,7 @@ pub fn isolate(view: *GameState, source: *const GameState) !void {
         h.facilities = try copiedList(alloc, h.facilities);
         h.projects = try copiedList(alloc, h.projects);
     }
+    // Every outfit's contracts: a prepared storage copy holds every owner.
     view.contracts = try source.contracts.clone(alloc);
     for (view.contracts.values()) |*c| {
         c.operations = try copiedList(alloc, c.operations);

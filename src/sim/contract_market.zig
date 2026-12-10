@@ -133,6 +133,8 @@ pub fn offerRetires(offer: *const contract.Contract, day: u32, month_start: bool
 /// offer on its board, or a contract (in any status) taken from it.
 fn sidePosted(gs: *const GameState, offers: []const contract.Contract, hq: types.HqId, id: types.ConflictId, side: contract.ConflictSide) bool {
     for (offers) |*o| if (o.offer_hq == hq and o.conflict_id == id and o.side == side) return true;
+    // Every outfit's contracts: the walk is keyed by the posting HQ, and a
+    // position taken from that board stays posted whoever took it.
     for (gs.contracts.values()) |*c| if (c.offer_hq == hq and c.conflict_id == id and c.side == side) return true;
     return false;
 }
@@ -508,9 +510,10 @@ pub fn refreshListings(gs: *GameState) !void {
     // Every player HQ has a board; field HQs are thin.
     var hit = gs.hqs.iterator();
     while (hit.next()) |entry| if (entry.value_ptr.ownedByPlayer()) try refreshBoard(gs, entry.value_ptr.id);
-    // Every contract world has a thin board of its own.
+    // Every player contract world has a thin board of its own; another
+    // outfit's contract draws none (`GameState.contractOwnedByPlayer`).
     var cit = gs.contracts.iterator();
-    while (cit.next()) |entry| if (entry.value_ptr.status == .active) try refreshContractWorld(gs, entry.value_ptr);
+    while (cit.next()) |entry| if (entry.value_ptr.status == .active and gs.contractOwnedByPlayer(entry.value_ptr)) try refreshContractWorld(gs, entry.value_ptr);
     // The merc companies' boards draw after every player board, so the
     // player's boards draw as they would without them.
     for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
@@ -1843,6 +1846,8 @@ pub fn listingOnBoard(gs: *const GameState, listing: market.Listing, buyer: type
             return listingOnHqBoard(gs, listing, board, gs.clock.day_index);
         },
         .company => |company| {
+            // Every outfit's contracts: the walk is keyed by the buying
+            // company, whose own contract it finds whoever owns it.
             var deployment: ?*const contract.Contract = null;
             for (gs.contracts.values()) |*candidate| {
                 if (candidate.status == .active and candidate.assigned_company == company) {
