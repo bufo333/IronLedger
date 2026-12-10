@@ -5991,8 +5991,9 @@ pub fn resolveForcedEngagementForTest(gs: *GameState, c: *contract_mod.Contract,
 
 /// The merc owner/unit mirror: every active merc-owned hull is the hull of a
 /// unit of its owner or is a candidate of a pending salvage decision, and
-/// every merc company's unit embodies a hull that company owns.
-fn expectMercUnitMirror(gs: *GameState) !void {
+/// every merc company's unit embodies a hull that company owns. Liquidation
+/// tests read it too (`merc_lifecycle`).
+pub fn expectMercUnitMirror(gs: *GameState) !void {
     var it = gs.hull_instances.iterator();
     while (it.next()) |entry| {
         const hull = entry.value_ptr;

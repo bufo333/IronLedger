@@ -265,8 +265,16 @@ A package has one primary invariant or subsystem outcome.
   its base and reach no player view, stop or keep-stocked line; unit
   armour stays unbought; schema v86 with a chained v71–v85 → v86
   migration that changes no row.
-- [ ] P5d R10 NPC sale parity: every NPC sale, liquidation included, through
-  the player's sale owner at real condition. Needs R9b.
+- [x] P5d R10 NPC sale parity: one sale owner
+  (`held_hulls`, the player's `sell_unit`, now failure-atomic) sells a
+  unit for any outfit at its `market.unitSaleValue`, a wreck at its
+  strip value: the player's ledger row and `[sale]` line, or one quiet
+  credit to a merc company's base HQ with no ledger row or line; an
+  intact hull passes to the market with a transfer interval naming its
+  seller, a wreck's is finalized, and disband's hulls take the same
+  disposition; a liquidation, judged first, sells every unit of the
+  company through it into its inert base, and no sold hull is listed
+  (`planLiquidation` is gone); no schema step.
 - [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC
   company forces as contracts under the player's acceptance, travel, pay and
   release rules (replaces P5d.1i and P5d.1j). Needs R5b, R6b.2 and P5.

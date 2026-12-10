@@ -1797,9 +1797,10 @@ pub fn hqBoard(gs: *const GameState, hq_id: types.HqId) ?Board {
 /// every buyer HQ, the player's and a merc company's base alike
 /// (docs/p5d-conflict-world-design.md R6b-D3): on `day`, `board` shows its
 /// own HQ's listings; a world-less listing that is not a dispersed
-/// black-market offer (faction surplus, liquidation) only when it is its
-/// outfit's seat; and a dispersed black-market listing only on its own
-/// world, when the black-market buyer gate of its outfit admits it
+/// black-market offer (faction surplus, or a liquidation listing a v86
+/// store saved before R10 still holds) only when it is its outfit's seat;
+/// and a dispersed black-market listing only on its own world, when the
+/// black-market buyer gate of its outfit admits it
 /// (`black_market.buyerEligible`, `.player` or `.merc_company`). A
 /// contract-world listing is never on an HQ board. Pure.
 pub fn listingOnHqBoard(gs: *const GameState, listing: market.Listing, board: Board, day: u32) bool {
@@ -1922,10 +1923,11 @@ fn buyContractWorldHull(gs: *GameState, index: usize, listing: market.Listing, p
     return .{ .unit = uid };
 }
 
-/// Purchase a hull-instance board listing (faction surplus, liquidation)
-/// into an HQ hangar, in `scope` (`BuyScope`): the existing instance moves
-/// from the market to the buyer with its transfer row, in the condition it
-/// carries.
+/// Purchase a hull-instance board listing (faction surplus, or a
+/// liquidation listing a v86 store saved before
+/// docs/p5d-conflict-world-design.md R10 still holds) into an HQ hangar, in
+/// `scope` (`BuyScope`): the existing instance moves from the market to the
+/// buyer with its transfer row, in the condition it carries.
 fn buyExistingHullAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, berth_kind: ?unit_mod.UnitKind, scope: BuyScope) !BuyResult {
     var prepared_unit = try gs.prepareUnit(listing.item_key);
     prepared_unit.unit.outfit = scope.outfit;

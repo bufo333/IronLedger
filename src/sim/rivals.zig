@@ -614,7 +614,9 @@ const hull_pick_order = [_]unit.UnitKind{ .mek, .vehicle, .aerospace };
 /// the next needed kind while no listing of the wanted one qualifies. A
 /// candidate is a unit listing of a known chassis of that kind, available
 /// on `day`, that its base HQ's board shows (`contract_market.listingOnHqBoard`:
-/// its own lot, world-less surplus and liquidation at its seat, a dispersed
+/// its own lot, world-less faction surplus at its seat (with any
+/// liquidation listing a v86 store saved before
+/// docs/p5d-conflict-world-design.md R10 still holds), a dispersed
 /// black-market listing on its own world), conventionally eligible
 /// (`chassis.conventionalMarketEligible`) unless a mek, and whose quote
 /// (`contract_market.listingPrice`) its base HQ's funds cover. Returns the

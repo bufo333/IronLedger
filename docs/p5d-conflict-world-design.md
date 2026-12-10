@@ -153,7 +153,7 @@ the player's owner.
 | Parts procurement | **Absent** | `selectNpcProcurement` skips `listing.kind != .unit` (`merc_lifecycle.zig` 398); the NPC black-market draw also takes only `.unit` listings (`black_market.zig` 369). **Changed by P5d R9a:** both are gone; parts procurement is R9b's. **Changed by P5d R9b:** each week, after its depot pass, every undissolved merc company works the short lines of its base's components ledger, then its spares ledger (`hq_ops.componentDemand`, `hq_ops.spareDemand`, read for its own outfit), by the player's owners at its base HQ (`rivals.mercCompanyPartsPass`): the board part buy (`contract_market.buyListing`, the cheapest listing its funds cover first, one unit a buy, `rivals.mercCompanyPartListing`), then `sites.orderPart` for the rest within its warehouse room; the listing price and the catalogue markup with no difficulty or commander multiplier, one quiet funds debit with no ledger row or line, the order's acquisition roll on `.rivals`; its orders land quietly at its base and reach no player view, stop or keep-stocked line. Unit armour is not bought (R9b-D1). | R9b (landed) |
 | Market purchase / loss replacement | Present (fill-to-target only) | Monthly `runMercLifecycle` (`merc_lifecycle.zig` 237–307), called last in `tick.runMarkets` (`src/sim/tick.zig` 565), buys toward a mek target of `merc_company_hulls_each` (8, `tuning.zon` 506), substitutes vehicles inside that line target, then a bounded aerospace reserve (`selectNpcProcurement` 389–436). Price is debited (`stageBuy`, 585). **Changed by P5d.4b:** the mek and line target is the company's band `merc_band.lineTarget` (16), and vehicles substitute only in bands below `band_4` (§L8). **Changed by P5d R9a:** every hull buy, a replacement's founding buy and a black-market buy included, is the player's buy owner (`contract_market.buyHullFor` → `buyListing`) at its base HQ in its outfit's buy scope: the listing price, the listing's condition and the fence's fraud on `.rivals`, a quiet funds debit; NPC policy (`rivals.mercCompanyHullPick`) picks only the listing, own-lot meks included (R9-D1–D4). The monthly pass buys after its dissolutions and foundings, every active company in id order. | R9a (landed) |
 | Upgrade | **Absent** | The selector returns `null` once targets are met (393); no path sells or swaps a weaker hull for a better one. | R13 |
-| Sales / liquidation | Whole-company only | `planLiquidation` lists every roster hull at a fixed pristine condition (`armor_pct = 100`, `.quality = .f`, no damage) regardless of state (309–344) on dissolution. No partial or cash-pressure sale exists. **Changed by P5d R2:** it lists the hull of every unit of the company, strikes the units off and keeps the empty skeleton. **Changed by P5d R4:** a kept wreck is not listed: its unit is struck off and its hull finalized as the player's unclaimed wreck is (`finalizeDestroyedWreck`). | R10 |
+| Sales / liquidation | Whole-company only | `planLiquidation` lists every roster hull at a fixed pristine condition (`armor_pct = 100`, `.quality = .f`, no damage) regardless of state (309–344) on dissolution. No partial or cash-pressure sale exists. **Changed by P5d R2:** it lists the hull of every unit of the company, strikes the units off and keeps the empty skeleton. **Changed by P5d R4:** a kept wreck is not listed: its unit is struck off and its hull finalized as the player's unclaimed wreck is (`finalizeDestroyedWreck`). **Changed by P5d R10:** nothing is listed and `planLiquidation` is gone. A liquidation, its cause judged first, sells every unit of the company, in campaign unit order, wrecks included, through the player's sale owner (`held_hulls.prepareSale` / `commitSale`) at its `market.unitSaleValue` (a wreck at its strip value), one quiet credit each to its base HQ's funds with no ledger row or line, which stay with the dissolved company, inert; each intact hull passes to the market with a `.transfer` interval naming the company's faction and reaches no board, and each wreck's hull is finalized (R10-D1–D4). | R10 (landed) |
 | Cash / solvency | Partial | Seed and replacement capital is `merc_replacement_cbill_floor` (5,000,000, `tuning.zon` 511; `src/sim/roster_seed.zig` 252; `merc_lifecycle.zig` 374). The field comment says "no income" (`merc_company.zig` 33). No operating cost, payroll or contract income on the grep surface. Insolvency is fieldable BV below `merc_company_insolvency_bv` (2000, `tuning.zon` 508; `src/sim/rivals.zig` 101–104); insolvent or negative-cash companies are dissolved and replaced in the same monthly pass (`merc_lifecycle.zig` 270–289). **Changed by P5d.4b:** seed capital is the company's band `capital_cbills` (20M–75M, `data/tables/merc_bands.zon`); a replacement is founded at `band_1_2` with its capital, and `merc_replacement_cbill_floor` is gone. **Changed by P5d.4c:** insolvency gates OpFor selection only; a company dissolves only on cash below zero **and** `npc_understrength_runway_months` (12) whole months below its band's line since its persisted `understrength_since` (schema v69) **and** no active commitment (C1), with that cause in its log line (§L7). With no NPC cost yet, no company dissolves in ordinary play (C2). **Changed by P5d R5b:** the fieldable-BV insolvency floor and `merc_company_insolvency_bv` are gone; OpFor eligibility reads crewed strength (see "Readiness to fight"). **Changed by P5d R6b.1:** cash is the base HQ's `funds`: capital goes there at seed and founding, every NPC buy and paid draw debits it with no ledger row, and the dissolution rule reads it (R6b-D4). | R6b.1 (treasury), R12 (solvency, P6) |
 | Unpaid acquisition (defect candidate) | Observed | `runNpcBlackMarketDraw` gives active merc companies up to `npc_black_market_draws_per_month` (2, `tuning.zon` 137) unit listings per month (`black_market.zig` 315–382) and `black_market.zig` contains no `cbills` reference, so this owner does not debit the buyer and does not check a roster target. Whether another owner charges it is unverified; P5d.4a proves it with a regression first. **Fixed by P5d.4a:** its regression confirmed the draw left cash unchanged; merc draws now pay the listing price and take only hulls the company needs and can afford. **Changed by P5d R9a:** the merc draw path is gone; a merc company's black-market buy is a lifecycle buy through the player's dispersed buy (R9-D3), and the draw is the pirates' alone. | R9a (landed) |
 | Roster composition at seed | Present (flat) | 12 companies (`merc_company_count`, `tuning.zon` 505), each 8 hulls rolled from the faction pool on `.rosters` (`seedMercCompanies`, `roster_seed.zig` 175–283; `roster_gen.rollFactionPoolOne` returns a mek chassis per its test, `src/gen/roster_gen.zig` 116). Archetypes (11 rows, `data/tables/rival_archetypes.zon`) carry key, name, doctrine, faction side, unit noun and arcs — no size, quality or skull band. **Changed by P5d.4b:** every company has a `band_key`; the 12 companies are seeded in the band table's fixed mix (3/4/3/2), each with 16 hulls (`seedMercCompanies`). **Changed by P5d R2:** each seeded company gets its root company force with four line lances (the last the Recon Lance) and its 16 hulls as `.ready` mek units, four to a lance, the seed composition unchanged. | R2 (units), §L8 (bands kept) |
@@ -966,13 +966,15 @@ founding day for a replacement. Each undissolved company's base HQ gets
 the player's monthly board after every player and contract-world board, in
 company-id order, from the first 1st after its founding (R6b-D3). Its buys
 and black-market draws take only what the player's board rule gives that
-HQ: its own listings; a world-less faction-surplus or liquidation listing
+HQ: its own listings; a world-less faction-surplus listing (or a
+liquidation listing a v86 store saved before R10 may still hold)
 at its outfit's seat, the base HQ; a dispersed black-market listing on its
 own world, never a PER world. Every buy is the player's delivery from the
 board's world to the company's home HQ, the same world, so the hull joins
 at once and is fieldable that day; fieldable BV, OpFor readiness and the
 battle draw read crewed units only. A dissolved company has no board: its
-liquidation strikes the board's listings. No NPC board listing reaches a
+liquidation strikes the board's listings, and the hulls its liquidation
+sells reach no board (R10-D1). No NPC board listing reaches a
 player surface. A v75 company
 is migrated to the compatibility base of its faction: its capital when
 that world is the faction's own, otherwise the faction's world nearest the
@@ -1110,7 +1112,7 @@ John before approval.
 | **R8** mechbay parity (landed) | NPC structural repair, rebuild and fabrication at its base HQ by `hq_ops` once home; a write-off follows `beyondEconomicalRepair` (R8-D1–D5; schema v85) | R7 | bay limits apply to NPC jobs |
 | **R9a** hull procurement (landed) | Every NPC hull bought by `buyHullFor` → `buyListing` at its base HQ in its outfit's buy scope, chosen by `rivals.mercCompanyHullPick`; `selectNpcProcurement`, `stageBuy` and the merc draw path go (R9-D1–D5) | R6b.2, R8 | refusal consumes nothing; shared market |
 | **R9b** parts procurement (landed) | NPC field spares and components bought by the board part buy and `orderPart` at its base, chosen by `spareDemand` / `componentDemand` (`rivals.mercCompanyPartsPass`); quiet deliveries; schema v86 (R9b-D1–D3) | R9a | refusal consumes nothing; shared market |
-| **R10** sale parity | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9b | sale price equals `unitSaleValue` |
+| **R10** sale parity (landed) | Every NPC sale, liquidation included, uses the player's sale owner at real condition; `planLiquidation` goes | R9b | sale price equals `unitSaleValue` |
 | **R11** NPC contracts and travel (replaces 1i/1j) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R5b, R6b.2, P5 | `arrive_day` equals the player rule for the same route; late candidate refused |
 | **R12** operating costs and solvency | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 | R11, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof | R12 | §L9 recovery and its no-supply twin |
@@ -1642,6 +1644,28 @@ whose design depends on a different choice is re-planned.
     black-market part too (prepared roll, payment, standings, log and
     stock), with each outcome, line and standing unchanged.
     *Alternative:* leave it for a separately approved item.
+- **R10-D1 to R10-D4 — NPC sale parity. John's choices (the R10 plan):**
+  every recommendation.
+  - *R10-D1 — whether a sold hull reaches a board.* Parity: a sold hull,
+    the player's or an NPC's, goes to no board, so a liquidation lists
+    nothing; faction surplus listings are unaffected. *Alternatives:* every
+    sale also lists the hull world-less at its real condition; or NPC
+    liquidation alone relists it.
+  - *R10-D2 — a sold hull's instance.* For every sale (`sell_unit`, each hull
+    of a disbanded company, every NPC sale) an intact hull passes to the
+    market with a `.transfer` interval naming its seller (`"player"`, or the
+    company's faction key), as the artillery carrier sale does; a wreck's
+    hull is finalized (`GameState.finalizeDestroyedWreck`); a unit with no
+    hull instance has no disposition. *Alternative:* only NPC hulls take a
+    disposition.
+  - *R10-D3 — a liquidated company's kept wrecks.* Each is sold like any
+    unit, at its strip value (`market.unitSaleValue`), and its hull
+    finalized. *Alternative:* keep R4, wrecks bringing nothing.
+  - *R10-D4 — what the player sees of an NPC sale.* Quiet, as R7-D4, R8-D5
+    and R9-D4: no `[sale]` line and no ledger row, one credit to the
+    company's base HQ's funds; the `[merc] … dissolved: <cause>` line
+    stays. *Alternative:* the player's `[sale]` line tagged with the
+    company.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

@@ -361,7 +361,7 @@ cheap, copyable, and impossible to mix up.
   created pristine (the chassis slots of `chassis.newHullSlots`, no pilot,
   tech or damage, `.ready`); a bought hull is the player's buy of its
   listing (docs/p5d-conflict-world-design.md R9a): in the listing's
-  condition, rolled on `.rivals`, a surplus or liquidation hull keeping its
+  condition, rolled on `.rivals`, a surplus hull keeping its
   instance. A battle damages a drawn unit's armour and slots as it does the
   player's (§7 "The phased engagement"), and the unit fights on at its
   condition until its company's own techs fix it: the player's weekly field
@@ -376,9 +376,7 @@ cheap, copyable, and impossible to mix up.
   prices, paid from the base's funds at the full rate (R8-D1) and quiet: no
   `[bay]`, `[medbay]`, `[award]`, `[roster]` or `[strip]` line and no hull
   maintenance entry (R8-D5); its rolls are on `.rivals` (`hq_ops.bayScope`).
-  A liquidation still
-  lists a damaged unit's hull at the pristine listing condition, and the
-  lifecycle buy counts it as a whole hull. Whoever holds the
+  Whoever holds the
   field keeps the wrecks: a drawn unit destroyed on a field the company
   holds stays its unit, `.destroyed` with its wreck cause, armour and slots,
   in its lance seat, and its hull stays the company's. It is never drawn
@@ -391,12 +389,24 @@ cheap, copyable, and impossible to mix up.
   finalized (R8-D3); a kept wreck with its components on hand is queued and
   rebuilt in its lance seat; and the base fabricates, a batch a line at
   most, each short component its bay may make when its funds cover the
-  quote (`hq_ops.fabricationCost`; R8-D2). A liquidation never lists a
-  wreck: it strikes the unit off
-  and finalizes its hull as the player's unclaimed wreck is
-  (`GameState.finalizeDestroyedWreck`), and strikes off every bay job at the
-  base. Seed and the monthly lifecycle buy, a replacement's founding buy
-  and its black-market buys included, create these units;
+  quote (`hq_ops.fabricationCost`; R8-D2). Every unit sale, the player's
+  and an NPC's, is one owner (`held_hulls.prepareSale` / `commitSale`;
+  docs/p5d-conflict-world-design.md R10, R10-D1–D4): it refuses an unknown
+  or deployed unit, prices the unit as it stands (`market.unitSaleValue`: an
+  intact hull by condition and quality, a wreck at its strip value), passes
+  an intact hull to the market with a `.transfer` interval naming its
+  seller (`"player"` or the company's faction key) and finalizes a wreck's
+  hull (`GameState.finalizeDestroyedWreck`), strikes the unit off, and pays
+  its outfit: the player's `.unit_sale` ledger row and `[sale]` line, or one
+  quiet credit to a merc company's base HQ with no ledger row or line. A
+  sold hull reaches no board. Disbanding a company gives each of its hulls
+  the same disposition (`held_hulls.prepareHullSales` / `commitHullSale`).
+  A liquidation sells every unit of the company, wrecks included, in
+  campaign unit order through that owner into its base HQ's funds, which
+  stay with the dissolved company, inert, and strikes off every bay job at
+  the base; it lists nothing. Seed and the monthly lifecycle buy, a
+  replacement's founding buy and its black-market buys included, create
+  these units;
   liquidation, a write-off and a drawn unit destroyed on a field the player
   holds strike them off, the skeleton staying. Units are created in
   purchase order and removed with an ordered removal, so a company's units in
@@ -1547,8 +1557,9 @@ scope of the buying HQ's outfit (`contract_market.BuyScope`). NPC policy
 hand: the wanted kind by `rivals.mercCompanyNeedsHull`, and the candidates
 the one HQ board rule gives its base HQ (`contract_market.listingOnHqBoard`,
 over `contract_market.hqBoard`) that its funds cover: its own HQ's listings,
-meks included (R9-D1); a world-less listing (faction surplus, liquidation)
-only at its outfit's seat, its base; a dispersed black-market listing only
+meks included (R9-D1); a world-less listing (faction surplus, or a
+liquidation listing a v86 store saved before R10 may still hold) only at
+its outfit's seat, its base; a dispersed black-market listing only
 on its own world, when its outfit's buyer gate admits it
 (`black_market.buyerEligible(.merc_company)`, never a PER world). One
 `.market` draw picks among them; the owner does the rest as for the player:
@@ -1566,7 +1577,10 @@ same world, so `contract_market.hullDeliveryDays` is 0 and the hull joins
 the company on the buy day, placed by `toe.placeUnitInCompany`; no hull is
 ever in transit to an NPC company and nothing records an arrival. The
 monthly pass (`merc_lifecycle.runMercLifecycle`) runs in three steps: the
-dissolutions and foundings in one commit, then every active company's buys
+dissolutions and foundings (every active company's dissolution judged
+first, then each dissolving company's units sold through the sale owner,
+§5 "Ownership", then the dissolutions and foundings in one commit; a sold
+hull reaches no later buyer's board), then every active company's buys
 in id order, a replacement's after every survivor's, then the
 understrength records and the crew pass in one commit; the daily tick's
 campaign backup restores the whole day on any error. Owned and fieldable strength
@@ -1584,11 +1598,11 @@ reaches a player surface or purchase (`contract_market.listingOnNpcBoard`):
 the raise candidates, the listing lines, the listing lookups and the
 rare-hull stop skip it, and `buy_hull_for` refuses a listing on another
 outfit's board (`contract_market.listingOnOtherOutfitBoard`) as
-`NoSuchListing`. A lifecycle commit installs its staged units, forces,
-people and HQs maps (as its `hull_instances`; a merc company person's
-names, skills and lists, and a merc company HQ's name, facilities,
-projects and stock, are copied into each commit's storage, and a
-replacement's base HQ is built there), and the pirates' black-market draw
+`NoSuchListing`. A lifecycle commit installs its staged merc companies,
+listings, units, forces, people and HQs maps (a merc company unit's slots,
+force's name and lists, person's names, skills and lists, and HQ's name,
+facilities, projects and stock are copied into each commit's storage, and
+a replacement's base HQ is built there), and the pirates' black-market draw
 installs the faction roster map it replaces.
 
 The base holds stock and runs its mek bay (docs/p5d-conflict-world-design.md

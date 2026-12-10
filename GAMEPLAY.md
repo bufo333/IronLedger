@@ -297,8 +297,8 @@ and components its repairs need off its own base's board, the cheapest it
 can afford first, and orders the rest from the catalogue to its base,
 quietly: nothing reaches your log, ledger, orders or stops. It does not buy
 armour for its meks. A rival merc company buys its hulls the way you do,
-off the board at its own base: its own lot, the house surplus and the
-liquidation lots you see too, and a black-market hull on its own world. It
+off the board at its own base: its own lot, the house surplus you see too,
+and a black-market hull on its own world. It
 pays the listing price, buys only hulls it can afford and still needs to
 reach strength, gets them in the condition they are listed in, and can be
 cheated by the fence. A hull a rival buys is gone from your board, and one
@@ -309,8 +309,11 @@ campaign log records each rival merc company's founding and its dissolution,
 with the reason. A rival company folds only after a year below strength with
 no money left and no contract on; losing its meks alone does not end it. A
 company that has lost its hulls stays in the world, out of the fight, and buys
-back toward strength with the money it has. A company that folds is replaced
-the same month.
+back toward strength with the money it has. A company that folds sells its
+hulls the way you sell yours, for what they are worth as they stand, its
+wrecks for scrap; the money stays with the folded company, and the hulls
+leave the market rather than reaching any board. A company that folds is
+replaced the same month.
 
 Rival merc companies come in tiers, from "1-2 skull" outfits up to "5 skull"
 ones — a company's own standing, not the difficulty of any one contract. Every

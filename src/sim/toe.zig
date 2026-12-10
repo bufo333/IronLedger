@@ -19,6 +19,7 @@ const commands = @import("commands.zig");
 const starter_company = @import("starter_company.zig");
 const contract_market = @import("contract_market.zig");
 const hq_ops = @import("hq_ops.zig");
+const held_hulls = @import("held_hulls.zig");
 const posture = @import("posture.zig");
 const market_mod = @import("../econ/market.zig");
 const personnel = @import("personnel.zig");
@@ -721,6 +722,10 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
     // final unit_sale post.  Over-reserving is harmless (depart posts nothing
     // when owed == 0).
     try gs.reserveLedger(n_depart + 1);
+    // Each hull sold takes the sale owner's disposition
+    // (docs/p5d-conflict-world-design.md R10-D2), its history room reserved.
+    const hull_sales = try held_hulls.prepareHullSales(gs, gs.scratch(), uids.items);
+    defer gs.scratch().free(hull_sales);
     var date_buf: [10]u8 = undefined;
     const line = try std.fmt.allocPrint(
         gs.allocator(),
@@ -734,8 +739,11 @@ pub fn execDisbandCompany(gs: *GameState, co: @FieldType(Command, "disband_compa
 
     // ---- commit: no fallible allocation past this point ----
     artillery_field.commitDiversions(gs, diversions);
-    // Remove hulls.
-    for (uids.items) |uid| gs.removeUnit(uid);
+    // Sell the hulls.
+    for (uids.items, hull_sales) |uid, sale| {
+        held_hulls.commitHullSale(gs, sale);
+        gs.removeUnit(uid);
+    }
     // Depart on-books personnel.  The ledger capacity reserved above makes
     // each depart's severance post non-allocating, so the try cannot fire.
     pit = gs.people.iterator();
@@ -1016,8 +1024,10 @@ test "disbanding a company leaves state whole when an allocation fails" {
     _ = try founding.createCommander(&gs, "T", .LC, .quartermaster);
     const co = (try commands.execute(&gs, .{ .new_company = "Alpha" })).created_force;
     // Give the company something to sell and someone to release so the
-    // disband path exercises hull, personnel, ledger and log work.
+    // disband path exercises hull, personnel, ledger and log work; the
+    // hull's instance gives the sale a disposition to prepare.
     const truck = try gs.addUnit("CGT-3");
+    try gs.recordHullAcquisition(gs.unit(truck).?, .purchase, "unknown");
     _ = try commands.execute(&gs, .{ .transfer_unit = .{ .unit = truck, .to_company = co } });
     _ = try contract_market.hireRoleFromHall(&gs, .mekwarrior, co); // best-effort crew
     // A closed contract the company held, with its contract-tagged row: a
@@ -1058,6 +1068,46 @@ test "disbandProceeds equals the gs.funds delta from execDisbandCompany" {
     // execDisbandCompany posts the full total (local_funds + hull sales) directly to gs.funds.
     const delta = gs.funds - funds_before;
     try std.testing.expectEqual(quote, delta);
+}
+
+test "disbanding a company gives each hull it sells the sale owner's disposition: an intact hull to the market in the player's name, a wreck's finalized" {
+    // docs/p5d-conflict-world-design.md R10-D2: the player has one sale
+    // disposition (rule 3); the quote, row and line are disband's own.
+    const hull_instance_mod = @import("../domain/hull_instance.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 4504 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .quartermaster);
+    const co = (try commands.execute(&gs, .{ .new_company = "Alpha" })).created_force;
+    var hulls: [2]types.HullInstanceId = undefined;
+    for ([_][]const u8{ "CGT-3", "SHD-2H" }, &hulls) |key, *hull| {
+        const uid = try gs.addUnit(key);
+        try gs.recordHullAcquisition(gs.unit(uid).?, .purchase, "unknown");
+        hull.* = gs.unit(uid).?.hull_instance_id;
+        _ = try commands.execute(&gs, .{ .transfer_unit = .{ .unit = uid, .to_company = co } });
+    }
+    for (gs.units.values()) |*u| if (u.hull_instance_id == hulls[1]) u.markWreckedBy(.scrap);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const quote = try disbandProceeds(&gs, arena.allocator(), co);
+    const funds_before = gs.funds;
+    const rows = gs.ledger.transactions.items.len;
+    _ = try execDisbandCompany(&gs, co);
+    try std.testing.expectEqual(funds_before + quote, gs.funds);
+    try std.testing.expectEqual(rows + 1, gs.ledger.transactions.items.len);
+    try std.testing.expectEqualStrings("company disbanded", gs.ledger.transactions.items[rows].note);
+    const intact = gs.hull_instances.get(hulls[0]).?;
+    try std.testing.expectEqual(hull_instance_mod.HullOwner.market, intact.owner);
+    var open: usize = 0;
+    for (gs.hull_ownership_history.items) |h| if (h.hull_instance_id == hulls[0] and h.isOpen()) {
+        open += 1;
+        try std.testing.expectEqual(hull_instance_mod.AcquisitionType.transfer, h.acquisition_type);
+        try std.testing.expectEqualStrings("player", h.prior_owner_key);
+    };
+    try std.testing.expectEqual(@as(usize, 1), open);
+    const wreck = gs.hull_instances.get(hulls[1]).?;
+    try std.testing.expectEqual(hull_instance_mod.HullStatus.permanently_destroyed, wreck.status);
+    try std.testing.expectEqual(hull_instance_mod.HullOwner.destroyed, wreck.owner);
+    for (gs.hull_ownership_history.items) |h| if (h.hull_instance_id == hulls[1]) try std.testing.expect(!h.isOpen());
 }
 
 test "transferBlock: a deployed company and an in-shop hull block transfers" {

@@ -7892,7 +7892,19 @@ test "a disbanded company's ledger rows load as outfit overhead, keeping their c
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
     const co = (try commands.execute(&gs, .{ .new_company = "Alpha" })).created_force;
     const truck = try gs.addUnit("CGT-3");
+    try gs.recordHullAcquisition(gs.unit(truck).?, .purchase, "unknown");
+    const truck_hull = gs.unit(truck).?.hull_instance_id;
     _ = try commands.execute(&gs, .{ .transfer_unit = .{ .unit = truck, .to_company = co } });
+    // Hulls the player sells outright first: one whole, one a wreck
+    // (docs/p5d-conflict-world-design.md R10-D2).
+    var sold: [2]types.HullInstanceId = undefined;
+    for (&sold, 0..) |*hull, i| {
+        const uid = try gs.addUnit("SHD-2H");
+        try gs.recordHullAcquisition(gs.unit(uid).?, .purchase, "unknown");
+        hull.* = gs.unit(uid).?.hull_instance_id;
+        if (i == 1) gs.unit(uid).?.markWrecked();
+        _ = try commands.execute(&gs, .{ .sell_unit = uid });
+    }
     const hand = try gs.hirePerson("Alpha", "Hand", .mekwarrior);
     gs.person(hand).?.assigned_force = co;
     // A company-tagged row, and a closed contract the company held with its
@@ -7912,6 +7924,10 @@ test "a disbanded company's ledger rows load as outfit overhead, keeping their c
     var loaded = try store.load(std.testing.allocator, gs.campaign_id);
     defer loaded.deinit();
     try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    // The sold hulls keep their dispositions: the whole ones the market's,
+    // the wreck's finalized.
+    for ([_]types.HullInstanceId{ truck_hull, sold[0] }) |hid| try std.testing.expect(loaded.hull_instances.get(hid).?.owner == .market);
+    try std.testing.expect(loaded.hull_instances.get(sold[1]).?.owner == .destroyed);
     try std.testing.expectEqual(contract_mod.ContractStatus.completed, loaded.contracts.get(cid).?.status);
     try std.testing.expectEqual(types.ForceId.none, loaded.contracts.get(cid).?.assigned_company);
     var retagged: usize = 0;
@@ -7924,6 +7940,9 @@ test "a disbanded company's ledger rows load as outfit overhead, keeping their c
         }
     }
     try std.testing.expectEqual(@as(usize, 2), retagged);
+    // Both play on identically.
+    for ([_]*GameState{ &gs, &loaded }) |g| _ = try commands.execute(g, .{ .advance_days = 3 });
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
 }
 
 test "an orphan stock row rejects the load as corrupt, not UnknownSite" {
@@ -11001,9 +11020,20 @@ test "a dissolved merc company's empty skeleton survives a save/load round-trip"
     var gs = try buildRosterGs(std.testing.allocator);
     defer gs.deinit();
     const mcid1: types.MercCompanyId = @enumFromInt(1);
-    try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(&gs, gs.allocator(), mcid1, 1);
+    // Its units' sale proceeds stay with it, in its base HQ's funds, and its
+    // sold hulls are the market's with no listing
+    // (docs/p5d-conflict-world-design.md R10).
+    const sold = try rivals_m.mercCompanyHullsForTest(&gs, std.testing.allocator, mcid1);
+    defer std.testing.allocator.free(sold);
+    try std.testing.expect(sold.len > 0);
+    var funds = try rivals_m.mercCompanyFunds(&gs, mcid1);
+    for (gs.units.values()) |*u| if (rivals_m.ownedByMercCompany(u.outfit, mcid1)) {
+        funds += try market_mod.unitSaleValue(std.testing.allocator, u);
+    };
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), mcid1, 1);
     try std.testing.expectEqual(@as(usize, 0), (try @import("../sim/rivals.zig").mercCompanyHullsForTest(&gs, gs.allocator(), mcid1)).len);
     try std.testing.expect(@import("../sim/rivals.zig").mercCompanyForce(&gs, mcid1) != null);
+    try std.testing.expectEqual(funds, try rivals_m.mercCompanyFunds(&gs, mcid1));
     const before = digest.stateHash(&gs);
 
     const store = try Store.open(":memory:");
@@ -11017,6 +11047,15 @@ test "a dissolved merc company's empty skeleton survives a save/load round-trip"
     try std.testing.expectEqual(before, digest.stateHash(&loaded));
     try std.testing.expectEqual(@as(usize, 0), (try @import("../sim/rivals.zig").mercCompanyHullsForTest(&loaded, loaded.allocator(), mcid1)).len);
     try std.testing.expect(@import("../sim/rivals.zig").mercCompanyForce(&loaded, mcid1) != null);
+    try std.testing.expectEqual(funds, try rivals_m.mercCompanyFunds(&loaded, mcid1));
+    for (sold) |hid| {
+        try std.testing.expect(loaded.hull_instances.get(hid).?.owner == .market);
+        for (loaded.market_listings.items) |l| try std.testing.expect(l.hull_instance_id != hid);
+    }
+    // It plays on identically.
+    try merc_lifecycle.runMercLifecycle(&gs);
+    try merc_lifecycle.runMercLifecycle(&loaded);
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
 }
 
 test "v52 historical fixture is refused without mutation" {
