@@ -38,6 +38,7 @@ const commander = @import("../domain/commander.zig");
 const black_market = @import("black_market.zig");
 const conventional_market = @import("conventional_market.zig");
 const rivals = @import("rivals.zig");
+const finance = @import("../econ/finance.zig");
 
 /// Employer payment multiplier by faction, basis points (data/tables/factions.zon).
 pub fn employerMultBp(faction_key: []const u8) types.Bp {
@@ -1629,16 +1630,17 @@ pub const BuyResult = struct {
     fraud: bool = false,
 };
 
-/// Who a board hull purchase is made for (docs/p5d-conflict-world-design.md
-/// §L principle 3, R9-D2–D4): the outfit of the HQ that buys. It decides the
-/// quote (`listingPrice`), the payer, the stream the buy's own condition and
-/// fraud rolls draw on, the new hull's owner, and whether the buy is heard.
-/// The player pays by a ledger posting and rolls on `.market`; a merc
-/// company pays by one debit of its HQ's funds at commit with no ledger row
-/// (R6b-D4) and rolls on `.rivals`, so its buy never moves the player's
-/// market stream. Only the player's buy writes `[market]`, `[black market]`
-/// and `[raise]` lines and changes standings, which are the player's
-/// relations.
+/// Who a board purchase, a hull or a part, is made for
+/// (docs/p5d-conflict-world-design.md §L principle 3, R9-D2–D4, R9b): the
+/// outfit of the HQ that buys. It decides the quote (`listingPrice`), the
+/// payer, the stream a hull buy's own condition and fraud rolls draw on, the
+/// new hull's owner, and whether the buy is heard. The player pays by a
+/// ledger posting and rolls on `.market`; a merc company pays by one debit of
+/// its HQ's funds at commit with no ledger row (R6b-D4) and rolls on
+/// `.rivals`, so its buy never moves the player's market stream. A part buy
+/// rolls nothing but a black-market part's fraud, which only the player buys.
+/// Only the player's buy writes `[market]`, `[black market]` and `[raise]`
+/// lines and changes standings, which are the player's relations.
 pub const BuyScope = struct {
     outfit: types.Outfit,
 
@@ -1685,9 +1687,11 @@ const PreparedPayment = union(enum) {
     funds: struct { hq: types.HqId, amount: types.CBills },
 };
 
-/// Prepare `scope`'s payment of `price` through HQ `hq` (`BuyScope`).
-/// `UnknownTreasury` for an id no HQ holds. Changes nothing.
-fn preparePayment(gs: *GameState, scope: BuyScope, hq: types.HqId, price: types.CBills, note: []const u8) !PreparedPayment {
+/// Prepare `scope`'s payment of `price` through HQ `hq` (`BuyScope`): the
+/// player's posting under ledger `category` with `note`, or a merc
+/// company's funds debit, which posts neither. `UnknownTreasury` for an id
+/// no HQ holds. Changes nothing.
+fn preparePayment(gs: *GameState, scope: BuyScope, hq: types.HqId, price: types.CBills, category: finance.Category, note: []const u8) !PreparedPayment {
     if (scope.quiet()) {
         if (!gs.hqs.contains(hq)) return error.UnknownTreasury;
         return .{ .funds = .{ .hq = hq, .amount = price } };
@@ -1695,7 +1699,7 @@ fn preparePayment(gs: *GameState, scope: BuyScope, hq: types.HqId, price: types.
     return .{ .posting = try gs.prepareTreasuryPosting(.{ .hq = hq }, .{
         .day = gs.clock.day_index,
         .amount = -price,
-        .category = .unit_purchase,
+        .category = category,
         .hq = hq,
         .note = note,
     }) };
@@ -1720,7 +1724,7 @@ fn buyDispersedListingAtHq(gs: *GameState, index: usize, listing: market.Listing
     var staged_rng = gs.rng;
     const roll = staged_rng.roll2d6(scope.stream());
     const fraud = roll <= tuning.market.black_market_fraud_target;
-    const payment = try preparePayment(gs, scope, hq, price, "black market");
+    const payment = try preparePayment(gs, scope, hq, price, .unit_purchase, "black market");
     const house_change = if (!scope.quiet() and !std.mem.eql(u8, world.faction, "PER"))
         try gs.prepareStandingAdjustment(world.faction, if (fraud) -tuning.market.black_market_standing_loss else -1)
     else
@@ -1864,7 +1868,7 @@ fn buyAbstractionHullAtHq(gs: *GameState, index: usize, listing: market.Listing,
     prepared_unit.unit.outfit = scope.outfit;
     if (listing.condition) |condition| market.applyHullCondition(&prepared_unit.unit, condition, staged_rng.random(scope.stream()));
     const prepared_hull = try gs.prepareHullAcquisition(&prepared_unit.unit, "unknown", scope.hullOwner());
-    const payment = try preparePayment(gs, scope, hq, price, listing.item_key);
+    const payment = try preparePayment(gs, scope, hq, price, .unit_purchase, listing.item_key);
     const log: ?state_mod.LogEntry = if (scope.quiet()) null else try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{
         listing.item_key,
         if (listing.condition) |condition| condition.label() else "new",
@@ -1925,7 +1929,7 @@ fn buyExistingHullAtHq(gs: *GameState, index: usize, listing: market.Listing, pr
     var prepared_unit = try gs.prepareUnit(listing.item_key);
     prepared_unit.unit.outfit = scope.outfit;
     const transfer = try gs.prepareHullTransfer(listing.hull_instance_id, scope.hullOwner(), "market", .salvage);
-    const payment = try preparePayment(gs, scope, hq, price, listing.item_key);
+    const payment = try preparePayment(gs, scope, hq, price, .unit_purchase, listing.item_key);
     const log: ?state_mod.LogEntry = if (scope.quiet()) null else try gs.prepareLog(.market, .{ .hq = hq }, "[market] bought {s} ({s}) for {d}{s}", .{ listing.item_key, if (listing.condition) |condition| condition.label() else "new", price, if (berth_kind != null) " — berthed here" else "" });
 
     commitPayment(gs, payment);
@@ -2038,9 +2042,14 @@ fn buyListingOnContractWorld(gs: *GameState, index: usize, listing: market.Listi
 
 /// Buy a listing from the selected market board: an HQ's, in the scope of
 /// that HQ's outfit (`BuyScope`, `listingPrice`), or a deployed company's
-/// contract world (`buyListingOnContractWorld`). `NoSuchListing` for a
-/// listing the board does not show (`listingOnBoard`), with nothing
-/// consumed (rule 13).
+/// contract world (`buyListingOnContractWorld`). At an HQ a hull is bought
+/// by its listing's path, an ordinary part one unit at a time
+/// (`buyPartAtHq`, the board part buy a merc company's parts pass shares;
+/// docs/p5d-conflict-world-design.md R9b) and a black-market part by the
+/// player alone (`buyBlackMarketPartAtHq`), each failure-atomic.
+/// `NoSuchListing` for a listing the board does not show (`listingOnBoard`),
+/// `HqTreasuryShort` for one its funds cannot cover, with nothing consumed
+/// (rule 13).
 pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
     if (index >= gs.market_listings.items.len) return error.NoSuchListing;
     const listing = gs.market_listings.items[index];
@@ -2082,83 +2091,91 @@ pub fn buyListing(gs: *GameState, index: usize, buyer: types.Site) !BuyResult {
         local_listing.planet_key = world.key;
         return buyDispersedListingAtHq(gs, index, local_listing, price, hq_id, scope);
     }
-    // A merc company buys hulls alone (`buyHullFor`), so every listing
-    // left here is the player's buy.
+    // Every hull listing is bought above, so a part listing is left.
+    std.debug.assert(listing.kind == .part);
+    if (!listing.black_market) return buyPartAtHq(gs, index, listing, price, hq_id, scope);
+    // A merc company's base has no hiring hall, so no fence lists there
+    // (`merc_band.base_facility_kinds`), and its parts pass skips any
+    // black-market part (`rivals.mercCompanyPartListing`): only the player
+    // buys one.
     std.debug.assert(!scope.quiet());
-    try treasury.debit(gs, .{ .hq = hq_id }, .{
-        .day = gs.clock.day_index,
-        .amount = -price,
-        .category = if (listing.kind == .unit) .unit_purchase else .parts,
-        .hq = hq_id,
-        .note = if (listing.black_market) "black market" else listing.item_key,
-    });
-    // Off the books: the fence may vanish with the money, and
-    // the house notices either way; the pirates approve.
-    if (listing.black_market) {
-        const bm = tuning.market;
-        const world_faction: []const u8 = if (gs.hqs.getPtr(hq_id)) |h| (if (planet.find(h.planet_key)) |w| w.faction else "PER") else "PER";
-        const roll = gs.rng.roll2d6(.market);
-        _ = gs.market_listings.orderedRemove(index);
-        if (roll <= bm.black_market_fraud_target) {
-            if (listing.planet_key.len > 0 and listing.hull_instance_id != .none) try gs.returnMarketHullToFaction(listing.hull_instance_id);
-            const now = if (!std.mem.eql(u8, world_faction, "PER")) try gs.adjustStanding(world_faction, -bm.black_market_standing_loss) else 0;
-            try gs.log(.market, .{ .hq = hq_id }, "[black market] the fence vanished with {s} c-bills — no {s} (2d6 = {d}); {s} standing −{d} → {d}", .{ try types.moneyText(gs.allocator(), price), listing.item_key, roll, world_faction, bm.black_market_standing_loss, now });
-            return .{ .fraud = true };
-        }
-        const house_now = if (!std.mem.eql(u8, world_faction, "PER")) try gs.adjustStanding(world_faction, -1) else 0;
-        const pirate_now = try gs.adjustStanding("PER", 1);
-        try gs.log(.market, .{ .hq = hq_id }, "[black market] {s} changed hands for {s} c-bills, no questions asked — {s} standing −1 → {d}, pirates +1 → {d}", .{ listing.item_key, try types.moneyText(gs.allocator(), price), world_faction, house_now, pirate_now });
-        switch (listing.kind) {
-            .unit => {
-                const uid = try gs.addUnit(listing.item_key);
-                const bought_bm = gs.unit(uid).?;
-                if (listing.hull_instance_id != .none) {
-                    bought_bm.hull_instance_id = listing.hull_instance_id;
-                    try gs.transferHullOwnership(listing.hull_instance_id, .player, "market", .salvage);
-                } else {
-                    if (listing.condition) |cond| market.applyHullCondition(bought_bm, cond, gs.rng.random(.market));
-                    try gs.recordHullAcquisition(bought_bm, .purchase, "unknown");
-                }
-                return .{ .unit = uid };
-            },
-            .part => try gs.addStock(.{ .hq = hq_id }, listing.item_key, listing.quantity),
-        }
-        return .{};
-    }
-    switch (listing.kind) {
-        .unit => {
-            // Staple hull lines (support trucks) sell one at a time.
-            const l = &gs.market_listings.items[index];
-            if (listing.staple and l.quantity > 1) l.quantity -= 1 else _ = gs.market_listings.orderedRemove(index);
-            const uid = try gs.addUnit(listing.item_key);
-            const bought_hq = gs.unit(uid).?;
-            if (listing.hull_instance_id != .none) {
-                // Surplus listing: a real HullInstance already exists — link it and
-                // transfer ownership market → player (pattern from takeSalvage).
-                // Condition and acquisition record are on the pre-existing instance.
-                bought_hq.hull_instance_id = listing.hull_instance_id;
-                try gs.transferHullOwnership(listing.hull_instance_id, .player, "market", .salvage);
-            } else {
-                // Abstraction-path listing: no pre-existing instance; apply condition
-                // and record acquisition as usual.
-                if (listing.condition) |cond| market.applyHullCondition(bought_hq, cond, gs.rng.random(.market));
-                try gs.recordHullAcquisition(bought_hq, .purchase, "unknown");
-            }
-            if (berth_kind != null) bought_hq.berth_hq = hq_id;
-            try gs.log(.market, .{ .hq = hq_id }, "[market] bought {s} ({s}) for {d}{s}", .{
-                listing.item_key, if (listing.condition) |c| c.label() else "new", price,
-                if (berth_kind != null) " — berthed here" else "",
-            });
-            return .{ .unit = uid };
-        },
-        .part => {
-            // Staple lines sell by the unit and stay listed until empty.
-            try gs.addStock(.{ .hq = hq_id }, listing.item_key, 1);
-            const l = &gs.market_listings.items[index];
-            if (l.quantity > 1) l.quantity -= 1 else _ = gs.market_listings.orderedRemove(index);
-        },
-    }
+    return buyBlackMarketPartAtHq(gs, index, listing, price, hq_id);
+}
+
+/// Buy one unit of an ordinary part listing into HQ `hq`'s warehouse, in
+/// `scope` (`BuyScope`; ARCH §9.8; docs/p5d-conflict-world-design.md R9b):
+/// the player's `.parts` ledger posting noted with the item key, or a merc
+/// company's quiet funds debit; one unit of stock; and the listing's quantity
+/// down by one, the listing gone with its last unit. Draws nothing, writes no
+/// line, and no room rule bounds it. The payment and the stock entry are
+/// prepared and the stock's overflow checked before the first change (rule
+/// 12), so any failure changes nothing; `StockOverflow` when the warehouse
+/// already holds `maxInt(u32)` of the key.
+fn buyPartAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId, scope: BuyScope) !BuyResult {
+    const payment = try preparePayment(gs, scope, hq, price, .parts, listing.item_key);
+    const stock = gs.stockMap(.{ .hq = hq }) orelse return error.UnknownHq;
+    _ = std.math.add(u32, gs.stockCount(.{ .hq = hq }, listing.item_key), 1) catch return error.StockOverflow;
+    try stock.ensureUnusedCapacity(gs.allocator(), 1);
+
+    commitPayment(gs, payment);
+    // The entry is reserved and the sum checked above.
+    gs.addStock(.{ .hq = hq }, listing.item_key, 1) catch unreachable;
+    const current = &gs.market_listings.items[index];
+    if (current.quantity > 1) current.quantity -= 1 else _ = gs.market_listings.orderedRemove(index);
     return .{};
+}
+
+/// Buy a black-market part listing into the player's HQ `hq` (ARCH §9.8, the
+/// AtB black market): the fence's 2d6 roll on `.market` can take the price and
+/// the listing with no part (`BuyResult.fraud`); either way the house of the
+/// HQ's world loses standing (more on a fraud), a sale pleases the pirates,
+/// the listing is gone and a `[black market]` line is written. The price is a
+/// `.parts` ledger posting noted "black market"; a sale stocks the listing's
+/// quantity. The roll is staged, and the payment, the standings, the return
+/// of a listing's hull instance on a fraud, the stock entry and the line are
+/// prepared before the first change (rule 12), so any failure changes
+/// nothing, the stream included.
+fn buyBlackMarketPartAtHq(gs: *GameState, index: usize, listing: market.Listing, price: types.CBills, hq: types.HqId) !BuyResult {
+    const bm = tuning.market;
+    const world_faction: []const u8 = if (gs.hqs.getPtr(hq)) |h| (if (planet.find(h.planet_key)) |w| w.faction else "PER") else "PER";
+    var staged_rng = gs.rng;
+    const roll = staged_rng.roll2d6(.market);
+    const fraud = roll <= bm.black_market_fraud_target;
+    const payment = try preparePayment(gs, .{ .outfit = .player }, hq, price, .parts, "black market");
+    // Room for both the house's and the pirates' keys, so two new standings
+    // commit without growing the map.
+    try gs.faction_standing.ensureUnusedCapacity(gs.allocator(), 2);
+    const house_change = if (!std.mem.eql(u8, world_faction, "PER"))
+        try gs.prepareStandingAdjustment(world_faction, if (fraud) -bm.black_market_standing_loss else -1)
+    else
+        null;
+    const pirate_change = if (fraud) null else try gs.prepareStandingAdjustment("PER", 1);
+    const hull_return = if (fraud and listing.planet_key.len > 0 and listing.hull_instance_id != .none)
+        try gs.prepareMarketHullReturn(listing.hull_instance_id)
+    else
+        null;
+    if (!fraud) {
+        const stock = gs.stockMap(.{ .hq = hq }) orelse return error.UnknownHq;
+        _ = std.math.add(u32, gs.stockCount(.{ .hq = hq }, listing.item_key), listing.quantity) catch return error.StockOverflow;
+        try stock.ensureUnusedCapacity(gs.allocator(), 1);
+    }
+    const house_now = if (house_change) |change| change.value else 0;
+    const pirate_now = if (pirate_change) |change| change.value else 0;
+    const log = if (fraud)
+        try gs.prepareLog(.market, .{ .hq = hq }, "[black market] the fence vanished with {s} c-bills — no {s} (2d6 = {d}); {s} standing −{d} → {d}", .{ try types.moneyText(gs.allocator(), price), listing.item_key, roll, world_faction, bm.black_market_standing_loss, house_now })
+    else
+        try gs.prepareLog(.market, .{ .hq = hq }, "[black market] {s} changed hands for {s} c-bills, no questions asked — {s} standing −1 → {d}, pirates +1 → {d}", .{ listing.item_key, try types.moneyText(gs.allocator(), price), world_faction, house_now, pirate_now });
+
+    commitPayment(gs, payment);
+    gs.rng = staged_rng;
+    _ = gs.market_listings.orderedRemove(index);
+    if (house_change) |change| gs.commitStandingAdjustment(change);
+    if (pirate_change) |change| gs.commitStandingAdjustment(change);
+    if (hull_return) |prepared| gs.commitMarketHullReturn(prepared);
+    // The entry is reserved and the sum checked above.
+    if (!fraud) gs.addStock(.{ .hq = hq }, listing.item_key, listing.quantity) catch unreachable;
+    gs.commitLog(log);
+    return .{ .fraud = fraud };
 }
 
 /// The days a hull bought off a board on `board_world` takes to reach a
@@ -2467,6 +2484,228 @@ test "a failed dispersed HQ fraud purchase changes no state" {
             try std.testing.expectEqual(before, digest.stateHash(&gs));
             gs.deinit();
         }
+    }
+}
+
+/// A part listing of `key` on HQ `hq`'s own board, two units, for tests.
+fn appendPartListingForTest(gs: *GameState, hq: types.HqId, key: []const u8, price: types.CBills, black_market_listing: bool) !types.ListingId {
+    const id: types.ListingId = @enumFromInt(gs.next_listing_id);
+    try gs.market_listings.append(gs.allocator(), .{ .id = id, .kind = .part, .item_key = key, .rarity = .uncommon, .price = price, .quantity = if (black_market_listing) 1 else 2, .hq = hq, .listed_day = 0, .expires_day = 30, .black_market = black_market_listing });
+    gs.next_listing_id += 1;
+    return id;
+}
+
+/// The index of listing `id` in `gs.market_listings`. For tests.
+fn listingIndexForTest(gs: *const GameState, id: types.ListingId) !usize {
+    for (gs.market_listings.items, 0..) |l, i| if (l.id == id) return i;
+    return error.TestUnexpectedResult;
+}
+
+/// A player campaign at a non-neutral difficulty whose seat's warehouse is
+/// empty, its stock map holding no room for a key, with an ordinary two-unit
+/// "ppc" listing on the seat's board. For tests.
+fn playerPartBuyForTest(gs: *GameState) !types.ListingId {
+    _ = try founding.createCommander(gs, "T", .LC, .paymaster);
+    gs.difficulty = .veteran;
+    const hq = gs.seat();
+    gs.hqs.getPtr(hq).?.funds = 5_000_000;
+    gs.hqs.getPtr(hq).?.stock = .empty;
+    return appendPartListingForTest(gs, hq, "ppc", 200_000, false);
+}
+
+test "the player's board part buy at an HQ whose stock lacks the key changes nothing at any allocation failure, and the buy that succeeds pays the scaled price by one ledger row for one unit" {
+    // Rules 11, 12, 69; ARCH §9.8.
+    const digest = @import("digest.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var gs = GameState.init(outer.allocator(), .{ .seed = 9101 });
+        defer gs.deinit();
+        const id = try playerPartBuyForTest(&gs);
+        const hq = gs.seat();
+        const price = listingPrice(&gs, gs.market_listings.items[try listingIndexForTest(&gs, id)], .player);
+        try std.testing.expect(gs.diff().purchase_bp != types.full_bp);
+        try std.testing.expectEqual(types.applyBp(200_000, gs.diff().purchase_bp), price);
+        const funds = gs.hqs.getPtr(hq).?.funds;
+        const ledger = gs.ledger.transactions.items.len;
+        const logs = gs.event_log.items.len;
+        const before = digest.stateHash(&gs);
+        gs.arena.state.used_list = null;
+        gs.arena.state.free_list = null;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+        gs.arena.child_allocator = failing.allocator();
+        if (commands.execute(&gs, .{ .buy_listing = .{ .listing = id, .buyer = .{ .hq = hq } } })) |_| {
+            gs.arena.child_allocator = outer.allocator();
+            try std.testing.expectEqual(funds - price, gs.hqs.getPtr(hq).?.funds);
+            try std.testing.expectEqual(ledger + 1, gs.ledger.transactions.items.len);
+            const row = gs.ledger.transactions.items[ledger];
+            try std.testing.expectEqual(finance.Category.parts, row.category);
+            try std.testing.expectEqual(-price, row.amount);
+            try std.testing.expectEqual(hq, row.hq);
+            try std.testing.expectEqualStrings("ppc", row.note);
+            try std.testing.expectEqual(@as(u32, 1), gs.stockCount(.{ .hq = hq }, "ppc"));
+            try std.testing.expectEqual(@as(u32, 1), gs.market_listings.items[try listingIndexForTest(&gs, id)].quantity);
+            try std.testing.expectEqual(logs, gs.event_log.items.len);
+            break;
+        } else |err| {
+            gs.arena.child_allocator = outer.allocator();
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(funds, gs.hqs.getPtr(hq).?.funds);
+            try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(fail_index > 0);
+}
+
+/// A player campaign at a non-neutral difficulty beside a merc company built
+/// by hand, its base on Luthien holding `funds` and no "ppc", with an
+/// ordinary two-unit "ppc" listing at `price` on its board. Returns the base.
+/// For tests.
+fn npcPartBuyForTest(gs: *GameState, funds: types.CBills, price: types.CBills) !types.HqId {
+    _ = try founding.createCommander(gs, "T", .LC, .paymaster);
+    gs.difficulty = .veteran;
+    const id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .faction_key = "DC", .band_key = "band_1_2" });
+    const base = try rivals.giveMercCompanyBaseForTest(gs, id, "luthien", funds);
+    _ = try appendPartListingForTest(gs, base, "ppc", price, false);
+    return base;
+}
+
+test "a merc company's board part buy at its base pays the listing price by one funds debit for one unit, draws nothing, writes no ledger row or line, takes the last unit with its listing, and changes nothing a C-bill short or at any allocation failure" {
+    // docs/p5d-conflict-world-design.md R6b-D4, R9-D2, R9-D4, R9b; rules 11–13, 69.
+    const digest = @import("digest.zig");
+    {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 9111 });
+        defer gs.deinit();
+        const base = try npcPartBuyForTest(&gs, 199_999, 200_000);
+        const before = digest.stateHash(&gs);
+        try std.testing.expectError(error.HqTreasuryShort, buyListing(&gs, gs.market_listings.items.len - 1, .{ .hq = base }));
+        try std.testing.expectEqual(before, digest.stateHash(&gs));
+    }
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var fail_index: usize = 0;
+    while (true) : (fail_index += 1) {
+        var gs = GameState.init(outer.allocator(), .{ .seed = 9112 });
+        defer gs.deinit();
+        const base = try npcPartBuyForTest(&gs, 5_000_000, 200_000);
+        const site: types.Site = .{ .hq = base };
+        const id = gs.market_listings.items[gs.market_listings.items.len - 1].id;
+        // The listing price, though the player's difficulty scales its own.
+        try std.testing.expect(gs.diff().purchase_bp != types.full_bp);
+        try std.testing.expectEqual(@as(types.CBills, 200_000), listingPrice(&gs, gs.market_listings.items[try listingIndexForTest(&gs, id)], gs.siteOutfit(site)));
+        const funds = gs.hqs.getPtr(base).?.funds;
+        const player_funds = gs.hqs.getPtr(gs.seat()).?.funds;
+        const ledger = gs.ledger.transactions.items.len;
+        const logs = gs.event_log.items.len;
+        const streams = gs.rng;
+        const before = digest.stateHash(&gs);
+        gs.arena.state.used_list = null;
+        gs.arena.state.free_list = null;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+        gs.arena.child_allocator = failing.allocator();
+        if (buyListing(&gs, try listingIndexForTest(&gs, id), site)) |_| {
+            gs.arena.child_allocator = outer.allocator();
+            try std.testing.expectEqual(funds - 200_000, gs.hqs.getPtr(base).?.funds);
+            try std.testing.expectEqual(player_funds, gs.hqs.getPtr(gs.seat()).?.funds);
+            try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+            try std.testing.expectEqual(logs, gs.event_log.items.len);
+            for (std.enums.values(rng_mod.Stream)) |stream| try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+            try std.testing.expectEqual(@as(u32, 1), gs.stockCount(site, "ppc"));
+            try std.testing.expectEqual(@as(u32, 1), gs.market_listings.items[try listingIndexForTest(&gs, id)].quantity);
+            // The last unit takes the listing with it.
+            _ = try buyListing(&gs, try listingIndexForTest(&gs, id), site);
+            try std.testing.expectEqual(@as(u32, 2), gs.stockCount(site, "ppc"));
+            try std.testing.expectError(error.TestUnexpectedResult, listingIndexForTest(&gs, id));
+            try std.testing.expectEqual(funds - 400_000, gs.hqs.getPtr(base).?.funds);
+            break;
+        } else |err| {
+            gs.arena.child_allocator = outer.allocator();
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(fail_index > 0);
+}
+
+/// A player campaign whose seat's warehouse is empty, its stock map holding
+/// no room for a key, with a black-market "ppc" listing on the seat's board.
+/// For tests.
+fn playerBlackMarketPartForTest(gs: *GameState) !types.ListingId {
+    _ = try founding.createCommander(gs, "T", .LC, .paymaster);
+    const hq = gs.seat();
+    gs.hqs.getPtr(hq).?.funds = 5_000_000;
+    gs.hqs.getPtr(hq).?.stock = .empty;
+    return appendPartListingForTest(gs, hq, "ppc", 600_000, true);
+}
+
+test "the player's black-market part buy at an HQ changes nothing at any allocation failure, whether the fence vanishes or sells, and the buy that succeeds pays, rolls and moves standings once" {
+    // Rules 11, 12, 69; ARCH §9.8 (AtB black market).
+    const digest = @import("digest.zig");
+    for ([_]bool{ true, false }) |want_fraud| {
+        // The first seed whose staged .market roll gives the outcome.
+        const seed: u64 = for (1..200) |candidate| {
+            var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+            defer probe.deinit();
+            _ = try playerBlackMarketPartForTest(&probe);
+            var staged = probe.rng;
+            if ((staged.roll2d6(.market) <= tuning.market.black_market_fraud_target) == want_fraud) break candidate;
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("black-market part buy, fraud {}\n", .{want_fraud});
+
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+            defer gs.deinit();
+            const id = try playerBlackMarketPartForTest(&gs);
+            const hq = gs.seat();
+            const faction = planet.find(gs.hqs.getPtr(hq).?.planet_key).?.faction;
+            const funds = gs.hqs.getPtr(hq).?.funds;
+            const ledger = gs.ledger.transactions.items.len;
+            const logs = gs.event_log.items.len;
+            const listings = gs.market_listings.items.len;
+            const house = gs.standing(faction);
+            const pirates = gs.standing("PER");
+            const market_stream = gs.rng.encode(.market);
+            const before = digest.stateHash(&gs);
+            gs.arena.state.used_list = null;
+            gs.arena.state.free_list = null;
+            var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+            gs.arena.child_allocator = failing.allocator();
+            if (commands.execute(&gs, .{ .buy_listing = .{ .listing = id, .buyer = .{ .hq = hq } } })) |result| {
+                gs.arena.child_allocator = outer.allocator();
+                try std.testing.expectEqual(want_fraud, result.fraud);
+                try std.testing.expectEqual(funds - 600_000, gs.hqs.getPtr(hq).?.funds);
+                try std.testing.expectEqual(ledger + 1, gs.ledger.transactions.items.len);
+                try std.testing.expectEqual(finance.Category.parts, gs.ledger.transactions.items[ledger].category);
+                try std.testing.expectEqualStrings("black market", gs.ledger.transactions.items[ledger].note);
+                try std.testing.expectEqual(logs + 1, gs.event_log.items.len);
+                try std.testing.expectEqual(listings - 1, gs.market_listings.items.len);
+                try std.testing.expect(!std.mem.eql(u8, &market_stream, &gs.rng.encode(.market)));
+                if (want_fraud) {
+                    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = hq }, "ppc"));
+                    try std.testing.expectEqual(GameState.adjustedStandingValue(house, -tuning.market.black_market_standing_loss), gs.standing(faction));
+                    try std.testing.expectEqual(pirates, gs.standing("PER"));
+                } else {
+                    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(.{ .hq = hq }, "ppc"));
+                    try std.testing.expectEqual(GameState.adjustedStandingValue(house, -1), gs.standing(faction));
+                    try std.testing.expectEqual(GameState.adjustedStandingValue(pirates, 1), gs.standing("PER"));
+                }
+                break;
+            } else |err| {
+                gs.arena.child_allocator = outer.allocator();
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expectEqual(funds, gs.hqs.getPtr(hq).?.funds);
+                try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+                try std.testing.expectEqual(before, digest.stateHash(&gs));
+            }
+        }
+        try std.testing.expect(fail_index > 0);
     }
 }
 

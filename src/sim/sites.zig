@@ -15,6 +15,7 @@ const types = @import("../domain/types.zig");
 const part_mod = @import("../domain/part.zig");
 const person_mod = @import("../domain/person.zig");
 const treasury = @import("treasury.zig");
+const rng_mod = @import("rng.zig");
 const state_mod = @import("state.zig");
 const GameState = state_mod.GameState;
 const posture = @import("posture.zig");
@@ -226,11 +227,25 @@ fn validateSite(gs: *GameState, site: types.Site) !void {
     }
 }
 
-/// Refuse anything the destination can't hold once inbound goods land.
-pub fn checkRoom(gs: *GameState, site: types.Site, part_key: []const u8, quantity: u32) !void {
-    const cap = siteCapacityTons(gs, site) orelse return;
+/// Single owner of a site's room for an order (ARCH §9.8, "Warehouses hold
+/// real tonnage"; rule 20): the units of `part_key` the site can still take
+/// once every order on the road to it lands, its free tons less those
+/// inbound tons, divided by the key's pallet tons. Unbounded
+/// (`maxInt(u32)`) at the outfit depot and for a key of 0 t. The order room
+/// check (`checkRoom`) and a merc company's parts pass
+/// (`rivals.mercCompanyPartsPass`) read it. Pure.
+pub fn orderRoom(gs: *GameState, site: types.Site, part_key: []const u8) u32 {
+    const cap = siteCapacityTons(gs, site) orelse return std.math.maxInt(u32);
+    const per = part_mod.tons(part_key);
+    if (per == 0) return std.math.maxInt(u32);
     const used = siteTons(gs, site) + field_supply.inboundTonsTo(gs, site);
-    if (used + quantity * part_mod.tons(part_key) > cap) return error.StorageFull;
+    return (cap -| used) / per;
+}
+
+/// Refuse anything the destination can't hold once inbound goods land
+/// (`orderRoom`): `StorageFull` for more units than its room.
+pub fn checkRoom(gs: *GameState, site: types.Site, part_key: []const u8, quantity: u32) !void {
+    if (quantity > orderRoom(gs, site, part_key)) return error.StorageFull;
 }
 
 /// A freight quote: what a shipment costs, how long it takes, and the
@@ -452,9 +467,11 @@ pub fn replaceMount(gs: *GameState, unit_id: types.UnitId, slot_key: []const u8)
 /// acquisition roll, and refusal wording live exactly once (rule 20).
 const OrderEntry = struct {
     def: *const part_mod.PartDef,
-    /// Pre-allocated heap buffer for the refusal log line (persistent arena).
+    /// Pre-allocated heap buffer for the refusal log line (persistent arena);
+    /// empty for a merc company's order, which writes no line.
     fail_buf: []u8,
-    /// Pre-allocated sourcing explanation string (persistent arena).
+    /// Pre-allocated sourcing explanation string (persistent arena); empty
+    /// for a merc company's order.
     why: []const u8,
     lead_days: u32,
     cost: types.CBills,
@@ -462,26 +479,30 @@ const OrderEntry = struct {
     src: part_mod.Sourcing,
 };
 
-/// Commit one acquisition order: roll `.acquisition`, then either append a
-/// failure log line or debit + freight + part_order record.  All list and
-/// ledger capacity must be pre-reserved by the caller.  Returns true when
-/// the order was sourced.
+/// Commit one acquisition order for `outfit`: roll the acquisition check,
+/// then either append the `.failed` record or debit + freight +
+/// `in_transit` record. The player's roll is on `.acquisition`, its failure
+/// writes the refusal line and its debit is a `.parts` ledger posting; a
+/// merc company's roll is on `.rivals`, its failure writes no line and its
+/// debit is one debit of its base HQ's funds with no ledger row
+/// (docs/p5d-conflict-world-design.md R6b-D4, R9-D4). All list, ledger and
+/// log capacity must be pre-reserved by the caller. Returns true when the
+/// order was sourced.
 fn singleOrderAcquire(
     gs: *GameState,
     od: OrderEntry,
+    outfit: types.Outfit,
     hq_id: types.HqId,
     site: types.Site,
     quantity: u32,
     admin_bonus: i32,
     world_industry: u8,
 ) bool {
-    const roll = @as(i32, gs.rng.roll2d6(.acquisition)) + admin_bonus + world_industry / 2 + od.src.total();
+    const player = outfit == .player;
+    const stream: rng_mod.Stream = if (player) .acquisition else .rivals;
+    const roll = @as(i32, gs.rng.roll2d6(stream)) + admin_bonus + world_industry / 2 + od.src.total();
     const sourced = roll >= od.def.rarity.availabilityTarget();
     if (!sourced) {
-        var date_buf: [10]u8 = undefined;
-        const line = std.fmt.bufPrint(od.fail_buf, "{s} [order] logistics could not source {d} × {s} this time ({s}, roll {d} vs {d}{s}{s}) — retry after the monthly refresh{s}", .{
-            gs.clock.date.text(&date_buf), quantity, od.def.key, @tagName(od.def.rarity), roll, od.def.rarity.availabilityTarget(), if (od.why.len > 0) "; " else "", od.why, if (part_mod.isComponent(od.def.key)) ", or fabricate it in the bay" else "",
-        }) catch unreachable;
         gs.part_orders.appendAssumeCapacity(.{
             .part_key = od.def.key,
             .quantity = quantity,
@@ -490,28 +511,36 @@ fn singleOrderAcquire(
             .cost = 0,
             .status = .failed,
         });
-        gs.event_log.appendAssumeCapacity(.{
-            .day = gs.clock.day_index,
-            .category = .delivery,
-            .hq = hq_id,
-            .text = line,
-        });
+        if (player) {
+            var date_buf: [10]u8 = undefined;
+            const line = std.fmt.bufPrint(od.fail_buf, "{s} [order] logistics could not source {d} × {s} this time ({s}, roll {d} vs {d}{s}{s}) — retry after the monthly refresh{s}", .{
+                gs.clock.date.text(&date_buf), quantity, od.def.key, @tagName(od.def.rarity), roll, od.def.rarity.availabilityTarget(), if (od.why.len > 0) "; " else "", od.why, if (part_mod.isComponent(od.def.key)) ", or fabricate it in the bay" else "",
+            }) catch unreachable;
+            gs.event_log.appendAssumeCapacity(.{
+                .day = gs.clock.day_index,
+                .category = .delivery,
+                .hq = hq_id,
+                .text = line,
+            });
+        }
         return false;
     }
-    // An order for a company's site lands in that company's books (ARCH §11).
-    const books = treasury.attributionFor(gs, switch (site) {
-        .company => |id| id,
-        .hq, .outfit => .none,
-    });
-    gs.postTreasury(.{ .hq = hq_id }, .{
-        .day = gs.clock.day_index,
-        .amount = -od.cost,
-        .category = .parts,
-        .company = books.company,
-        .hq = hq_id,
-        .contract = books.contract,
-        .note = od.def.name,
-    }) catch unreachable; // ledger reserved by caller; treasury validated in prepare
+    if (player) {
+        // An order for a company's site lands in that company's books (ARCH §11).
+        const books = treasury.attributionFor(gs, switch (site) {
+            .company => |id| id,
+            .hq, .outfit => .none,
+        });
+        gs.postTreasury(.{ .hq = hq_id }, .{
+            .day = gs.clock.day_index,
+            .amount = -od.cost,
+            .category = .parts,
+            .company = books.company,
+            .hq = hq_id,
+            .contract = books.contract,
+            .note = od.def.name,
+        }) catch unreachable; // ledger reserved by caller; treasury validated in prepare
+    } else gs.hqs.getPtr(hq_id).?.funds -= od.cost;
     if (site == .company) commitFreight(gs, od.onward);
     gs.part_orders.appendAssumeCapacity(.{
         .part_key = od.def.key,
@@ -525,11 +554,42 @@ fn singleOrderAcquire(
     return true;
 }
 
+/// Single owner of a catalogue order's quote before any onward freight
+/// (rule 26; ARCH §9.8; docs/p5d-conflict-world-design.md R9-D2): what
+/// `outfit` pays for `quantity` of `def`. The player pays the catalogue
+/// cost at the procurement markup scaled by the difficulty's
+/// `purchase_bp`, then the commander's `.freight` multiplier; a merc
+/// company pays the catalogue cost at the procurement markup alone. Pure.
+pub fn orderPrice(gs: *const GameState, outfit: types.Outfit, def: *const part_mod.PartDef, quantity: u32) types.CBills {
+    return switch (outfit) {
+        .player => types.applyBp(
+            types.applyBp(def.cost * quantity, types.applyBp(tuning.market.procurement_markup_bp, gs.diff().purchase_bp)),
+            commander_mod.costMultBp(gs.commander, .freight),
+        ),
+        .merc_company => types.applyBp(def.cost * quantity, tuning.market.procurement_markup_bp),
+    };
+}
+
+/// Order `quantity` of `part_key` from the catalogue to `dest` (the
+/// player's seat site when null), in the scope of the destination's outfit
+/// (`GameState.siteOutfit`; docs/p5d-conflict-world-design.md §L principle
+/// 3, R9b). The destination's home HQ sources with its own logistics admins
+/// and world and pays the quote (`orderPrice`, plus onward freight to a
+/// company); the acquisition roll then lands an `in_transit` order or a
+/// `.failed` one (`singleOrderAcquire`). A merc company orders to its base
+/// HQ alone (`UnknownSite` for another site of its), rolls on `.rivals`,
+/// pays by one debit of its base's funds with no ledger row and writes no
+/// line (R6b-D4, R9-D4). Refusals (`UnknownPart`, `NoHq` while the outfit
+/// holds no HQ, `UnknownSite`, `StorageFull` past `orderRoom`,
+/// `InsufficientTreasury`) and allocation failures consume nothing: every
+/// destination is reserved before the roll (rules 12, 13).
 pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: ?types.Site) !OrderResult {
     const def = part_mod.find(part_key) orelse return error.UnknownPart;
-    if (gs.seat() == .none) return error.NoHq;
     const dest: types.Site = dest_opt orelse gs.defaultSite();
+    const outfit = gs.siteOutfit(dest);
+    if (gs.seatOf(outfit) == .none) return error.NoHq;
     try validateSite(gs, dest);
+    if (outfit != .player and dest != .hq) return error.UnknownSite;
     try checkRoom(gs, dest, part_key, quantity);
 
     // The destination's home HQ sources and pays.
@@ -541,7 +601,6 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
     const hq = gs.hqs.getPtr(hq_id) orelse return error.UnknownHq;
     const world = planet_mod.find(hq.planet_key) orelse return error.UnknownPlanet;
 
-    const cost_mult: types.Bp = types.applyBp(tuning.market.procurement_markup_bp, gs.diff().purchase_bp); // 10% procurement markup, scaled by difficulty
     var lead_days: u32 = logistics.transitDays(1);
     // Onward shipment to a deployed company: more days, freight on top.
     var arena = std.heap.ArenaAllocator.init(gs.scratch());
@@ -558,8 +617,7 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
     lead_days = @max(3, lead_days -| @min(4, logi.count / 2));
     // The cost is known before the roll: check funds first so an
     // expected refusal does not consume the acquisition stream (13).
-    var total = types.applyBp(def.cost * quantity, cost_mult);
-    total = types.applyBp(total, commander_mod.costMultBp(gs.commander, .freight));
+    var total = orderPrice(gs, outfit, def, quantity);
     if (dest == .company) total += onward.cost;
     if (gs.treasuryBalance(.{ .hq = hq_id }) < total) return error.InsufficientTreasury;
     // Sourcing: the part's availability code, the world's shelves,
@@ -569,13 +627,17 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
     // ---- prepare: reserve every fallible destination before the acquisition
     // roll, so a failed order (out of memory included) consumes no dice ----
     try gs.part_orders.ensureUnusedCapacity(gs.allocator(), 1); // the order (either branch)
-    try gs.reserveLedger(1); // the purchase debit, if sourced
-    try gs.reserveLog(1); // the refusal line, if not sourced
-    const why = try src.text(gs.allocator(), def);
-    // Upper bound for the refusal line: 256 covers the fixed template, the
-    // date prefix, the rarity tag and the two decimal fields; def.key and why
-    // are the only variable-length parts.
-    const fail_buf = try gs.allocator().alloc(u8, 256 + def.key.len + why.len);
+    var why: []const u8 = "";
+    var fail_buf: []u8 = &.{};
+    if (outfit == .player) {
+        try gs.reserveLedger(1); // the purchase debit, if sourced
+        try gs.reserveLog(1); // the refusal line, if not sourced
+        why = try src.text(gs.allocator(), def);
+        // Upper bound for the refusal line: 256 covers the fixed template, the
+        // date prefix, the rarity tag and the two decimal fields; def.key and why
+        // are the only variable-length parts.
+        fail_buf = try gs.allocator().alloc(u8, 256 + def.key.len + why.len);
+    }
 
     // ---- commit: the roll and everything after it cannot fail ----
     const od: OrderEntry = .{
@@ -587,7 +649,7 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
         .onward = onward,
         .src = src,
     };
-    if (!singleOrderAcquire(gs, od, hq_id, dest, quantity, admin_bonus, world.industry)) {
+    if (!singleOrderAcquire(gs, od, outfit, hq_id, dest, quantity, admin_bonus, world.industry)) {
         return .{ .sourced = false, .part_key = part_key, .quantity = quantity };
     }
     return .{ .part_key = part_key, .quantity = quantity, .eta_day = gs.clock.day_index + lead_days, .cost = total };
@@ -597,7 +659,9 @@ pub fn orderPart(gs: *GameState, part_key: []const u8, quantity: u32, dest_opt: 
 /// slot, ordered to the hull's site so its own tech can fit it on the
 /// weekly repair pass (ARCH §9.7). Spares already on that shelf or already
 /// on order for it are counted first, so calling twice orders nothing new.
-/// Damaged gear needs hours, not parts; structure is `depot` work.
+/// Damaged gear needs hours, not parts; structure is `depot` work. The
+/// player's command alone: every order is the player's (`orderPrice`,
+/// `.acquisition`, ledger and line).
 ///
 /// Batch-atomic (rule 15): all per-order resources are reserved and
 /// aggregate room/funds are validated before any order is committed.
@@ -621,7 +685,6 @@ pub fn replaceGear(gs: *GameState, unit_id: types.UnitId) !ReplaceGearResult {
     };
     const hq = gs.hqs.getPtr(hq_id) orelse return error.UnknownHq;
     const world = planet_mod.find(hq.planet_key) orelse return error.UnknownPlanet;
-    const cost_mult: types.Bp = types.applyBp(tuning.market.procurement_markup_bp, gs.diff().purchase_bp);
     const logi = hq_ops.hqStaff(gs, hq_id, .admin_logistics);
     const admin_bonus: i32 = if (logi.count == 0) -2 else person_mod.skillRollBonus(logi.best_skill);
 
@@ -650,8 +713,7 @@ pub fn replaceGear(gs: *GameState, unit_id: types.UnitId) !ReplaceGearResult {
         const onward = try freightQuote(gs, sa, .{ .hq = hq_id }, site, def.pallet_tons);
         if (site == .company) lead_days += onward.days;
         lead_days = @max(3, lead_days -| @min(4, logi.count / 2));
-        var cost = types.applyBp(def.cost, cost_mult);
-        cost = types.applyBp(cost, commander_mod.costMultBp(gs.commander, .freight));
+        var cost = orderPrice(gs, .player, def, 1);
         if (site == .company) cost += onward.cost;
         const src = part_mod.sourcing(def, faction_mod.isPeriphery(world.faction), hq.effectiveFacilityLevel(.comms));
         // Pre-allocate in the persistent arena; these may end up in event_log.
@@ -694,7 +756,7 @@ pub fn replaceGear(gs: *GameState, unit_id: types.UnitId) !ReplaceGearResult {
     var ordered: u32 = 0;
     var unsourced: u32 = 0;
     for (order_entries.items) |od| {
-        if (singleOrderAcquire(gs, od, hq_id, site, 1, admin_bonus, world.industry)) {
+        if (singleOrderAcquire(gs, od, .player, hq_id, site, 1, admin_bonus, world.industry)) {
             ordered += 1;
         } else {
             unsourced += 1;
@@ -964,6 +1026,208 @@ test "orderPart reserves order, debit and log before the acquisition roll — a 
     try std.testing.expectEqual(before, digest.stateHash(&gs));
     try std.testing.expectEqual(orders_before, gs.part_orders.items.len);
     try std.testing.expectEqual(funds_before, gs.hqs.getPtr(hq_id).?.funds);
+}
+
+/// A merc company built by hand: its base HQ on `world_key` holding `funds`,
+/// every desk staffed by admins of its own posted there
+/// (`StaffRequirement.hiringPlan`), so its facilities run at their built
+/// level, with exactly `admins` of them at the logistics desk and HR admins
+/// in the rest of its seats. Returns its base. For tests.
+fn npcBaseForTest(gs: *GameState, world_key: []const u8, funds: types.CBills, admins: u32) !types.HqId {
+    const rivals = @import("rivals.zig");
+    const id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .faction_key = "DC", .band_key = "band_1_2" });
+    const base = try rivals.giveMercCompanyBaseForTest(gs, id, world_key, funds);
+    for (gs.hqs.getPtr(base).?.staffRequired().hiringPlan()) |desk| {
+        const logistics_desk = desk.role == .admin_logistics;
+        const seats = if (logistics_desk) @max(desk.need, admins) else desk.need;
+        for (0..seats) |seat| {
+            const role: person_mod.Role = if (logistics_desk and seat >= admins) .admin_hr else desk.role;
+            const admin = try gs.hirePerson("Npc", "Admin", role);
+            gs.person(admin).?.outfit = .{ .merc_company = id };
+            gs.person(admin).?.posted_hq = base;
+        }
+    }
+    hq_ops.refreshHqStaffing(gs);
+    return base;
+}
+
+test "a merc company's catalogue quote is the procurement markup on catalogue cost, the player's scales by difficulty and a quartermaster's freight multiplier, and the two agree when both are neutral" {
+    // docs/p5d-conflict-world-design.md R9-D2, R9b; rule 26.
+    const founding = @import("founding.zig");
+    const def = part_mod.find("ppc").?;
+    const npc: types.Outfit = .{ .merc_company = @enumFromInt(1) };
+    {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 9201 });
+        defer gs.deinit();
+        _ = try founding.createCommander(&gs, "T", .LC, .quartermaster);
+        gs.difficulty = .veteran;
+        try std.testing.expect(gs.diff().purchase_bp != types.full_bp);
+        try std.testing.expect(commander_mod.costMultBp(gs.commander, .freight) != types.full_bp);
+        try std.testing.expectEqual(types.applyBp(def.cost * 3, tuning.market.procurement_markup_bp), orderPrice(&gs, npc, def, 3));
+        const scaled = types.applyBp(def.cost * 3, types.applyBp(tuning.market.procurement_markup_bp, gs.diff().purchase_bp));
+        try std.testing.expectEqual(types.applyBp(scaled, commander_mod.costMultBp(gs.commander, .freight)), orderPrice(&gs, .player, def, 3));
+        try std.testing.expect(orderPrice(&gs, npc, def, 3) != orderPrice(&gs, .player, def, 3));
+    }
+    {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 9201 });
+        defer gs.deinit();
+        _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
+        try std.testing.expectEqual(types.full_bp, gs.diff().purchase_bp);
+        try std.testing.expectEqual(types.full_bp, commander_mod.costMultBp(gs.commander, .freight));
+        try std.testing.expectEqual(orderPrice(&gs, .player, def, 3), orderPrice(&gs, npc, def, 3));
+    }
+}
+
+test "a merc company's catalogue order to its base rolls on .rivals alone, pays its quote by one funds debit with no ledger row or line when sourced, and leaves a quiet .failed record when not" {
+    // docs/p5d-conflict-world-design.md R6b-D4, R9-D2, R9-D4, R9b; rules 13, 57.
+    const founding = @import("founding.zig");
+    var sourced = false;
+    var unsourced = false;
+    for (9300..9300 + 400) |seed| {
+        var gs = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer gs.deinit();
+        _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
+        const base = try npcBaseForTest(&gs, "luthien", 50_000_000, 4);
+        const site: types.Site = .{ .hq = base };
+        const def = part_mod.find("comp_ct").?;
+        const quote = orderPrice(&gs, gs.siteOutfit(site), def, 2);
+        const streams = gs.rng;
+        const funds = gs.hqs.getPtr(base).?.funds;
+        const player_funds = gs.hqs.getPtr(gs.seat()).?.funds;
+        const ledger = gs.ledger.transactions.items.len;
+        const logs = gs.event_log.items.len;
+        const orders = gs.part_orders.items.len;
+        const r = try orderPart(&gs, def.key, 2, site);
+        for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+        try std.testing.expect(!std.mem.eql(u8, &streams.encode(.rivals), &gs.rng.encode(.rivals)));
+        try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+        try std.testing.expectEqual(logs, gs.event_log.items.len);
+        try std.testing.expectEqual(player_funds, gs.hqs.getPtr(gs.seat()).?.funds);
+        try std.testing.expectEqual(orders + 1, gs.part_orders.items.len);
+        const o = gs.part_orders.items[orders];
+        try std.testing.expect(std.meta.eql(site, o.dest));
+        try std.testing.expectEqualStrings(def.key, o.part_key);
+        try std.testing.expectEqual(@as(u32, 2), o.quantity);
+        if (r.sourced) {
+            sourced = true;
+            try std.testing.expectEqual(funds - quote, gs.hqs.getPtr(base).?.funds);
+            try std.testing.expectEqual(part_mod.OrderStatus.in_transit, o.status);
+            try std.testing.expectEqual(quote, o.cost);
+            try std.testing.expectEqual(quote, r.cost);
+        } else {
+            unsourced = true;
+            try std.testing.expectEqual(funds, gs.hqs.getPtr(base).?.funds);
+            try std.testing.expectEqual(part_mod.OrderStatus.failed, o.status);
+            try std.testing.expectEqual(@as(types.CBills, 0), o.cost);
+        }
+        if (sourced and unsourced) break;
+    }
+    try std.testing.expect(sourced and unsourced);
+}
+
+test "each merc company's catalogue order is sourced by its own base's logistics admins: the staffed base lands sooner than the bare one, and neither touches the player's office" {
+    // docs/p5d-conflict-world-design.md R9b; rules 22, 23, 71.
+    const founding = @import("founding.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9310 });
+    defer gs.deinit();
+    _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
+    const staffed = try npcBaseForTest(&gs, "luthien", 50_000_000, 8);
+    const bare = try npcBaseForTest(&gs, "luthien", 50_000_000, 0);
+    try std.testing.expectEqual(@as(u32, 8), hq_ops.hqStaff(&gs, staffed, .admin_logistics).count);
+    try std.testing.expectEqual(@as(u32, 0), hq_ops.hqStaff(&gs, bare, .admin_logistics).count);
+    try std.testing.expect(hq_ops.hqStaff(&gs, gs.seat(), .admin_logistics).count > 0);
+    var etas: [2]u32 = undefined;
+    for ([_]types.HqId{ staffed, bare }, &etas) |base, *eta| {
+        var tries: u32 = 0;
+        eta.* = while (tries < 200) : (tries += 1) {
+            const r = try orderPart(&gs, "armor", 1, .{ .hq = base });
+            if (r.sourced) break r.eta_day - gs.clock.day_index;
+        } else return error.TestUnexpectedResult;
+    }
+    const transit = logistics.transitDays(1);
+    try std.testing.expectEqual(@max(3, transit -| 4), etas[0]);
+    try std.testing.expectEqual(@max(3, transit), etas[1]);
+    try std.testing.expect(etas[0] < etas[1]);
+}
+
+/// A created campaign, its seeded merc companies included, beside a merc
+/// company's base holding `funds` and four logistics admins; returns the
+/// base. For tests.
+fn npcOrderCampaignForTest(gs: *GameState, funds: types.CBills) !types.HqId {
+    _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    return npcBaseForTest(gs, "luthien", funds, 4);
+}
+
+test "a merc company's order a C-bill short or one unit over its base's room is refused with nothing consumed, and a merc company orders to its base alone" {
+    // Rules 11, 13; docs/p5d-conflict-world-design.md R9b.
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9320 });
+    defer gs.deinit();
+    const base = try npcOrderCampaignForTest(&gs, 0);
+    const site: types.Site = .{ .hq = base };
+    const def = part_mod.find("armor").?;
+    const quote = orderPrice(&gs, gs.siteOutfit(site), def, 1);
+    gs.hqs.getPtr(base).?.funds = quote - 1;
+    var before = digest.stateHash(&gs);
+    try std.testing.expectError(error.InsufficientTreasury, orderPart(&gs, def.key, 1, site));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+
+    gs.hqs.getPtr(base).?.funds = 1_000_000_000;
+    const room = orderRoom(&gs, site, def.key);
+    try std.testing.expect(room > 0 and room < std.math.maxInt(u32));
+    before = digest.stateHash(&gs);
+    try std.testing.expectError(error.StorageFull, orderPart(&gs, def.key, room + 1, site));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    // Exactly its room is accepted; sourced, it fills the room.
+    if ((try orderPart(&gs, def.key, room, site)).sourced) try std.testing.expectEqual(@as(u32, 0), orderRoom(&gs, site, def.key));
+
+    // A seeded company's force is no destination of its orders.
+    const company = @import("rivals.zig").mercCompanyForce(&gs, gs.merc_companies.keys()[0]) orelse return error.TestUnexpectedResult;
+    before = digest.stateHash(&gs);
+    try std.testing.expectError(error.UnknownSite, orderPart(&gs, def.key, 1, .{ .company = company }));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+}
+
+test "a merc company's catalogue order, sourced or not, changes nothing at any allocation failure, and the order that succeeds is placed once" {
+    // Rules 11, 12, 69; docs/p5d-conflict-world-design.md R9b.
+    const digest = @import("digest.zig");
+    for ([_]bool{ true, false }) |want_sourced| {
+        // The first seed whose order has the outcome.
+        const seed: u64 = for (9330..9330 + 400) |candidate| {
+            var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+            defer probe.deinit();
+            const base = try npcOrderCampaignForTest(&probe, 50_000_000);
+            if ((try orderPart(&probe, "comp_ct", 1, .{ .hq = base })).sourced == want_sourced) break candidate;
+        } else return error.TestUnexpectedResult;
+        errdefer std.debug.print("merc order, sourced {}\n", .{want_sourced});
+
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var fail_index: usize = 0;
+        while (true) : (fail_index += 1) {
+            var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+            defer gs.deinit();
+            const base = try npcOrderCampaignForTest(&gs, 50_000_000);
+            const orders = gs.part_orders.items.len;
+            const before = digest.stateHash(&gs);
+            gs.arena.state.used_list = null;
+            gs.arena.state.free_list = null;
+            var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = fail_index });
+            gs.arena.child_allocator = failing.allocator();
+            if (orderPart(&gs, "comp_ct", 1, .{ .hq = base })) |r| {
+                gs.arena.child_allocator = outer.allocator();
+                try std.testing.expectEqual(want_sourced, r.sourced);
+                try std.testing.expectEqual(orders + 1, gs.part_orders.items.len);
+                break;
+            } else |err| {
+                gs.arena.child_allocator = outer.allocator();
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expectEqual(before, digest.stateHash(&gs));
+            }
+        }
+    }
 }
 
 test "gear on any hull is field work — replace orders the spare to its site, the tech fits it" {

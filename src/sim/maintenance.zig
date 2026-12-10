@@ -424,6 +424,8 @@ fn runWeeklyMaintenanceWithBook(gs: *GameState, book: *HourBook, scope: Scope) !
 /// maintenance and repairs in its own scope with fresh hour books
 /// (docs/p5d-conflict-world-design.md R7), then its depot pass
 /// (`rivals.mercCompanyDepotPass`: write-offs, rebuilds, fabrication; R8),
+/// then its parts pass (`rivals.mercCompanyPartsPass`: board part buys and
+/// catalogue orders at its base for what fabrication left short; R9b),
 /// after the player's, so the player's phase sees the campaign exactly as it
 /// would with no NPC pass. A dissolved company has no people and no live
 /// units.
@@ -453,6 +455,7 @@ pub fn runWeeklyService(gs: *GameState) !void {
         try runWeeklyMaintenanceWithBook(gs, &npc_service, scope);
         try runWeeklyRepairsWithBook(gs, &npc_repairs, scope);
         try rivals.mercCompanyDepotPass(gs, id);
+        try rivals.mercCompanyPartsPass(gs, id);
     }
 }
 

@@ -25,6 +25,8 @@ const planet = @import("../domain/planet.zig");
 const hq_ops = @import("hq_ops.zig");
 const held_hulls = @import("held_hulls.zig");
 const contract_market = @import("contract_market.zig");
+const sites = @import("sites.zig");
+const part_mod = @import("../domain/part.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -478,6 +480,85 @@ pub fn mercCompanyDepotPass(gs: *GameState, id: types.MercCompanyId) !void {
         const quote = hq_ops.fabricationCost(gs, .{ .merc_company = id }, line.key, quantity) orelse continue;
         if (try mercCompanyFunds(gs, id) < quote) continue;
         try hq_ops.fabricate(gs, base, line.key, quantity);
+    }
+}
+
+/// Single owner of which board listing merc company `id` buys a part of `key`
+/// from (docs/p5d-conflict-world-design.md R9b-D2, §L principle 5): of the
+/// ordinary `.part` listings of `key` its base HQ's board shows on `day`
+/// (`contract_market.listingOnHqBoard`), available by then, whose quote
+/// (`contract_market.listingPrice`) its funds (`mercCompanyFunds`) cover, the
+/// cheapest, ties in board order. A black-market part is never its, since its
+/// base has no fence. Returns the listing's index into `gs.market_listings`,
+/// null when none qualifies. `CorruptSave` when it holds no base HQ. Pure.
+pub fn mercCompanyPartListing(gs: *const GameState, id: types.MercCompanyId, key: []const u8, day: u32) error{CorruptSave}!?usize {
+    const board = contract_market.hqBoard(gs, mercCompanyBaseHq(gs, id) orelse return error.CorruptSave).?;
+    const funds = try mercCompanyFunds(gs, id);
+    var pick: ?usize = null;
+    var pick_price: types.CBills = 0;
+    for (gs.market_listings.items, 0..) |listing, i| {
+        if (listing.kind != .part or listing.black_market or listing.available_after > day) continue;
+        if (!std.mem.eql(u8, listing.item_key, key)) continue;
+        if (!contract_market.listingOnHqBoard(gs, listing, board, day)) continue;
+        const price = contract_market.listingPrice(gs, listing, board.outfit);
+        if (price > funds) continue;
+        // Strictly cheaper only, so a tie keeps the earlier listing.
+        if (pick == null or price < pick_price) {
+            pick = i;
+            pick_price = price;
+        }
+    }
+    return pick;
+}
+
+/// The ledgers a merc company's parts pass works, in order
+/// (docs/p5d-conflict-world-design.md R9b-D2).
+const PartsLedger = enum { components, spares };
+
+/// Merc company `id`'s weekly parts pass at its base HQ, after its depot pass
+/// (docs/p5d-conflict-world-design.md R9b, R9b-D1–D3, §L principle 5): the NPC
+/// policy for what the player buys by hand, worked by the player's owners. It
+/// reads its base's components ledger (`hq_ops.componentDemand`), then its
+/// spares ledger (`hq_ops.spareDemand`), and works each short line of a
+/// catalogue key in ledger order. On hand and coming count in-flight orders
+/// and fabrication jobs, so a covered line places nothing. A line buys off its
+/// own board one unit at a time (`contract_market.buyListing` at the base)
+/// while short and a listing qualifies (`mercCompanyPartListing`), then orders
+/// the rest from the catalogue (`sites.orderPart` to the base), clamped to the
+/// base's room for the key (`sites.orderRoom`). A line its funds or room
+/// cannot cover and an order whose roll finds no source (`InsufficientTreasury`,
+/// `StorageFull`, an unsourced result) wait for the next pass; every other
+/// error propagates (rule 18). Unit armour is never on the ledgers, so it is
+/// not bought (R9b-D1). Board buys draw nothing and an order's roll draws on
+/// `.rivals`; every payment is one quiet debit of the base's funds (R6b-D4,
+/// R9-D4). Each buy and order prepares before it mutates. `CorruptSave` when
+/// the company holds no base HQ.
+pub fn mercCompanyPartsPass(gs: *GameState, id: types.MercCompanyId) !void {
+    const base = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave;
+    const site: types.Site = .{ .hq = base };
+    var arena = std.heap.ArenaAllocator.init(gs.scratch());
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    for (std.enums.values(PartsLedger)) |which| {
+        const ledger = switch (which) {
+            .components => try hq_ops.componentDemand(scratch, gs, base, null),
+            .spares => try hq_ops.spareDemand(scratch, gs, site),
+        };
+        for (ledger) |line| {
+            if (line.short == 0 or part_mod.find(line.key) == null) continue;
+            var short = line.short;
+            while (short > 0) : (short -= 1) {
+                const index = (try mercCompanyPartListing(gs, id, line.key, gs.clock.day_index)) orelse break;
+                _ = try contract_market.buyListing(gs, index, site);
+            }
+            const quantity = @min(short, sites.orderRoom(gs, site, line.key));
+            if (quantity == 0) continue;
+            _ = sites.orderPart(gs, line.key, quantity, site) catch |err| switch (err) {
+                // The line waits for the next pass.
+                error.InsufficientTreasury, error.StorageFull => continue,
+                else => return err,
+            };
+        }
     }
 }
 
@@ -1753,7 +1834,6 @@ test "a merc company's depot jobs start in its base bay by its own slots, first 
 
 test "a merc company pays for a wreck's fabricated component and its depot rebuild what a full-rate player pays, in the same bay days, and only the player's fabrication scales with difficulty" {
     // docs/p5d-conflict-world-design.md R8-D1.
-    const part_mod = @import("../domain/part.zig");
     for ([_]@import("../domain/difficulty.zig").Level{ .regular, .veteran }) |level| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 8502 });
         defer gs.deinit();
@@ -1949,7 +2029,6 @@ test "mercCompanyKeepsWreck keeps a wreck whose rebuild estimate is at the write
 
 test "a merc company's depot pass fabricates the short components its bay may make, a batch at most, refuses a line its funds miss by a C-bill, and queues the hulls once they land" {
     // docs/p5d-conflict-world-design.md R8-D2; rules 13, 15.
-    const part_mod = @import("../domain/part.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 8508 });
     defer gs.deinit();
     const batch = tuning.market.fab_max_qty;
@@ -1990,7 +2069,6 @@ test "a merc company's depot pass fabricates the short components its bay may ma
 test "a merc company's depot pass fabricates a component once: a queued, a started and a landed fabrication each cover the demand, with no second job or debit" {
     // docs/p5d-conflict-world-design.md R8-D2; `hq_ops.comingToHq` counts a
     // fabrication job until its part lands.
-    const part_mod = @import("../domain/part.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 8513 });
     defer gs.deinit();
     var npc: [1]types.UnitId = undefined;
@@ -2230,6 +2308,354 @@ test "a bay day completing an NPC depot job with a bay accident leaves the campa
             try std.testing.expectEqual(unit.UnitStatus.ready, gs.unit(units[0]).?.status);
             try std.testing.expectEqual(@import("../domain/person.zig").Status.wounded, gs.person(tech).?.status);
             try std.testing.expectEqual(funds - 10_000, try mercCompanyFunds(&gs, id));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+}
+
+// ---- The merc company's parts procurement (docs/p5d-conflict-world-design.md R9b) ----
+
+/// Destroy unit `uid`'s slot `slot_key` and return its part key. For tests.
+fn destroySlotForTest(gs: *GameState, uid: types.UnitId, slot_key: []const u8) ![]const u8 {
+    for (gs.unit(uid).?.slots.items) |*s| if (std.mem.eql(u8, s.slot_key, slot_key)) {
+        s.condition = .destroyed;
+        return s.part_key;
+    };
+    return error.TestUnexpectedResult;
+}
+
+/// An ordinary part listing of `key` on HQ `hq`'s own board, `quantity` at
+/// `price`, available from `available_after`. Returns its id. For tests.
+fn partListingForTest(gs: *GameState, hq: types.HqId, key: []const u8, price: types.CBills, quantity: u32, available_after: u32) !types.ListingId {
+    const id: types.ListingId = @enumFromInt(gs.next_listing_id);
+    gs.next_listing_id += 1;
+    try gs.market_listings.append(gs.allocator(), .{ .id = id, .kind = .part, .item_key = key, .rarity = .uncommon, .price = price, .quantity = quantity, .hq = hq, .expires_day = 60, .available_after = available_after });
+    return id;
+}
+
+/// The index of listing `id` on the market, if it is still there. For tests.
+fn listingIndexForTest(gs: *const GameState, id: types.ListingId) ?usize {
+    for (gs.market_listings.items, 0..) |l, i| if (l.id == id) return i;
+    return null;
+}
+
+test "a merc company buys a part off its own board from the cheapest listing its funds cover, ties in board order, and never a black-market, unavailable or other board's listing" {
+    // docs/p5d-conflict-world-design.md R9b-D2; rules 3, 22, 23.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9601 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 1_000_000, &npc);
+    const other = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 1_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    const day = gs.clock.day_index;
+    _ = try partListingForTest(&gs, mercCompanyBaseHq(&gs, other).?, "ppc", 100, 1, 0);
+    _ = try partListingForTest(&gs, base, "ppc", 300, 1, 0);
+    const fence = try partListingForTest(&gs, base, "ppc", 200, 1, 0);
+    gs.market_listings.items[listingIndexForTest(&gs, fence).?].black_market = true;
+    _ = try partListingForTest(&gs, base, "ppc", 200, 1, day + 1);
+    const cheapest = try partListingForTest(&gs, base, "ppc", 250, 1, 0);
+    _ = try partListingForTest(&gs, base, "ppc", 250, 1, 0);
+    _ = try partListingForTest(&gs, base, "mlas", 50, 1, 0);
+    try std.testing.expectEqual(listingIndexForTest(&gs, cheapest), try mercCompanyPartListing(&gs, id, "ppc", day));
+    // A C-bill short of the cheapest, nothing qualifies.
+    gs.hqs.getPtr(base).?.funds = 249;
+    try std.testing.expectEqual(@as(?usize, null), try mercCompanyPartListing(&gs, id, "ppc", day));
+    gs.hqs.getPtr(base).?.funds = 250;
+    try std.testing.expectEqual(listingIndexForTest(&gs, cheapest), try mercCompanyPartListing(&gs, id, "ppc", day));
+}
+
+/// One merc company built by hand around one standing WHM-6R with both PPCs,
+/// a medium laser and its left arm's structure shot away (a component its
+/// level-1 bay cannot make), and one PPC on its base's board at 200,000.
+/// For tests.
+const PartsPassFixture = struct { id: types.MercCompanyId, unit: types.UnitId, component: []const u8, listing: types.ListingId };
+
+fn partsPassFixtureForTest(gs: *GameState) !PartsPassFixture {
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(gs, "band_1_2", &.{"WHM-6R"}, 50_000_000, &npc);
+    const base = mercCompanyBaseHq(gs, id).?;
+    for ([_][]const u8{ "ra.ppc.1", "la.ppc.1", "rt.mlas.1" }) |slot| _ = try destroySlotForTest(gs, npc[0], slot);
+    const component = try destroyStructureForTest(gs, npc[0], "la.");
+    try std.testing.expect(!hq_ops.canFabricate(gs, base, component));
+    const listing = try partListingForTest(gs, base, "ppc", 200_000, 1, 0);
+    return .{ .id = id, .unit = npc[0], .component = component, .listing = listing };
+}
+
+test "a merc company's parts pass works its components ledger, then its spares ledger, each line off its own board first and the rest by one catalogue order, quietly, and a second pass the same week places nothing new" {
+    // docs/p5d-conflict-world-design.md R9b, R9b-D2, R9-D4; rules 3, 57.
+    // The first seed whose three orders are all sourced, so every line is
+    // covered after one pass.
+    const seed: u64 = for (9610..9610 + 200) |candidate| {
+        var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+        defer probe.deinit();
+        const fx = try partsPassFixtureForTest(&probe);
+        try mercCompanyPartsPass(&probe, fx.id);
+        var sourced = probe.part_orders.items.len == 3;
+        for (probe.part_orders.items) |o| sourced = sourced and o.status == .in_transit;
+        if (sourced) break candidate;
+    } else return error.TestUnexpectedResult;
+    var gs = GameState.init(std.testing.allocator, .{ .seed = seed });
+    defer gs.deinit();
+    const fx = try partsPassFixtureForTest(&gs);
+    const site: types.Site = .{ .hq = mercCompanyBaseHq(&gs, fx.id).? };
+    const funds = try mercCompanyFunds(&gs, fx.id);
+    const ledger = gs.ledger.transactions.items.len;
+    const logs = gs.event_log.items.len;
+    const streams = gs.rng;
+    try mercCompanyPartsPass(&gs, fx.id);
+    // The component first, then the PPC the board did not cover, then the
+    // medium laser no board shows.
+    const Want = struct { key: []const u8, quantity: u32 };
+    const want = [_]Want{ .{ .key = fx.component, .quantity = 1 }, .{ .key = "ppc", .quantity = 1 }, .{ .key = "mlas", .quantity = 1 } };
+    try std.testing.expectEqual(want.len, gs.part_orders.items.len);
+    var paid: types.CBills = 200_000;
+    for (gs.part_orders.items, want) |o, w| {
+        try std.testing.expectEqualStrings(w.key, o.part_key);
+        try std.testing.expectEqual(w.quantity, o.quantity);
+        try std.testing.expect(std.meta.eql(site, o.dest));
+        try std.testing.expectEqual(sites.orderPrice(&gs, .{ .merc_company = fx.id }, part_mod.find(w.key).?, w.quantity), o.cost);
+        paid += o.cost;
+    }
+    // The board's PPC is on the shelf, its listing gone.
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(site, "ppc"));
+    try std.testing.expectEqual(@as(?usize, null), listingIndexForTest(&gs, fx.listing));
+    try std.testing.expectEqual(funds - paid, try mercCompanyFunds(&gs, fx.id));
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(logs, gs.event_log.items.len);
+    for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
+
+    // Every line is covered: a second pass the same week places nothing.
+    const after = try mercCompanyFunds(&gs, fx.id);
+    const rivals_stream = gs.rng.encode(.rivals);
+    try mercCompanyPartsPass(&gs, fx.id);
+    try std.testing.expectEqual(want.len, gs.part_orders.items.len);
+    try std.testing.expectEqual(after, try mercCompanyFunds(&gs, fx.id));
+    try std.testing.expectEqual(rivals_stream, gs.rng.encode(.rivals));
+}
+
+test "a merc company's parts pass orders no more than its base's room for the key, and nothing once the room is gone" {
+    // docs/p5d-conflict-world-design.md R9b-D2; ARCH §9.8; rule 13.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9620 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 50_000_000, &npc);
+    const site: types.Site = .{ .hq = mercCompanyBaseHq(&gs, id).? };
+    for ([_][]const u8{ "rt.mlas.1", "lt.mlas.1" }) |slot| _ = try destroySlotForTest(&gs, npc[0], slot);
+    // Fill the warehouse to one medium laser's room.
+    while (sites.orderRoom(&gs, site, "mlas") > 1) try gs.addStock(site, "provisions", 1);
+    try std.testing.expectEqual(@as(u32, 1), sites.orderRoom(&gs, site, "mlas"));
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
+    try std.testing.expectEqual(@as(u32, 1), gs.part_orders.items[0].quantity);
+    // No room left: the line waits, with nothing drawn or spent.
+    while (sites.orderRoom(&gs, site, "mlas") > 0) try gs.addStock(site, "provisions", 1);
+    const funds = try mercCompanyFunds(&gs, id);
+    const rivals_stream = gs.rng.encode(.rivals);
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
+    try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));
+    try std.testing.expectEqual(rivals_stream, gs.rng.encode(.rivals));
+}
+
+test "a merc company's parts line its funds miss by a C-bill waits for the next pass with nothing consumed, and is ordered once its funds cover it" {
+    // docs/p5d-conflict-world-design.md R9b-D2; rules 11, 13.
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9630 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 0, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    _ = try destroySlotForTest(&gs, npc[0], "rt.mlas.1");
+    const quote = sites.orderPrice(&gs, .{ .merc_company = id }, part_mod.find("mlas").?, 1);
+    gs.hqs.getPtr(base).?.funds = quote - 1;
+    const before = digest.stateHash(&gs);
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    gs.hqs.getPtr(base).?.funds = quote;
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
+}
+
+test "a component its bay is rated to fabricate is fabricated by the depot pass, never bought or ordered by the parts pass" {
+    // docs/p5d-conflict-world-design.md R8-D2, R9b; ARCH §9.8's structural-parts guarantee.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9640 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"SHD-2H"}, 50_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    const component = try destroyStructureForTest(&gs, npc[0], "la.");
+    try std.testing.expect(hq_ops.canFabricate(&gs, base, component));
+    const listing = try partListingForTest(&gs, base, component, 1, 5, 0);
+    gs.clock.day_index = 7;
+    try @import("maintenance.zig").runWeeklyService(&gs);
+    try std.testing.expectEqual(@as(u32, 1), hq_ops.comingToHq(&gs, base, component));
+    var fabrications: usize = 0;
+    for (gs.bay_jobs.items) |j| fabrications += @intFromBool(j.kind == .fabrication and j.hq == base);
+    try std.testing.expectEqual(@as(usize, 1), fabrications);
+    try std.testing.expectEqual(@as(usize, 0), gs.part_orders.items.len);
+    try std.testing.expectEqual(@as(u32, 5), gs.market_listings.items[listingIndexForTest(&gs, listing).?].quantity);
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = base }, component));
+}
+
+test "a merc company's shot-away weapon and its standing hull's arm come back by the player's rules: the component ordered and landed before the depot job, the spare on the shelf before it is fitted, all quietly" {
+    // docs/p5d-conflict-world-design.md R7, R8, R9b; criterion: the parts pass
+    // closes the repair loop within a bounded number of weekly passes.
+    const commands = @import("commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9650 });
+    defer gs.deinit();
+    var npc: [2]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{ "SHD-2H", "WHM-6R" }, 200_000_000, &npc);
+    const base = mercCompanyBaseHq(&gs, id).?;
+    const spare_slot = for (gs.unit(npc[0]).?.slots.items) |s| {
+        if (s.class == .weapon) break s.slot_key;
+    } else return error.TestUnexpectedResult;
+    const spare = try destroySlotForTest(&gs, npc[0], spare_slot);
+    const component = try destroyStructureForTest(&gs, npc[1], "la.");
+    try std.testing.expect(!hq_ops.canFabricate(&gs, base, component));
+    var component_ordered: ?u32 = null;
+    var component_landed: ?u32 = null;
+    var depot_queued: ?u32 = null;
+    var spare_at_base: ?u32 = null;
+    var spare_fitted: ?u32 = null;
+    var arm_fixed: ?u32 = null;
+    while (gs.clock.day_index < 150 and (spare_fitted == null or arm_fixed == null)) {
+        _ = try commands.execute(&gs, .advance_day);
+        const day = gs.clock.day_index;
+        for (gs.part_orders.items) |o| if (std.meta.eql(o.dest, types.Site{ .hq = base })) {
+            if (std.mem.eql(u8, o.part_key, component)) {
+                if (component_ordered == null and o.status != .failed) component_ordered = day;
+                if (component_landed == null and o.status == .delivered) component_landed = day;
+            }
+            // A spare that lands on a weekly day is fitted that day.
+            if (spare_at_base == null and std.mem.eql(u8, o.part_key, spare) and o.status == .delivered) spare_at_base = day;
+        };
+        if (depot_queued == null and hq_ops.hasJobForUnit(&gs, npc[1])) depot_queued = day;
+        if (spare_at_base == null and gs.stockCount(.{ .hq = base }, spare) > 0) spare_at_base = day;
+        const slot_ok = for (gs.unit(npc[0]).?.slots.items) |s| {
+            if (std.mem.eql(u8, s.slot_key, spare_slot)) break s.condition == .ok;
+        } else false;
+        if (spare_fitted == null and slot_ok) spare_fitted = day;
+        const arm_ok = for (gs.unit(npc[1]).?.slots.items) |s| {
+            if (s.class == .structure and std.mem.startsWith(u8, s.slot_key, "la.")) break s.condition == .ok;
+        } else false;
+        if (arm_fixed == null and arm_ok) arm_fixed = day;
+    }
+    const missing = error.TestUnexpectedResult;
+    try std.testing.expect((component_ordered orelse return missing) < (component_landed orelse return missing));
+    try std.testing.expect(component_landed.? <= (depot_queued orelse return missing));
+    try std.testing.expect(depot_queued.? < (arm_fixed orelse return missing));
+    try std.testing.expect((spare_at_base orelse return missing) <= (spare_fitted orelse return missing));
+    for (gs.event_log.items) |e| try std.testing.expect(e.category != .delivery);
+}
+
+test "each merc company buys only off its own base's board and receives its orders only at its own base, never from another company's board or stock or the player's" {
+    // docs/p5d-conflict-world-design.md R9b; rules 22, 23, 71.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9660 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .quartermaster);
+    const home = gs.seat();
+    try gs.addStock(.{ .hq = home }, "ppc", 3);
+    var a_units: [1]types.UnitId = undefined;
+    var b_units: [1]types.UnitId = undefined;
+    const a = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 50_000_000, &a_units);
+    const b = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 9_000_000, &b_units);
+    const a_base = mercCompanyBaseHq(&gs, a).?;
+    const b_base = mercCompanyBaseHq(&gs, b).?;
+    // B's base has no logistics admin, its desk taken by HR admins so its
+    // facilities still run at their built level; A's is fully staffed.
+    for (gs.people.values()) |*p| if (p.posted_hq == b_base and p.role == .admin_logistics) {
+        p.role = .admin_hr;
+    };
+    hq_ops.refreshHqStaffing(&gs);
+    try std.testing.expect(hq_ops.hqStaff(&gs, a_base, .admin_logistics).count > 0);
+    try std.testing.expectEqual(@as(u32, 0), hq_ops.hqStaff(&gs, b_base, .admin_logistics).count);
+    for ([_]types.UnitId{ a_units[0], b_units[0] }) |uid| _ = try destroySlotForTest(&gs, uid, "ra.ppc.1");
+    // Only A's board shows a PPC; A's base will hold one, the player's three.
+    const listing = try partListingForTest(&gs, a_base, "ppc", 200_000, 2, 0);
+    const player_orders = gs.part_orders.items.len;
+    try mercCompanyPartsPass(&gs, b);
+    try mercCompanyPartsPass(&gs, a);
+    // A bought off its own board; B, with no listing on its board, ordered
+    // to its own base, and A's shelf never covered its line.
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(.{ .hq = a_base }, "ppc"));
+    try std.testing.expectEqual(@as(u32, 1), gs.market_listings.items[listingIndexForTest(&gs, listing).?].quantity);
+    try std.testing.expectEqual(@as(u32, 0), gs.stockCount(.{ .hq = b_base }, "ppc"));
+    try std.testing.expectEqual(player_orders + 1, gs.part_orders.items.len);
+    const order = gs.part_orders.items[player_orders];
+    try std.testing.expect(std.meta.eql(types.Site{ .hq = b_base }, order.dest));
+    try std.testing.expectEqualStrings("ppc", order.part_key);
+    try std.testing.expectEqual(@as(u32, 3), gs.stockCount(.{ .hq = home }, "ppc"));
+    // B's ledger reads its own shelf alone.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    for (try hq_ops.spareDemand(arena.allocator(), &gs, .{ .hq = b_base })) |line| if (std.mem.eql(u8, line.key, "ppc")) {
+        try std.testing.expectEqual(@as(u32, 0), line.on_hand);
+    };
+}
+
+/// One merc company, built by hand, on the eve of a weekly service whose
+/// parts pass buys a PPC off its board and orders a medium laser and a heavy
+/// arm assembly, and whose depot pass fabricates a light wreck's component.
+/// No player company and no commander. For tests.
+fn npcPartsEveForTest(gs: *GameState, units: *[2]types.UnitId) !types.MercCompanyId {
+    for (0..types.days_per_week - 1) |_| gs.clock.advance();
+    const id = try depotCompanyForTest(gs, "band_1_2", &.{ "WHM-6R", "LCT-1V" }, 50_000_000, units);
+    const base = mercCompanyBaseHq(gs, id).?;
+    for ([_][]const u8{ "ra.ppc.1", "rt.mlas.1" }) |slot| _ = try destroySlotForTest(gs, units[0], slot);
+    _ = try destroyStructureForTest(gs, units[0], "la.");
+    gs.unit(units[1]).?.markWrecked();
+    _ = try partListingForTest(gs, base, "ppc", 200_000, 1, 0);
+    return id;
+}
+
+test "advance_day over a weekly day with NPC board part buys, a sourced and a failed catalogue order and a fabrication leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69; docs/p5d-conflict-world-design.md R9b.
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    const Outcome = struct {
+        fn of(g: *GameState, id: types.MercCompanyId) struct { sourced: usize, failed: usize, bought: bool, fabricating: bool } {
+            const base = mercCompanyBaseHq(g, id).?;
+            var sourced: usize = 0;
+            var failed: usize = 0;
+            for (g.part_orders.items) |o| if (std.meta.eql(o.dest, types.Site{ .hq = base })) {
+                sourced += @intFromBool(o.status == .in_transit);
+                failed += @intFromBool(o.status == .failed);
+            };
+            var fabricating = false;
+            for (g.bay_jobs.items) |j| fabricating = fabricating or (j.kind == .fabrication and j.hq == base);
+            return .{ .sourced = sourced, .failed = failed, .bought = g.stockCount(.{ .hq = base }, "ppc") == 1, .fabricating = fabricating };
+        }
+    };
+    // The first seed whose weekly day has every outcome.
+    const seed: u64 = for (9670..9670 + 400) |candidate| {
+        var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
+        defer probe.deinit();
+        var units: [2]types.UnitId = undefined;
+        const id = try npcPartsEveForTest(&probe, &units);
+        _ = try commands.execute(&probe, .advance_day);
+        const got = Outcome.of(&probe, id);
+        if (got.sourced > 0 and got.failed > 0 and got.bought and got.fabricating) break candidate;
+    } else return error.TestUnexpectedResult;
+
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+    var units: [2]types.UnitId = undefined;
+    const id = try npcPartsEveForTest(&gs, &units);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            const got = Outcome.of(&gs, id);
+            try std.testing.expect(got.sourced > 0 and got.failed > 0 and got.bought and got.fabricating);
             break;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);

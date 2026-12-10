@@ -958,6 +958,19 @@ pub const GameState = struct {
         return f.outfit;
     }
 
+    /// The outfit a stock site belongs to (ARCHITECTURE.md §5 "Ownership"):
+    /// an HQ's outfit, the player's for an id no HQ holds (as
+    /// `contract_market.BuyScope.ofHq` reads one); a force's outfit, the
+    /// player's for `.none` or an unknown id (`forceOutfit`); the player's for
+    /// the outfit depot. Pure.
+    pub fn siteOutfit(self: *const GameState, site: types.Site) types.Outfit {
+        return switch (site) {
+            .hq => |id| if (self.hqs.getPtr(id)) |h| h.outfit else .player,
+            .company => |id| if (self.forces.getPtr(id)) |f| f.outfit else .player,
+            .outfit => .player,
+        };
+    }
+
     /// The contract a company is currently out on (transit or active).
     pub fn deploymentContract(self: *GameState, company_id: types.ForceId) ?*contract_mod.Contract {
         if (company_id == .none) return null;

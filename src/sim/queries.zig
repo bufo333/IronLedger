@@ -2302,7 +2302,9 @@ pub fn supply(alloc: Alloc, gs: *GameState) !Supply {
     try row_sites.append(alloc, null);
     var any = false;
     for (gs.part_orders.items) |o| {
-        if (o.status == .delivered) continue;
+        // A merc company's order is never the player's to see
+        // (docs/p5d-conflict-world-design.md R9-D4).
+        if (o.status == .delivered or gs.siteOutfit(o.dest) != .player) continue;
         any = true;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "  {s} x{d} → {s}  {s}  eta day {d}  cost {s}", .{ o.part_key, o.quantity, try siteLabel(alloc, gs, o.dest), @tagName(o.status), o.eta_day orelse 0, try money(alloc, o.cost) }));
         try row_sites.append(alloc, null);
@@ -2447,7 +2449,9 @@ pub fn inbound(alloc: Alloc, gs: *GameState) ![]InboundRow {
     const Row = InboundRow;
     var rows: std.ArrayListUnmanaged(Row) = .empty;
     for (gs.part_orders.items) |o| {
-        if (o.status == .delivered or o.status == .cancelled) continue;
+        // A merc company's order is never the player's to see
+        // (docs/p5d-conflict-world-design.md R9-D4).
+        if (o.status == .delivered or o.status == .cancelled or gs.siteOutfit(o.dest) != .player) continue;
         const eta = o.eta_day orelse std.math.maxInt(u32);
         const eta_s: []const u8 = if (o.eta_day) |e| try clock_mod.etaText(alloc, e, day) else if (o.status == .failed) try std.fmt.allocPrint(alloc, "{{c}}not found{{/}}{s}", .{try sourcingNote(alloc, gs, o.part_key, o.dest)}) else "{a}sourcing{/}";
         try rows.append(alloc, .{ .eta = eta, .cells = try table.row(alloc, &.{
@@ -8088,10 +8092,13 @@ pub fn spareLines(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     return out.toOwnedSlice(alloc);
 }
 
-/// Every acquisition order on the books, with its state and day.
+/// Every acquisition order of the player's on the books, with its state and
+/// day. A merc company's order is never the player's to see
+/// (docs/p5d-conflict-world-design.md R9-D4).
 pub fn orders(alloc: Alloc, gs: *GameState) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     for (gs.part_orders.items) |o| {
+        if (gs.siteOutfit(o.dest) != .player) continue;
         try out.append(alloc, try std.fmt.allocPrint(alloc, "{s} x{d} — {s}{s}{d}", .{
             o.part_key, o.quantity, @tagName(o.status), if (o.eta_day != null) ", eta day " else ", day ", o.eta_day orelse o.ordered_day,
         }));
@@ -13300,4 +13307,97 @@ test "every player view reads the same with another outfit's units, forces, peop
         if (std.mem.indexOf(u8, line, hired_text) != null) hired_lines += 1;
     }
     try std.testing.expectEqual(@as(usize, 1), hired_lines);
+}
+
+/// A created campaign with a company of the player's. When `damage`, every
+/// weapon of every unit of the first two merc companies is shot away, so
+/// their weekly parts passes buy off their boards, order from the catalogue
+/// and receive what they ordered: the first company's board shows one of
+/// its weapons at a C-bill, and the second's base has no logistics admin
+/// (its desk taken by HR admins), so its orders source on a worse roll.
+/// For tests.
+fn npcPartsTwinForTest(gs: *GameState, damage: bool) !void {
+    const commands = @import("commands.zig");
+    _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    _ = try commands.execute(gs, .{ .new_company = "Alpha" });
+    if (!damage) return;
+    const ids = gs.merc_companies.keys()[0..2];
+    var weapon: ?[]const u8 = null;
+    for (gs.units.values()) |*u| {
+        if (!rivals_m.ownedByMercCompany(u.outfit, ids[0]) and !rivals_m.ownedByMercCompany(u.outfit, ids[1])) continue;
+        for (u.slots.items) |*s| if (s.class == .weapon) {
+            s.condition = .destroyed;
+            if (weapon == null and rivals_m.ownedByMercCompany(u.outfit, ids[0]) and part_dom.find(s.part_key) != null) weapon = s.part_key;
+        };
+    }
+    const id: types.ListingId = @enumFromInt(gs.next_listing_id);
+    gs.next_listing_id += 1;
+    try gs.market_listings.append(gs.allocator(), .{ .id = id, .kind = .part, .item_key = weapon orelse return error.TestUnexpectedResult, .rarity = .common, .price = 1, .quantity = 1, .hq = rivals_m.mercCompanyBaseHq(gs, ids[0]).?, .expires_day = 60 });
+    const bare = rivals_m.mercCompanyBaseHq(gs, ids[1]).?;
+    for (gs.people.values()) |*p| if (p.posted_hq == bare and p.role == .admin_logistics) {
+        p.role = .admin_hr;
+    };
+    hq_operations.refreshHqStaffing(gs);
+}
+
+/// `value`'s digest, for comparing one field of two campaigns. For tests.
+fn fieldHashForTest(value: anytype) u64 {
+    var h = std.hash.Wyhash.init(0);
+    @import("digest.zig").update(&h, value);
+    return h.final();
+}
+
+test "merc companies buying, ordering and receiving parts leave the player as a twin whose companies need nothing: streams, ledger, log, inbound, orders, stops and keep-stocked lines" {
+    // docs/p5d-conflict-world-design.md R9-D4, R9b; rules 8, 29, 34.
+    const tick = @import("tick.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    // Seeds in turn until their months have seen a board buy, a sourced and
+    // a failed order and a landing; every seed's twins must agree.
+    var failed = false;
+    var sourced = false;
+    var landed = false;
+    var bought = false;
+    for (9701..9701 + 20) |seed| {
+        var a = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer a.deinit();
+        var b = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer b.deinit();
+        try npcPartsTwinForTest(&a, true);
+        try npcPartsTwinForTest(&b, false);
+        const boards_before = fieldHashForTest(a.market_listings);
+        // Three weekly parts passes and their landings, inside the month
+        // so no monthly pass runs: each day's stop is the twin's, and a
+        // keep-stocked line of a key a merc company just failed to source
+        // is in the twin's state.
+        while (a.clock.day_index < 27) {
+            const wa = try checklist.watchDay(al, &a);
+            const wb = try checklist.watchDay(al, &b);
+            try tick.advanceDay(&a);
+            try tick.advanceDay(&b);
+            try std.testing.expectEqual(checklist.advanceStop(&b, &wb), checklist.advanceStop(&a, &wa));
+            for (a.part_orders.items) |o| if (o.status == .failed and o.ordered_day == a.clock.day_index and a.siteOutfit(o.dest) != .player) {
+                failed = true;
+                const sp: state_mod.StockPolicy = .{ .hq = a.seat(), .part_key = o.part_key, .min = 1_000, .target = 1_000 };
+                try std.testing.expectEqual(hq_operations.stockLineState(&b, sp, b.clock.day_index), hq_operations.stockLineState(&a, sp, a.clock.day_index));
+                try std.testing.expect(hq_operations.stockLineState(&a, sp, a.clock.day_index) != .waiting);
+            };
+        }
+        for (b.part_orders.items) |o| try std.testing.expect(b.siteOutfit(o.dest) == .player);
+        for ([_]@import("rng.zig").Stream{ .market, .acquisition }) |stream| try std.testing.expectEqual(b.rng.encode(stream), a.rng.encode(stream));
+        try std.testing.expectEqual(fieldHashForTest(b.ledger), fieldHashForTest(a.ledger));
+        try std.testing.expectEqual(fieldHashForTest(b.event_log), fieldHashForTest(a.event_log));
+        try std.testing.expectEqualDeep(try inbound(al, &b), try inbound(al, &a));
+        try std.testing.expectEqualDeep((try supply(al, &b)).rows, (try supply(al, &a)).rows);
+        try std.testing.expectEqualDeep(try orders(al, &b), try orders(al, &a));
+
+        for (a.part_orders.items) |o| if (a.siteOutfit(o.dest) != .player) {
+            sourced = sourced or o.status != .failed;
+            landed = landed or o.status == .delivered;
+        };
+        bought = bought or fieldHashForTest(a.market_listings) != boards_before;
+        if (failed and sourced and landed and bought) return;
+    }
+    return error.TestUnexpectedResult;
 }

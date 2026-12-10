@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 85, the current store and campaign format. Schema
+-- Matches schema_version 86, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83 or v84 store reaches 85 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84 or v85 store reaches 86 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -14,10 +14,11 @@
 -- no table, v81 → v82 adds `merc_company_hq`, v82 → v83 founds every merc
 -- company's base HQ and staffs it and rebuilds `merc_company`, v83 → v84
 -- drops `merc_hull_arrival`, v84 → v85 changes no table and lets a merc
--- company's base HQ hold `stock` and its own `bay_job` rows; see each at
--- its table). Older and newer formats are refused before persistent
--- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 85.
+-- company's base HQ hold `stock` and its own `bay_job` rows, v85 → v86
+-- changes no table and lets a `part_order` name a merc company's base HQ;
+-- see each at its table). Older and newer formats are refused before
+-- persistent mutation under docs/engineering-contract.md rule 51; only
+-- empty stores initialize schema 86.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -86,7 +87,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 84 (a v71–v83 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 86 (a v71–v85 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -332,7 +333,9 @@ CREATE TABLE stock (
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
 );
 
--- Parts on order from a market.
+-- Parts on order from a market. A `'hq'` destination names a player HQ or,
+-- from v86, a merc company's base HQ (its weekly parts pass's catalogue
+-- orders); a `'company'` destination names a player company force.
 CREATE TABLE part_order (
     cid             INTEGER NOT NULL,
     ord             INTEGER NOT NULL,

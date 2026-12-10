@@ -3170,7 +3170,12 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // condition and fence rolls draw on `.rivals`, and every lifecycle buy,
     // liquidation and replacement draws in unit order. A fabrication job
     // covers its company's demand until its part lands
-    // (`hq_ops.comingToHq`), so a pass never fabricates or pays twice.
+    // (`hq_ops.comingToHq`), so a pass never fabricates or pays twice. Each
+    // weekly parts pass then buys its base's short spares and components off
+    // its own board and orders the rest, its order rolls on `.rivals`
+    // (R9b): the funds it spends and the board listings whose last unit it
+    // takes are in the projection, and every later `.rivals` draw follows
+    // its rolls.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 4242 });
     defer gs.deinit();
@@ -3179,7 +3184,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 15553574175404780711), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 11679739654471935628), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

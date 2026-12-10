@@ -495,7 +495,10 @@ fn runTrainingLances(gs: *GameState) void {
 }
 
 /// travel phase: part deliveries land, fund couriers arrive, cold-storage
-/// reactivations finish. Nothing material happens silently.
+/// reactivations finish. Nothing of the player's happens silently; a merc
+/// company's order lands at its base under the same room rule with no line
+/// (docs/p5d-conflict-world-design.md R9-D4, R9b), a dissolved company's at
+/// its inert base, whose unstaffed warehouse has no room for it.
 pub fn runTravel(gs: *GameState) !void {
     // Failed sourcing attempts stay visible for two weeks, then clear.
     var fi: usize = 0;
@@ -518,23 +521,28 @@ pub fn runTravel(gs: *GameState) !void {
                 const dest_map = gs.stockMap(dest) orelse continue;
                 try dest_map.ensureUnusedCapacity(gs.allocator(), 1);
             }
-            var date_buf: [10]u8 = undefined;
-            const line = try std.fmt.allocPrint(gs.allocator(), "{s} [delivery] {s} x{d} received{s}", .{
-                gs.clock.date.text(&date_buf), order.part_key, landed,
-                if (landed < order.quantity) " — NO ROOM for the rest, written off" else "",
-            });
-            try gs.reserveLog(1);
+            const line: ?[]const u8 = if (gs.siteOutfit(dest) == .player) blk: {
+                var date_buf: [10]u8 = undefined;
+                const text = try std.fmt.allocPrint(gs.allocator(), "{s} [delivery] {s} x{d} received{s}", .{
+                    gs.clock.date.text(&date_buf), order.part_key, landed,
+                    if (landed < order.quantity) " — NO ROOM for the rest, written off" else "",
+                });
+                try gs.reserveLog(1);
+                break :blk text;
+            } else null;
             // Commit: status, stock, and log cannot fail after the reservations.
             order.status = .delivered;
             if (landed > 0) gs.addStock(dest, order.part_key, landed) catch unreachable;
-            const tags = Treasury.ofSite(dest).tags();
-            gs.event_log.appendAssumeCapacity(.{
-                .day = gs.clock.day_index,
-                .category = .delivery,
-                .company = tags.company,
-                .hq = tags.hq,
-                .text = line,
-            });
+            if (line) |text| {
+                const tags = Treasury.ofSite(dest).tags();
+                gs.event_log.appendAssumeCapacity(.{
+                    .day = gs.clock.day_index,
+                    .category = .delivery,
+                    .company = tags.company,
+                    .hq = tags.hq,
+                    .text = text,
+                });
+            }
         }
     }
 
@@ -1685,6 +1693,80 @@ test "a part order in transit that lands today is stocked exactly once — first
     // A further runTravel does not double-deliver (status is already .delivered).
     try runTravel(&gs);
     try std.testing.expectEqual(stock_before + 1, gs.stockCount(site, "mlas"));
+}
+
+test "a merc company's part order that lands today at its base is stocked exactly once, quietly — first try fails atomically, retry lands it once" {
+    // docs/p5d-conflict-world-design.md R9-D4, R9b; rules 11, 17, 69.
+    const digest = @import("digest.zig");
+    const rivals = @import("rivals.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = 271 });
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
+    const site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, gs.merc_companies.keys()[0]).? };
+    try std.testing.expect(gs.stockMap(site).?.get("mlas") == null);
+    try gs.part_orders.append(gs.allocator(), .{ .dest = site, .part_key = "mlas", .quantity = 1, .ordered_day = 0, .eta_day = 0, .cost = 0, .status = .in_transit });
+    const before = digest.stateHash(&gs);
+    const logs = gs.event_log.items.len;
+
+    gs.arena.state.used_list = null;
+    gs.arena.state.free_list = null;
+    gs.arena.child_allocator = std.testing.failing_allocator;
+    try std.testing.expectError(error.OutOfMemory, runTravel(&gs));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    try std.testing.expectEqual(part_mod.OrderStatus.in_transit, gs.part_orders.items[0].status);
+
+    gs.arena.child_allocator = outer.allocator();
+    try runTravel(&gs);
+    try std.testing.expectEqual(part_mod.OrderStatus.delivered, gs.part_orders.items[0].status);
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(site, "mlas"));
+    try std.testing.expectEqual(logs, gs.event_log.items.len);
+    try runTravel(&gs);
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(site, "mlas"));
+}
+
+test "a merc company's order lands at its base under the player's room rule with no line, a dissolved company's at its unstaffed inert base with no room, and the player's order beside it lands with its line" {
+    // docs/p5d-conflict-world-design.md R6b-D5, R9-D4, R9b; ARCH §9.8.
+    const rivals = @import("rivals.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 272 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
+    // A dissolution day after day 0, which means "not dissolved".
+    for (0..3) |_| gs.clock.advance();
+    const companies = [2]types.MercCompanyId{ gs.merc_companies.keys()[0], gs.merc_companies.keys()[1] };
+    const full: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, companies[0]).? };
+    const dissolving: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, companies[1]).? };
+    const player: types.Site = .{ .hq = gs.seat() };
+    const room = sites.siteFreeTons(&gs, full) / part_mod.tons("armor");
+    try std.testing.expect(room > 0);
+    const player_stock = gs.stockCount(player, "mlas");
+    for ([_]part_mod.AcquisitionOrder{
+        .{ .dest = full, .part_key = "armor", .quantity = room + 2, .ordered_day = 0, .eta_day = 0, .cost = 0, .status = .in_transit },
+        .{ .dest = dissolving, .part_key = "mlas", .quantity = 2, .ordered_day = 0, .eta_day = 0, .cost = 0, .status = .in_transit },
+        .{ .dest = player, .part_key = "mlas", .quantity = 1, .ordered_day = 0, .eta_day = 0, .cost = 0, .status = .in_transit },
+    }) |o| try gs.part_orders.append(gs.allocator(), o);
+    // The dissolving base holds a part of its own before the liquidation.
+    try gs.addStock(dissolving, "mlas", 1);
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), companies[1], gs.clock.day_index);
+    try std.testing.expect(gs.merc_companies.get(companies[1]).?.dissolved_day != 0);
+    try std.testing.expect(gs.hqs.contains(dissolving.hq));
+    // Its people were released, so its unstaffed warehouse has no room.
+    try std.testing.expectEqual(0, gs.hqs.getPtr(dissolving.hq).?.staff_assigned);
+    try std.testing.expectEqual(@as(u32, 0), sites.siteFreeTons(&gs, dissolving));
+    const logs = gs.event_log.items.len;
+    try runTravel(&gs);
+    for (gs.part_orders.items) |o| try std.testing.expectEqual(part_mod.OrderStatus.delivered, o.status);
+    // The room's worth lands; the rest is written off.
+    try std.testing.expectEqual(room, gs.stockCount(full, "armor"));
+    // The inert base's order lands, written off for want of room, and the
+    // base keeps the stock it held.
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(dissolving, "mlas"));
+    try std.testing.expectEqual(player_stock + 1, gs.stockCount(player, "mlas"));
+    // Only the player's landing writes its line.
+    try std.testing.expectEqual(logs + 1, gs.event_log.items.len);
+    const line = gs.event_log.items[logs];
+    try std.testing.expect(std.mem.indexOf(u8, line.text, "[delivery] mlas x1 received") != null);
+    try std.testing.expectEqual(gs.seat(), line.hq);
 }
 
 test "runContracts: resolveFinale called at end-of-term; fell finale fails the contract (P4h)" {

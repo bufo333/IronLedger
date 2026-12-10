@@ -252,10 +252,19 @@ A package has one primary invariant or subsystem outcome.
   dissolutions and foundings, then buys in id order, then understrength
   records and the crew pass; the private NPC buy staging and the merc
   black-market draw are gone, the pirates' draw unchanged; no schema step.
-- [ ] P5d R9b NPC parts procurement: field spares and short components
-  bought by the player's board part buy and `sites.orderPart` at the
-  company's base, chosen by `spareDemand` and `componentDemand`, quiet
-  deliveries, schema v86. Needs R9a.
+- [x] P5d R9b NPC parts procurement: each week after its depot pass,
+  every undissolved merc company buys the short lines of its base's
+  components and spares ledgers (`hq_ops.componentDemand`,
+  `hq_ops.spareDemand`, read for its own outfit) by the player's owners
+  at its base HQ: the board part buy (`contract_market.buyListing`,
+  now failure-atomic), cheapest listing first, then `sites.orderPart`
+  for the rest within its warehouse room (`rivals.mercCompanyPartsPass`);
+  the listing price and the catalogue markup with no difficulty or
+  commander multiplier, one quiet funds debit with no ledger row or
+  line, the acquisition roll on `.rivals`; its orders land quietly at
+  its base and reach no player view, stop or keep-stocked line; unit
+  armour stays unbought; schema v86 with a chained v71–v85 → v86
+  migration that changes no row.
 - [ ] P5d R10 NPC sale parity: every NPC sale, liquidation included, through
   the player's sale owner at real condition. Needs R9b.
 - [ ] P5d R11 NPC contracts and travel: conflicts' positions are taken by NPC

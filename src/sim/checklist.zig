@@ -387,10 +387,12 @@ fn transferPending(gs: *const GameState, unit: types.UnitId) bool {
     return false;
 }
 
-/// Delivered orders stay on the books, so the count only rises on a delivery.
+/// The player's delivered orders. Delivered orders stay on the books, so the
+/// count only rises on a delivery. A merc company's delivery never stops the
+/// player (docs/p5d-conflict-world-design.md R9-D4).
 fn deliveredOrders(gs: *const GameState) usize {
     var n: usize = 0;
-    for (gs.part_orders.items) |o| n += @intFromBool(o.status == .delivered);
+    for (gs.part_orders.items) |o| n += @intFromBool(o.status == .delivered and gs.siteOutfit(o.dest) == .player);
     return n;
 }
 

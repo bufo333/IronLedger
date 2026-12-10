@@ -655,12 +655,21 @@ test "campaign styles diverge in ending and hull loss" {
 /// and what NPC policy alone moves set aside: the `.rivals` stream it draws
 /// on (docs/p5d-conflict-world-design.md "Implementation choices"), the
 /// person counter its hires advance, the rival records whose company link
-/// reads NPC strength, and each merc company base HQ's funds and stock,
-/// which its own spending, field work and bay move (R6b-D4, R7-D1, R8).
-/// Every other field, every other stream included, is the campaign's own.
-/// Lists live in `alloc`; the projection is only read.
+/// reads NPC strength, each merc company base HQ's funds and stock, which
+/// its own spending, field work and bay move (R6b-D4, R7-D1, R8), and the
+/// listings on its board and the part orders to it, which its parts pass
+/// buys from and places (R9b). Every other field, every other stream
+/// included, is the campaign's own. Lists live in `alloc`; the projection
+/// is only read.
 pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameState {
     var view = gs.*;
+    view.market_listings = .empty;
+    for (gs.market_listings.items) |l| {
+        const on_npc_board = if (gs.hqs.getPtr(l.hq)) |h| !h.ownedByPlayer() else false;
+        if (!on_npc_board) try view.market_listings.append(alloc, l);
+    }
+    view.part_orders = .empty;
+    for (gs.part_orders.items) |o| if (gs.siteOutfit(o.dest) == .player) try view.part_orders.append(alloc, o);
     view.people = .empty;
     for (gs.people.keys(), gs.people.values()) |id, p| if (p.ownedByPlayer()) try view.people.put(alloc, id, p);
     view.units = .empty;

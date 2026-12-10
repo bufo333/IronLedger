@@ -1602,6 +1602,32 @@ front, and depot labour at completion at the full rate. A dissolved
 company's base keeps its stock, inert like its cash, and loses its bay jobs
 in the liquidation's commit.
 
+The base buys its parts as the player does (docs/p5d-conflict-world-design.md
+R9b, R9b-D1–D3). Each week, after its depot pass, every undissolved company
+in id order runs its parts pass (`rivals.mercCompanyPartsPass`): the short
+lines of its base's components ledger (`hq_ops.componentDemand`), then of its
+spares ledger (`hq_ops.spareDemand`, which lists the hulls of the site's own
+outfit, `GameState.siteOutfit`), each in ledger order. On hand and coming
+count in-flight orders and fabrication jobs, so the depot pass's
+fabrication is bought around and a covered line places nothing. For each
+short line it takes the cheapest ordinary part listing of the key its base
+board shows and its funds cover (`rivals.mercCompanyPartListing`), one unit
+a buy, through the player's board part buy (`contract_market.buyListing` at
+the base: the listing price, `listingPrice`), then orders the rest from the
+catalogue (`sites.orderPart` to the base, clamped to the warehouse's room,
+`sites.orderRoom`): the procurement markup on catalogue cost without the
+difficulty's `purchase_bp` or the commander's multiplier
+(`sites.orderPrice`), sourced by its own base's logistics admins and world,
+the acquisition roll on `.rivals`. Every payment is one debit of the base's
+funds with no ledger row. A line its funds or room cannot cover, or an order
+whose roll finds no source, waits for the next pass; unit armour is not
+bought. Its orders land at the base under the player's landing rule
+(`tick.runTravel`), with no line; an order in flight when its company
+dissolves lands at the inert base, whose released staff leave its warehouse
+no room, so the order is written off. No NPC order reaches a player view
+(`queries.inbound`, the field-stores pane, `queries.orders`), the P5a
+arrival stop or a keep-stocked line's wait (`hq_ops.stockLineState`).
+
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
 structural components — and its price reflects loadout value and that
@@ -1918,12 +1944,13 @@ campaign holds is not checked: the start year is not saved.
 one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
-v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84 and v84 →
-v85; a v72 store the last thirteen; a v73 store the last twelve; a v74
-store the last eleven; a v75 store the last ten; a v76 store the last nine;
-a v77 store the last eight; a v78 store the last seven; a v79 store the
-last six; a v80 store the last five; a v81 store the last four; a v82 store
-the last three; a v83 store the last two; a v84 store only v84 → v85. The
+v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
+v85 and v85 → v86; a v72 store the last fourteen; a v73 store the last
+thirteen; a v74 store the last twelve; a v75 store the last eleven; a v76
+store the last ten; a v77 store the last nine; a v78 store the last eight;
+a v79 store the last seven; a v80 store the last six; a v81 store the last
+five; a v82 store the last four; a v83 store the last three; a v84 store
+the last two; a v85 store only v85 → v86. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2124,9 +2151,16 @@ and the current `ddl` and `index_ddl` are v83's without
   one or on a merc company's unit, as the v84 loader refused. It sets every
   campaign and the store to 85 and reconstructs nothing: no value, id,
   counter or stream changes.
+- **v85 → v86** (`migrateV85ToV86`; docs/p5d-conflict-world-design.md
+  R9b). No table changes (`ddl_v84`, `index_ddl_v84` are v86's): a part
+  order may name a merc company's base HQ, which the v85 loader refused. The
+  source check: every v85 table, column and index, only v85 campaigns, and
+  no `'hq'` part order naming a merc company's HQ, as the v85 loader
+  refused. It sets every campaign and the store to 86 and reconstructs
+  nothing: no value, id, counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v85 — for a campaign with merc companies migrated from before v79, the
+at v86 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2187,7 +2221,12 @@ R8). The v84 → v85 migration (`migrateV84ToV85`) changes no row: it refuses
 as `CorruptStore`, unchanged, a v84 store holding what the v84 loader
 refused and v85 accepts (stock at a merc company's HQ, a bay job at one or
 on a merc company's unit), then sets the store and every campaign to 85.
-Each is `CorruptSave`.
+Since schema 86 a part order's `.hq` destination is a player HQ or a merc
+company's base HQ, a dissolved company's included (R9b), and a `.company`
+destination names a player force. The v85 → v86 migration
+(`migrateV85ToV86`) changes no row: it refuses as `CorruptStore`,
+unchanged, a v85 store holding a part order to a merc company's HQ, then
+sets the store and every campaign to 86. Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`
@@ -2205,7 +2244,8 @@ company's base is its base HQ, saved through the `hq`, `hq_facility` and
 `merc_company_hq` rows every HQ uses, and its admins through `person` and
 `merc_company_person`; `merc_company` holds no base or cash (schemas 76 to
 82 held `home_planet_key` there, and every schema before 83 `cbills`). From
-schema 84 its board is `listing` rows on its base HQ. From schema 76
+schema 84 its board is `listing` rows on its base HQ, and from schema 86
+its parts orders are `part_order` rows naming its base HQ. From schema 76
 `merc_company` holds each company's `ready_day` (a campaign day). Schemas
 76 to 83 also held `merc_hull_arrival`, one row per hull still travelling to
 its company's base; schema 84 has no such table (v83 → v84 above). The

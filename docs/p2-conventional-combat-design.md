@@ -109,7 +109,9 @@ post-battle push run for each merc company in its own scope
 (`maintenance.Scope`; docs/p5d-conflict-world-design.md R7), and so does
 mechbay repair: structural repair, rebuilds and component fabrication in
 the company's own base HQ's bay by the player's bay owners, its write-offs
-by `hq_ops.beyondEconomicalRepair` (`rivals.mercCompanyDepotPass`; R8).
+by `hq_ops.beyondEconomicalRepair` (`rivals.mercCompanyDepotPass`; R8). Its
+parts are bought by the player's board part buy and `orderPart` at its base
+(`rivals.mercCompanyPartsPass`; R9b).
 
 `rivals.mercCompanyHullPick` owns the delivered selector, and every pick is
 bought by the player's buy owner (`contract_market.buyHullFor`;

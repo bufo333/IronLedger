@@ -292,7 +292,11 @@ lances, out of the fight. In its own base's mek bay it rebuilds what it can,
 fabricating the components it is short when its bay and its funds allow,
 and strips the rest for parts; it buys replacements only for the hulls it
 writes off. Pirate bands take some of those listings before the player
-returns to the board. A rival merc company buys its hulls the way you do,
+returns to the board. Each week a rival merc company restocks the spares
+and components its repairs need off its own base's board, the cheapest it
+can afford first, and orders the rest from the catalogue to its base,
+quietly: nothing reaches your log, ledger, orders or stops. It does not buy
+armour for its meks. A rival merc company buys its hulls the way you do,
 off the board at its own base: its own lot, the house surplus and the
 liquidation lots you see too, and a black-market hull on its own world. It
 pays the listing price, buys only hulls it can afford and still needs to

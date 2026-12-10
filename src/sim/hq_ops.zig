@@ -146,12 +146,15 @@ pub const ReorderState = enum {
 };
 
 /// Reorder state for one keep-stocked line.  Pure: no mutation, no RNG.
-/// `today` is `gs.clock.day_index`.
+/// `today` is `gs.clock.day_index`. A failed order of the line's key to any
+/// of the player's sites within 7 days makes it wait; a merc company's
+/// failed order never does (docs/p5d-conflict-world-design.md R9-D4).
 pub fn stockLineState(gs: *GameState, sp: state_mod.StockPolicy, today: u32) ReorderState {
     const have = gs.stockCount(.{ .hq = sp.hq }, sp.part_key);
     if (have >= sp.min) return .stocked;
     if (comingToHq(gs, sp.hq, sp.part_key) > 0) return .coming;
     for (gs.part_orders.items) |o| {
+        if (gs.siteOutfit(o.dest) != .player) continue;
         if (std.mem.eql(u8, o.part_key, sp.part_key) and o.status == .failed and o.ordered_day + 7 > today) return .waiting;
     }
     return .reorders;
@@ -273,15 +276,20 @@ pub fn comingToSite(gs: *GameState, site: types.Site, key: []const u8) u32 {
     return coming;
 }
 
-/// The spares ledger for one site: every hull whose field work happens
-/// there (scrap excepted), aggregated by part key in first-seen order,
-/// against the site's shelf and the orders bound for it.
+/// The spares ledger for one site: every hull of the site's own outfit
+/// (`GameState.siteOutfit`) whose field work happens there (scrap
+/// excepted), aggregated by part key in first-seen order, against the
+/// site's shelf and the orders bound for it. A player site's ledger lists
+/// the player's hulls; a merc company's base lists its company's, which its
+/// weekly parts pass buys for (`rivals.mercCompanyPartsPass`;
+/// docs/p5d-conflict-world-design.md R9b).
 pub fn spareDemand(alloc: std.mem.Allocator, gs: *GameState, site: types.Site) ![]ComponentLine {
+    const outfit = gs.siteOutfit(site);
     var need: std.StringArrayHashMapUnmanaged(u32) = .empty;
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
         const u = e.value_ptr;
-        if (!u.ownedByPlayer() or u.wreck == .scrap or !std.meta.eql(spareSiteFor(gs, u), site)) continue;
+        if (!std.meta.eql(u.outfit, outfit) or u.wreck == .scrap or !std.meta.eql(spareSiteFor(gs, u), site)) continue;
         for (u.slots.items) |s| {
             if (!slotNeedsSpare(s)) continue;
             const g = try need.getOrPut(alloc, s.part_key);
@@ -1890,6 +1898,79 @@ test "one rule for field spares: replace orders what the site's ledger says is s
         const again = try commands.execute(&gs, .{ .replace_gear = uid });
         try std.testing.expectEqual(@as(u32, 0), again.ordered + again.unsourced);
     }
+}
+
+/// Destroy the first `n` weapon slots of unit `uid`, the stock their spares
+/// sit at bare of each key, and return the first slot's key. For tests.
+fn destroyWeaponsForTest(gs: *GameState, uid: types.UnitId, n: usize) ![]const u8 {
+    const u = gs.unit(uid).?;
+    var key: []const u8 = "";
+    var done: usize = 0;
+    for (u.slots.items) |*s| if (done < n and s.class == .weapon) {
+        s.condition = .destroyed;
+        if (done == 0) key = s.part_key;
+        done += 1;
+        while (gs.takeStock(spareSiteFor(gs, u), s.part_key, 1)) {}
+    };
+    if (done < n) return error.TestUnexpectedResult;
+    return key;
+}
+
+test "each site's spares ledger lists only its own outfit's hulls: the player's HQ, and two merc company bases with unequal damage" {
+    // docs/p5d-conflict-world-design.md R9b; rules 22, 23, 71.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9401 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .chief_engineer } });
+    _ = try commands.execute(&gs, .{ .new_company = "Alpha" });
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const ids = [2]types.MercCompanyId{ gs.merc_companies.keys()[0], gs.merc_companies.keys()[1] };
+    var units: [2]types.UnitId = undefined;
+    for (ids, &units) |id, *uid| uid.* = for (gs.units.values()) |u| {
+        if (rivals.ownedByMercCompany(u.outfit, id)) break u.id;
+    } else return error.TestUnexpectedResult;
+    const mine = try gs.addUnit("SHD-2H");
+    _ = try destroyWeaponsForTest(&gs, mine, 1);
+    _ = try destroyWeaponsForTest(&gs, units[0], 1);
+    _ = try destroyWeaponsForTest(&gs, units[1], 2);
+    const Want = struct { site: types.Site, need: u32 };
+    const wants = [_]Want{
+        .{ .site = spareSiteFor(&gs, gs.unit(mine).?), .need = 1 },
+        .{ .site = .{ .hq = rivals.mercCompanyBaseHq(&gs, ids[0]).? }, .need = 1 },
+        .{ .site = .{ .hq = rivals.mercCompanyBaseHq(&gs, ids[1]).? }, .need = 2 },
+    };
+    try std.testing.expect(std.meta.eql(wants[0].site, types.Site{ .hq = gs.seat() }));
+    for (wants, 0..) |want, i| {
+        errdefer std.debug.print("site {d}\n", .{i});
+        var need: u32 = 0;
+        var short: u32 = 0;
+        for (try spareDemand(al, &gs, want.site)) |line| {
+            need += line.need;
+            short += line.short;
+        }
+        try std.testing.expectEqual(want.need, need);
+        try std.testing.expectEqual(want.need, short);
+    }
+    // A merc company's own unit's spare site is its base.
+    for (ids, units) |id, uid| try std.testing.expect(std.meta.eql(types.Site{ .hq = rivals.mercCompanyBaseHq(&gs, id).? }, spareSiteFor(&gs, gs.unit(uid).?)));
+}
+
+test "a keep-stocked line waits a week after the player's failed order of its key, never after a merc company's" {
+    // docs/p5d-conflict-world-design.md R9-D4, R9b; rule 3.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9402 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .paymaster } });
+    const hq = gs.seat();
+    const base = rivals.mercCompanyBaseHq(&gs, gs.merc_companies.keys()[0]).?;
+    while (gs.takeStock(.{ .hq = hq }, "ppc", 1)) {}
+    const sp: state_mod.StockPolicy = .{ .hq = hq, .part_key = "ppc", .min = 1, .target = 2 };
+    const day = gs.clock.day_index;
+    try std.testing.expectEqual(ReorderState.reorders, stockLineState(&gs, sp, day));
+    try gs.part_orders.append(gs.allocator(), .{ .dest = .{ .hq = base }, .part_key = "ppc", .quantity = 1, .ordered_day = day, .cost = 0, .status = .failed });
+    try std.testing.expectEqual(ReorderState.reorders, stockLineState(&gs, sp, day));
+    try gs.part_orders.append(gs.allocator(), .{ .dest = .{ .hq = hq }, .part_key = "ppc", .quantity = 1, .ordered_day = day, .cost = 0, .status = .failed });
+    try std.testing.expectEqual(ReorderState.waiting, stockLineState(&gs, sp, day));
 }
 
 test "construction projects: paperwork then build, staffing bill rises" {
