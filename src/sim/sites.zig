@@ -231,21 +231,27 @@ fn validateSite(gs: *GameState, site: types.Site) !void {
 /// real tonnage"; rule 20): the units of `part_key` the site can still take
 /// once every order on the road to it lands, its free tons less those
 /// inbound tons, divided by the key's pallet tons. Unbounded
-/// (`maxInt(u32)`) at the outfit depot and for a key of 0 t. The order room
-/// check (`checkRoom`) and a merc company's parts pass
-/// (`rivals.mercCompanyPartsPass`) read it. Pure.
-pub fn orderRoom(gs: *GameState, site: types.Site, part_key: []const u8) u32 {
+/// (`maxInt(u32)`) at the outfit depot, and for a key of 0 t at a site within
+/// its capacity. Null when the tons the site holds and awaits already exceed
+/// its capacity (an HQ's follows its staffing, a company's its trucks
+/// present): it takes no order at all, not even one of zero units or of a
+/// 0 t key. The order room check (`checkRoom`) and a merc company's parts
+/// pass (`rivals.mercCompanyPartsPass`) read it. Pure.
+pub fn orderRoom(gs: *GameState, site: types.Site, part_key: []const u8) ?u32 {
     const cap = siteCapacityTons(gs, site) orelse return std.math.maxInt(u32);
+    const used = siteTons(gs, site) + field_supply.inboundTonsTo(gs, site);
+    if (used > cap) return null;
     const per = part_mod.tons(part_key);
     if (per == 0) return std.math.maxInt(u32);
-    const used = siteTons(gs, site) + field_supply.inboundTonsTo(gs, site);
-    return (cap -| used) / per;
+    return (cap - used) / per;
 }
 
 /// Refuse anything the destination can't hold once inbound goods land
-/// (`orderRoom`): `StorageFull` for more units than its room.
+/// (`orderRoom`): `StorageFull` for more units than its room, and for any
+/// quantity at a site already over its capacity.
 pub fn checkRoom(gs: *GameState, site: types.Site, part_key: []const u8, quantity: u32) !void {
-    if (quantity > orderRoom(gs, site, part_key)) return error.StorageFull;
+    const room = orderRoom(gs, site, part_key) orelse return error.StorageFull;
+    if (quantity > room) return error.StorageFull;
 }
 
 /// A freight quote: what a shipment costs, how long it takes, and the
@@ -976,6 +982,31 @@ test "warehouses are finite — orders that won't fit are refused" {
     }));
 }
 
+test "a warehouse already holding more than its capacity refuses every order and shipment to it, even of zero units, with nothing consumed" {
+    // ARCH §9.8 "Warehouses hold real tonnage"; rules 11, 13. An HQ's
+    // capacity follows its staffing, so stock on hand can exceed it.
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .quartermaster } });
+    const hq_id = gs.seat();
+    const site: types.Site = .{ .hq = hq_id };
+    gs.hqs.getPtr(hq_id).?.funds = 100_000_000;
+    const cap = siteCapacityTons(&gs, site).?;
+    try gs.addStock(site, "provisions", cap + 1);
+    try std.testing.expect(siteTons(&gs, site) > cap);
+
+    const before = digest.stateHash(&gs);
+    try std.testing.expectError(commands.Error.StorageFull, commands.execute(&gs, .{
+        .order_part = .{ .part_key = "provisions", .quantity = 0, .dest = site },
+    }));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    try std.testing.expectError(commands.Error.StorageFull, commands.execute(&gs, .{
+        .ship_stock = .{ .part_key = "provisions", .quantity = 0, .from = site, .to = site },
+    }));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+}
+
 test "a failed sourcing roll is reported, keeps its destination, and clears after two weeks" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 1228 });
     defer gs.deinit();
@@ -1175,13 +1206,13 @@ test "a merc company's order a C-bill short or one unit over its base's room is 
     try std.testing.expectEqual(before, digest.stateHash(&gs));
 
     gs.hqs.getPtr(base).?.funds = 1_000_000_000;
-    const room = orderRoom(&gs, site, def.key);
+    const room = orderRoom(&gs, site, def.key).?;
     try std.testing.expect(room > 0 and room < std.math.maxInt(u32));
     before = digest.stateHash(&gs);
     try std.testing.expectError(error.StorageFull, orderPart(&gs, def.key, room + 1, site));
     try std.testing.expectEqual(before, digest.stateHash(&gs));
     // Exactly its room is accepted; sourced, it fills the room.
-    if ((try orderPart(&gs, def.key, room, site)).sourced) try std.testing.expectEqual(@as(u32, 0), orderRoom(&gs, site, def.key));
+    if ((try orderPart(&gs, def.key, room, site)).sourced) try std.testing.expectEqual(@as(?u32, 0), orderRoom(&gs, site, def.key));
 
     // A seeded company's force is no destination of its orders.
     const company = @import("rivals.zig").mercCompanyForce(&gs, gs.merc_companies.keys()[0]) orelse return error.TestUnexpectedResult;

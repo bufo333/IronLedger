@@ -344,7 +344,7 @@ pub const ComponentLine = struct {
 /// shortfall prints these lines, and a merc company's fabrication reads its
 /// base's (docs/p5d-conflict-world-design.md R8-D2).
 pub fn componentDemand(alloc: std.mem.Allocator, gs: *GameState, hq_id: types.HqId, company: ?types.ForceId) ![]ComponentLine {
-    const outfit: types.Outfit = if (gs.hqs.getPtr(hq_id)) |h| h.outfit else .player;
+    const outfit = gs.hqOutfit(hq_id);
     var need: std.StringArrayHashMapUnmanaged(u32) = .empty;
     var uit = gs.units.iterator();
     while (uit.next()) |e| {
@@ -846,7 +846,7 @@ pub fn runDaily(gs: *GameState) !void {
 /// player's for an HQ that names nothing. A bay job's repair check, botch,
 /// accident, payer and lines follow it (docs/p5d-conflict-world-design.md R8).
 pub fn bayScope(gs: *GameState, hq_id: types.HqId) maintenance.Scope {
-    return maintenance.Scope.of(if (gs.hqs.getPtr(hq_id)) |h| h.outfit else .player);
+    return maintenance.Scope.of(gs.hqOutfit(hq_id));
 }
 
 const award_table = @import("../domain/award.zig").table;

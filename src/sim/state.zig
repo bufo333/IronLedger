@@ -953,20 +953,26 @@ pub const GameState = struct {
     /// The outfit a force belongs to (ARCHITECTURE.md §5 "Ownership"); the
     /// player's for `.none` or an unknown id, the pool the player's
     /// unassigned people and hulls stand in.
-    pub fn forceOutfit(self: *GameState, force_id: types.ForceId) types.Outfit {
+    pub fn forceOutfit(self: *const GameState, force_id: types.ForceId) types.Outfit {
         const f = self.forces.getPtr(force_id) orelse return .player;
         return f.outfit;
     }
 
+    /// The outfit an HQ belongs to (ARCHITECTURE.md §5 "Ownership"); the
+    /// player's for `.none` or an id no HQ holds. A board buy's scope, a
+    /// bay's scope and a depot's ledger read it. Pure.
+    pub fn hqOutfit(self: *const GameState, hq_id: types.HqId) types.Outfit {
+        const h = self.hqs.getPtr(hq_id) orelse return .player;
+        return h.outfit;
+    }
+
     /// The outfit a stock site belongs to (ARCHITECTURE.md §5 "Ownership"):
-    /// an HQ's outfit, the player's for an id no HQ holds (as
-    /// `contract_market.BuyScope.ofHq` reads one); a force's outfit, the
-    /// player's for `.none` or an unknown id (`forceOutfit`); the player's for
-    /// the outfit depot. Pure.
+    /// an HQ's (`hqOutfit`), a force's (`forceOutfit`), the player's for the
+    /// outfit depot. Pure.
     pub fn siteOutfit(self: *const GameState, site: types.Site) types.Outfit {
         return switch (site) {
-            .hq => |id| if (self.hqs.getPtr(id)) |h| h.outfit else .player,
-            .company => |id| if (self.forces.getPtr(id)) |f| f.outfit else .player,
+            .hq => |id| self.hqOutfit(id),
+            .company => |id| self.forceOutfit(id),
             .outfit => .player,
         };
     }

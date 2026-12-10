@@ -551,7 +551,8 @@ pub fn mercCompanyPartsPass(gs: *GameState, id: types.MercCompanyId) !void {
                 const index = (try mercCompanyPartListing(gs, id, line.key, gs.clock.day_index)) orelse break;
                 _ = try contract_market.buyListing(gs, index, site);
             }
-            const quantity = @min(short, sites.orderRoom(gs, site, line.key));
+            // A base already over its capacity has no room (`orderRoom`).
+            const quantity = @min(short, sites.orderRoom(gs, site, line.key) orelse 0);
             if (quantity == 0) continue;
             _ = sites.orderPart(gs, line.key, quantity, site) catch |err| switch (err) {
                 // The line waits for the next pass.
@@ -2446,15 +2447,22 @@ test "a merc company's parts pass orders no more than its base's room for the ke
     const site: types.Site = .{ .hq = mercCompanyBaseHq(&gs, id).? };
     for ([_][]const u8{ "rt.mlas.1", "lt.mlas.1" }) |slot| _ = try destroySlotForTest(&gs, npc[0], slot);
     // Fill the warehouse to one medium laser's room.
-    while (sites.orderRoom(&gs, site, "mlas") > 1) try gs.addStock(site, "provisions", 1);
-    try std.testing.expectEqual(@as(u32, 1), sites.orderRoom(&gs, site, "mlas"));
+    while (sites.orderRoom(&gs, site, "mlas").? > 1) try gs.addStock(site, "provisions", 1);
+    try std.testing.expectEqual(@as(?u32, 1), sites.orderRoom(&gs, site, "mlas"));
     try mercCompanyPartsPass(&gs, id);
     try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
     try std.testing.expectEqual(@as(u32, 1), gs.part_orders.items[0].quantity);
     // No room left: the line waits, with nothing drawn or spent.
-    while (sites.orderRoom(&gs, site, "mlas") > 0) try gs.addStock(site, "provisions", 1);
+    while (sites.orderRoom(&gs, site, "mlas").? > 0) try gs.addStock(site, "provisions", 1);
     const funds = try mercCompanyFunds(&gs, id);
     const rivals_stream = gs.rng.encode(.rivals);
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
+    try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));
+    try std.testing.expectEqual(rivals_stream, gs.rng.encode(.rivals));
+    // A base already over its capacity has no room either.
+    try gs.addStock(site, "provisions", 1);
+    try std.testing.expectEqual(@as(?u32, null), sites.orderRoom(&gs, site, "mlas"));
     try mercCompanyPartsPass(&gs, id);
     try std.testing.expectEqual(@as(usize, 1), gs.part_orders.items.len);
     try std.testing.expectEqual(funds, try mercCompanyFunds(&gs, id));

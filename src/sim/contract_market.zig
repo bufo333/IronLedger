@@ -1644,10 +1644,11 @@ pub const BuyResult = struct {
 pub const BuyScope = struct {
     outfit: types.Outfit,
 
-    /// The scope of a buy through HQ `hq`: its outfit, or the player's for an
-    /// id no HQ holds, as `listingOnBoard` reads such an id. Pure.
+    /// The scope of a buy through HQ `hq`: its outfit (`GameState.hqOutfit`,
+    /// the player's for an id no HQ holds, as `listingOnBoard` reads such an
+    /// id). Pure.
     pub fn ofHq(gs: *const GameState, hq: types.HqId) BuyScope {
-        return .{ .outfit = if (gs.hqs.getPtr(hq)) |h| h.outfit else .player };
+        return .{ .outfit = gs.hqOutfit(hq) };
     }
 
     /// Whether the buy writes no line, ledger row or standing.
