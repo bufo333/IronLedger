@@ -2098,8 +2098,9 @@ matter until something does.
   - R12 operating costs and solvency.
   - R13 NPC policy growth (upgrades, the cash-pressure ladder, earned air,
     promotion).
-  - P5d.4k co-located recruiting and P5d.4l NPC artillery (only if John
-    chooses it, D29) follow in the political chain.
+  - P5d.4k co-located recruiting follows in the political chain. P5d.4l
+    NPC artillery does not: John's choice (2026-12-10) is no, not at this
+    time. Reschedule only on explicit dispatch.
 - P5d.5 NPC contract and battle parity: committed companies fight their real
   roster, choose doctrine-based withdrawals, concede or breach when unable to
   field, and never produce zero-vs-zero victories. Added rule: a rival met as
@@ -2196,18 +2197,23 @@ first stop.
   matrix first, then the F6 ship form's HQ destinations, the F2 found modal and
   the F7 `link` and `assignco` keys. The P5a stop screen and the P5b phase
   report are rows in the matrix.
-- P5i.3 Per-location armor data accuracy, lowest priority: the 8 front and 3
-  rear-torso armor values per mech from the MegaMek 3039u MTF files
+- P5i.3 Per-location armor data accuracy: John's choice (2026-12-10) is
+  not at this time. Do not design or schedule it while other roadmap items
+  remain. If later dispatched, the 8 front and 3 rear-torso armor values
+  per mech come from the MegaMek 3039u MTF files
   (https://github.com/MegaMek/mm-data/tree/main/data/mekfiles/meks/3039u)
   for all 64 `data/chassis.zon` mechs, cross-checked against ammo-slot
-  placement; stored per location on the P3c hull instance, so it needs schema
-  and domain changes. Re-encode, not copy, the GPL source (as 12B.9). Design
-  here first.
+  placement, and are stored per location on the P3c hull instance, so it
+  needs schema and domain changes. Re-encode, not copy, the GPL source
+  (as 12B.9). Design here first. Reschedule only on explicit dispatch.
 
-**Deferred, unchanged:** P2b–P2d battle armor pending the era decision;
-Distribution and packaging, not scheduled; Stage 13 graphical client, icebox.
-No open item is cut; P5 changes their order and, for the NPC chain, requires
-that the player sees it.
+**Deferred, unchanged except the choices below:** P2b–P2d battle armor,
+not at this time (John, 2026-12-10); do not stop for the era expansion.
+Distribution and packaging, not scheduled; Stage 13 graphical client,
+icebox. The const-view read path is a feasibility review after every other
+roadmap item is complete, not a stop and not an implementation dispatch.
+No other open item is cut; P5 changes their order and, for the NPC chain,
+requires that the player sees it.
 
 ## Forward-depot stocking — field HQ logistics
 

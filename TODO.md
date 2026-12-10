@@ -23,7 +23,9 @@ A package has one primary invariant or subsystem outcome.
   campaign-era expansion beyond 3025, pinned MegaMek GitHub records verifying
   each candidate's actual later introduction date, and full P2a research before
   a separately approved implementation plan; verified domain facts,
-  acquisition/attachment, crewing, readiness, and persistence.
+  acquisition/attachment, crewing, readiness, and persistence. John's choice
+  (2026-12-10): not at this time. Do not stop to ask for the era expansion.
+  Reschedule only on explicit dispatch.
 - [x] P2e artillery domain catalogue: verified Mobile Long Tom construction
   facts, provenance, calculated BV/cost, and static artillery category.
 - [x] P2f artillery acquisition and attachment: Mobile Long Tom ownership,
@@ -312,9 +314,6 @@ A package has one primary invariant or subsystem outcome.
 - [ ] P5d.1p political decisions: in-reach, stake-bearing happenings raise
   personage-owned inbox decisions with a deadline and default. Needs P5d.1g
   and P5d.1n.
-- [ ] P5d.4l NPC artillery: only if John chooses NPC artillery (D29); NPC
-  artillery uses the player's formation records under an outfit, then earned
-  artillery growth. Needs R13 and P5d.1p.
 - [ ] P5d content expansion: personage and scenario corpus growth toward the
   design's target; data only. Needs P5d.1d and P5d.1n.
 - [ ] P5d.6–P5d.7 employer patience and Desk runway: a house can drop the outfit
@@ -350,13 +349,6 @@ A package has one primary invariant or subsystem outcome.
   P5a stop screen and P5b phase report; then the F6 ship form offers HQ
   destinations, F2 `f` opens a name modal for `found`, and `link`/`assignco`
   gain F7 keys.
-- [ ] P5i.3 Per-location armor data accuracy (lowest priority): pull the 8 front
-  and 3 rear-torso armor values per mech from the MegaMek 3039u MTF files
-  (https://github.com/MegaMek/mm-data/tree/main/data/mekfiles/meks/3039u) for
-  all 64 `data/chassis.zon` mechs and cross-check ammo-slot placement; stored
-  per-location on the P3c hull instance, so it needs schema/domain changes.
-  Re-encode, not copy, the GPL source (as 12B.9). Design in ROADMAP.md first
-  before scheduling.
 
 ## Not scheduled
 
@@ -377,5 +369,21 @@ reschedule only on explicit dispatch.
   accessor surface (a public API) and spans more than one cohesive branch
   (rule 86). The accessor API strategy — additive const read variants,
   const-canonical accessors with explicit mutation paths, or a read-only view
-  wrapper — is unresolved. Design in ROADMAP.md first before scheduling; needs
-  its own approved plan(s).
+  wrapper — is unresolved. John's choice (2026-12-10): do not stop the rest
+  of the roadmap for this, and do not implement it now. After every other
+  roadmap item is complete, review feasibility only. That review is not an
+  implementation dispatch.
+- [ ] P5d.4l NPC artillery: John's choice (2026-12-10) is no, not at this
+  time. Do not stop to ask D29 again, and do not start it. NPC artillery
+  would use the player's formation records under an outfit, then earned
+  artillery growth, and would need R13 and P5d.1p. Reschedule only on
+  explicit dispatch.
+- [ ] P5i.3 Per-location armor data accuracy: John's choice (2026-12-10) is
+  not at this time. Do not design or schedule it while other roadmap items
+  remain. The work, if later dispatched, is the 8 front and 3 rear-torso
+  armor values per mech from the MegaMek 3039u MTF files
+  (https://github.com/MegaMek/mm-data/tree/main/data/mekfiles/meks/3039u) for
+  all 64 `data/chassis.zon` mechs, cross-checked against ammo-slot placement,
+  stored per-location on the P3c hull instance, so it needs schema/domain
+  changes. Re-encode, not copy, the GPL source (as 12B.9). Design in
+  ROADMAP.md first. Reschedule only on explicit dispatch.

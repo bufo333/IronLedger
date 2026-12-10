@@ -1123,7 +1123,7 @@ John before approval.
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11 | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
-| **P5d.4l** NPC artillery (policy-gated) | Only if D26/D29 choose it: NPC artillery uses the player's formation records under an outfit, then earned artillery growth | R13, 1p, D29 | defined by its own plan |
+| **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
 | **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k: an NPC company on a contract fights with its own units | 1k | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
 
@@ -1189,7 +1189,9 @@ removed.
 
 ## Product-policy decisions
 
-**D1 is John's choice.** For D2–D29 no separate choice by John is recorded.
+**D1 is John's choice.** For D2–D28 no separate choice by John is recorded.
+D29 is John's choice (2026-12-10): not at this time. It is settled. Do not
+stop a later plan to ask it again.
 This design is written to the recommendation shown for each; the alternatives
 are recorded and are not adopted here. An increment that lists a decision as a
 prerequisite settles it with John in that increment's plan, and an increment
@@ -1477,10 +1479,13 @@ whose design depends on a different choice is re-planned.
   Decision records in this section that name P5d.1i, P5d.1j or
   P5d.4d–P5d.4j keep the wording they were made in; those increments are
   replaced by R1–R13 ("Increments").
-- **D29 — NPC artillery at all.** *Recommended:* not in P5d; revisit after 4j
-  with a separate architecture plan, because NPC artillery would need
-  ownership outside the player-scoped formation records the loader enforces.
-  *Alternative:* an abstract artillery battery contributing BV only.
+- **D29 — NPC artillery at all.** *John's choice (2026-12-10):* not at this
+  time. Do not stop to ask again, and do not start P5d.4l. Reschedule only
+  on explicit dispatch. *Recommended, and not adopted as a start:* not in
+  P5d; revisit after 4j with a separate architecture plan, because NPC
+  artillery would need ownership outside the player-scoped formation records
+  the loader enforces. *Alternative:* an abstract artillery battery
+  contributing BV only.
 - **R5b-D1 to R5b-D6 — NPC crews. John's choices (2026-10-28, the R5b
   plan):** every recommendation.
   - *R5b-D1 — NPC wounded heal before R6.* By the player's healing owner,
