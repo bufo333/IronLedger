@@ -46,13 +46,15 @@ const GameState = state_mod.GameState;
 /// R10, R10-D1–D4): its `market.unitSaleValue` credited quietly to its base
 /// HQ's funds, which stay with the dissolved company, inert (R6b-D5); an
 /// intact hull passed to the market in its faction's name, reaching no
-/// board, and a wreck's hull finalized. Each sale is on the campaign day;
-/// callers pass that day as `day`. No listing is created. Then every listing
-/// on its base HQ's board and every bay job at the base goes, so a dissolved
-/// company has no board; the company keeps its empty skeleton. Every person
-/// on its books is released (`prepareCrews`), with no severance. Sets
-/// `dissolved_day` to `day` and logs the dissolution with its cause.
-/// Draws no RNG. An unknown company does nothing.
+/// board, and a wreck's hull finalized. No listing is created. Then every
+/// listing on its base HQ's board and every bay job at the base goes, so a
+/// dissolved company has no board; the company keeps its empty skeleton.
+/// Every person on its books is released (`prepareCrews`), with no
+/// severance. Logs the dissolution with its cause. The campaign day
+/// (`gs.clock.day_index`) is the liquidation's one date (rule 55): it is the
+/// company's `dissolved_day`, closes and opens each sold hull's ownership
+/// interval and finalizes each wreck. Draws no RNG. An unknown company does
+/// nothing.
 ///
 /// Failure-atomic (rules 7, 11-13): a failure restores the campaign from a
 /// backup taken before the first sale (`campaign_backup`), so nothing
@@ -61,12 +63,11 @@ pub fn liquidateMercCompany(
     gs: *GameState,
     _: std.mem.Allocator,
     company_id: types.MercCompanyId,
-    day: u32,
 ) !void {
     if (!gs.merc_companies.contains(company_id)) return;
     const cause = (try dissolutionCause(gs, company_id)) orelse .liquidated;
     var backup = try campaign_backup.take(gs);
-    sellAndDissolve(gs, company_id, cause, day) catch |err| {
+    sellAndDissolve(gs, company_id, cause) catch |err| {
         campaign_backup.restore(gs, backup);
         return err;
     };
@@ -76,7 +77,7 @@ pub fn liquidateMercCompany(
 /// `liquidateMercCompany` after its cause is judged: the sales, then the
 /// staged dissolution in one commit. A failure after a sale leaves that sale
 /// committed for the caller's backup to restore.
-fn sellAndDissolve(gs: *GameState, company_id: types.MercCompanyId, cause: DissolutionCause, day: u32) !void {
+fn sellAndDissolve(gs: *GameState, company_id: types.MercCompanyId, cause: DissolutionCause) !void {
     try sellCompanyUnits(gs, company_id);
     const transaction_arena = try gs.lifecycleArena();
     errdefer gs.discardLifecycleArena(transaction_arena);
@@ -85,7 +86,7 @@ fn sellAndDissolve(gs: *GameState, company_id: types.MercCompanyId, cause: Disso
         .company_id = company_id,
         .cause = cause,
     } }};
-    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, campaignCounters(gs), day);
+    const stage = try stageLifecycleCommit(gs, transaction_alloc, &actions, campaignCounters(gs), gs.clock.day_index);
     var crew_arena = std.heap.ArenaAllocator.init(gs.scratch());
     defer crew_arena.deinit();
     // No company is crewed, so the copy draws nothing.
@@ -1120,7 +1121,7 @@ test "liquidateMercCompany sells every unit at its real condition into its base,
     const ledger = gs.ledger.transactions.items.len;
     const log = gs.event_log.items.len;
     const rng = gs.rng;
-    try liquidateMercCompany(&gs, alloc, mcid, day);
+    try liquidateMercCompany(&gs, alloc, mcid);
 
     try std.testing.expectEqual(day, gs.merc_companies.getPtr(mcid).?.dissolved_day);
     // Every unit is struck off; the empty skeleton stays.
@@ -1224,7 +1225,7 @@ test "liquidateMercCompany: OOM atomicity — stateHash unchanged on failure" {
     while (true) : (fail_index += 1) {
         failing = std.testing.FailingAllocator.init(a, .{ .fail_index = fail_index });
         gs.arena.child_allocator = failing.allocator();
-        if (liquidateMercCompany(&gs, alloc, mcid, day)) |_| break else |err| {
+        if (liquidateMercCompany(&gs, alloc, mcid)) |_| break else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
             // State must be unchanged.
             try std.testing.expectEqual(hash_before, digest.stateHash(&gs));
@@ -1242,18 +1243,21 @@ test "liquidateMercCompany: OOM atomicity — stateHash unchanged on failure" {
     };
 }
 
-test "liquidating a company sells each wreck it kept at its strip value and finalizes its hull, its intact units sold beside it" {
+test "liquidating a company sells each wreck it kept at its strip value and finalizes its hull, its intact units sold beside it, every change dated by the campaign day" {
     // docs/p5d-conflict-world-design.md R10-D3: a kept wreck is sold like
     // any unit, at its strip value (`market.unitSaleValue`), and its hull
     // takes the disposition of the player's sold wreck; no wreck is listed
-    // as whole (rule 1).
+    // as whole (rule 1). Rules 1, 3, 55: the campaign day is the one date of
+    // the liquidation, so the dissolution, each sold hull's closed and
+    // opened intervals and the wreck's finalization all carry it.
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 1003 });
     defer gs.deinit();
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const alloc = gs.allocator();
-    for (0..30) |_| gs.clock.advance();
+    for (0..12) |_| gs.clock.advance();
     const day = gs.clock.day_index;
+    try std.testing.expectEqual(@as(u32, 12), day);
 
     const mcid: types.MercCompanyId = @enumFromInt(1);
     try gs.merc_companies.put(alloc, mcid, .{ .id = mcid, .archetype_key = "enemy_raiders", .unit_name = "Doomed Co", .faction_key = "DC", .band_key = test_band });
@@ -1282,8 +1286,9 @@ test "liquidating a company sells each wreck it kept at its strip value and fina
     try std.testing.expect(wreck_value > 0);
 
     const before_lid = gs.next_listing_id;
-    try liquidateMercCompany(&gs, alloc, mcid, day);
+    try liquidateMercCompany(&gs, alloc, mcid);
 
+    try std.testing.expectEqual(day, gs.merc_companies.get(mcid).?.dissolved_day);
     // Every unit is struck off, the wreck's included, and each is paid for.
     try std.testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), mcid)).len);
     for (gs.units.values()) |u| try std.testing.expect(u.hull_instance_id != wreck);
@@ -1291,7 +1296,17 @@ test "liquidating a company sells each wreck it kept at its strip value and fina
     // Nothing is listed; the whole hulls are the market's.
     try std.testing.expectEqual(before_lid, gs.next_listing_id);
     try std.testing.expectEqual(@as(usize, 0), gs.market_listings.items.len);
-    for ([_]types.HullInstanceId{ hulls[0], hulls[2] }) |hid| try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(hid).?.owner);
+    for ([_]types.HullInstanceId{ hulls[0], hulls[2] }) |hid| {
+        try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(hid).?.owner);
+        var open: usize = 0;
+        for (gs.hull_ownership_history.items) |h| if (h.hull_instance_id == hid) {
+            if (h.isOpen()) {
+                open += 1;
+                try std.testing.expectEqual(day, h.from_day);
+            } else try std.testing.expectEqual(@as(?u32, day), h.to_day);
+        };
+        try std.testing.expectEqual(@as(usize, 1), open);
+    }
     // The wreck's hull is permanently destroyed, owned by no one, its
     // ownership interval closed on the day and no transfer opened.
     const inst = gs.hull_instances.get(wreck).?;
@@ -2610,7 +2625,7 @@ test "liquidateMercCompany logs its dissolution as liquidated when no dissolutio
     try seedLifecycleAtomicityFixture(&gs);
     const solvent: types.MercCompanyId = @enumFromInt(2);
     const log_before = gs.event_log.items.len;
-    try liquidateMercCompany(&gs, gs.allocator(), solvent, gs.clock.day_index);
+    try liquidateMercCompany(&gs, gs.allocator(), solvent);
     try std.testing.expectEqual(log_before + 1, gs.event_log.items.len);
     try std.testing.expect(std.mem.endsWith(u8, gs.event_log.items[log_before].text, "[merc] Buying Co dissolved: liquidated"));
 }
@@ -3023,7 +3038,7 @@ test "liquidating a company strikes every listing on its own board and no other 
         gs.next_listing_id += 1;
     }
 
-    try liquidateMercCompany(&gs, gs.allocator(), id, gs.clock.day_index);
+    try liquidateMercCompany(&gs, gs.allocator(), id);
     var on = [_]usize{ 0, 0, 0 };
     var wholesale: usize = 0;
     for (gs.market_listings.items) |l| {
@@ -3080,7 +3095,7 @@ test "liquidating one of two companies on unequal bases credits only its own bas
     };
     const log_len = liquidated.event_log.items.len;
 
-    try liquidateMercCompany(liquidated, liquidated.allocator(), folding, liquidated.clock.day_index);
+    try liquidateMercCompany(liquidated, liquidated.allocator(), folding);
 
     try std.testing.expectEqual(5_000 + proceeds, try rivals.mercCompanyFunds(liquidated, folding));
     try std.testing.expectEqual(try rivals.mercCompanyFunds(twin, standing), try rivals.mercCompanyFunds(liquidated, standing));
@@ -3264,7 +3279,7 @@ fn npcTrajectoryForTest(gs: *const GameState) !u64 {
 fn churnNpcsForTest(gs: *GameState) !void {
     const a = gs.allocator();
     const day = gs.clock.day_index;
-    try liquidateMercCompany(gs, a, @enumFromInt(1), day);
+    try liquidateMercCompany(gs, a, @enumFromInt(1));
     var taken: [8]types.HullInstanceId = undefined;
     for ([_]u32{ 2, 3 }) |raw| {
         try takeHullsForTest(gs, @enumFromInt(raw), 6, &taken);
@@ -3538,7 +3553,7 @@ test "a liquidated company's people are all released with no seat and no treasur
     try std.testing.expect(people > 0);
     const funds = gs.funds;
     const ledger = gs.ledger.transactions.items.len;
-    try liquidateMercCompany(&gs, gs.allocator(), id, gs.clock.day_index);
+    try liquidateMercCompany(&gs, gs.allocator(), id);
     for (gs.people.values()) |p| if (rivals.ownedByMercCompany(p.outfit, id)) {
         try std.testing.expectEqual(person_mod.Status.released, p.status);
         try std.testing.expectEqual(@as(?u32, gs.clock.day_index), p.departed_day);

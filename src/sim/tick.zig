@@ -1747,7 +1747,7 @@ test "a merc company's order lands at its base under the player's room rule with
     }) |o| try gs.part_orders.append(gs.allocator(), o);
     // The dissolving base holds a part of its own before the liquidation.
     try gs.addStock(dissolving, "mlas", 1);
-    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), companies[1], gs.clock.day_index);
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), companies[1]);
     try std.testing.expect(gs.merc_companies.get(companies[1]).?.dissolved_day != 0);
     try std.testing.expect(gs.hqs.contains(dissolving.hq));
     // Its people were released, so its unstaffed warehouse has no room.

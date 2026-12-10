@@ -11030,7 +11030,10 @@ test "a dissolved merc company's empty skeleton survives a save/load round-trip"
     for (gs.units.values()) |*u| if (rivals_m.ownedByMercCompany(u.outfit, mcid1)) {
         funds += try market_mod.unitSaleValue(std.testing.allocator, u);
     };
-    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), mcid1, 1);
+    // A liquidation on day 0 would record `dissolved_day` 0, an active
+    // company, so the campaign stands one day on.
+    gs.clock.advance();
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), mcid1);
     try std.testing.expectEqual(@as(usize, 0), (try @import("../sim/rivals.zig").mercCompanyHullsForTest(&gs, gs.allocator(), mcid1)).len);
     try std.testing.expect(@import("../sim/rivals.zig").mercCompanyForce(&gs, mcid1) != null);
     try std.testing.expectEqual(funds, try rivals_m.mercCompanyFunds(&gs, mcid1));
@@ -11048,9 +11051,16 @@ test "a dissolved merc company's empty skeleton survives a save/load round-trip"
     try std.testing.expectEqual(@as(usize, 0), (try @import("../sim/rivals.zig").mercCompanyHullsForTest(&loaded, loaded.allocator(), mcid1)).len);
     try std.testing.expect(@import("../sim/rivals.zig").mercCompanyForce(&loaded, mcid1) != null);
     try std.testing.expectEqual(funds, try rivals_m.mercCompanyFunds(&loaded, mcid1));
+    // One day dates the liquidation: each sold hull's transfer opens on its
+    // dissolution day.
+    const dissolved_day = loaded.merc_companies.get(mcid1).?.dissolved_day;
+    try std.testing.expect(dissolved_day != 0);
     for (sold) |hid| {
         try std.testing.expect(loaded.hull_instances.get(hid).?.owner == .market);
         for (loaded.market_listings.items) |l| try std.testing.expect(l.hull_instance_id != hid);
+        for (loaded.hull_ownership_history.items) |h| if (h.hull_instance_id == hid and h.isOpen()) {
+            try std.testing.expectEqual(dissolved_day, h.from_day);
+        };
     }
     // It plays on identically.
     try merc_lifecycle.runMercLifecycle(&gs);
@@ -11554,7 +11564,7 @@ test "a broken merc company base HQ, ready day or board listing is refused as co
         var dissolved = GameState.init(std.testing.allocator, .{ .seed = 76202 });
         defer dissolved.deinit();
         try std.testing.expectEqual(owner, try npcBaseCampaignForTest(&dissolved));
-        try merc_lifecycle.liquidateMercCompany(&dissolved, dissolved.allocator(), owner, dissolved.clock.day_index);
+        try merc_lifecycle.liquidateMercCompany(&dissolved, dissolved.allocator(), owner);
         for (dissolved.market_listings.items) |l| try std.testing.expect(l.hq != rivals_m.mercCompanyBaseHq(&dissolved, owner).?);
         const store = try Store.open(":memory:");
         defer store.close();
@@ -16354,7 +16364,7 @@ fn v78CampaignForTest(gs: *GameState) !void {
     const rivals = @import("../sim/rivals.zig");
     try v76CampaignForTest(gs);
     const day = gs.clock.day_index;
-    try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(gs, gs.allocator(), gs.merc_companies.keys()[1], day);
+    try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(gs, gs.allocator(), gs.merc_companies.keys()[1]);
     const buyer = gs.merc_companies.keys()[2];
     const hull: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
     gs.next_hull_instance_id += 1;
@@ -17115,7 +17125,7 @@ test "a merc company's base stock and its own fabrication and depot jobs save, l
         const day = g.clock.day_index;
         switch (m) {
             .dissolved => {
-                try merc_lifecycle.liquidateMercCompany(&g, alloc, owner, day);
+                try merc_lifecycle.liquidateMercCompany(&g, alloc, owner);
                 try validateReferences(&g);
                 try g.bay_jobs.append(alloc, .{ .hq = base, .kind = .fabrication, .item_key = "comp_arm_l", .duration_days = 1, .queued_day = day });
             },
@@ -17146,7 +17156,7 @@ test "a dissolving merc company's base loses its bay jobs and keeps its stock, a
     try gs.addStock(.{ .hq = base }, "mlas", 2);
     var stock = try gs.hqs.getPtr(base).?.stock.clone(std.testing.allocator);
     defer stock.deinit(std.testing.allocator);
-    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), owner, gs.clock.day_index);
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), owner);
     for (gs.bay_jobs.items) |j| try std.testing.expect(j.hq != base);
     const kept = gs.hqs.getPtr(base).?.stock;
     try std.testing.expectEqual(stock.count(), kept.count());
@@ -17314,7 +17324,7 @@ test "a merc company's in-flight, delivered, failed and cancelled part orders to
     const statuses = [_]@import("../domain/part.zig").OrderStatus{ .in_transit, .delivered, .failed, .cancelled };
     for (statuses) |status| try gs.part_orders.append(gs.allocator(), .{ .dest = base, .part_key = "mlas", .quantity = 1, .ordered_day = day, .eta_day = if (status == .failed) null else day + 4, .cost = if (status == .failed) 0 else 1, .status = status });
     try gs.part_orders.append(gs.allocator(), .{ .dest = inert, .part_key = "armor", .quantity = 2, .ordered_day = day, .eta_day = day + 3, .cost = 1, .status = .in_transit });
-    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), dissolving, day);
+    try merc_lifecycle.liquidateMercCompany(&gs, gs.allocator(), dissolving);
     try std.testing.expect(gs.merc_companies.get(dissolving).?.dissolved_day != 0);
     try validateReferences(&gs);
 
@@ -18356,7 +18366,7 @@ test "a player record naming another outfit's unit, force, person or HQ, and ano
                 // A company liquidated as its producer does it, its holdings
                 // released, still loads; a person on its books does not.
                 const dissolved = g.merc_companies.keys()[1];
-                try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(&g, alloc, dissolved, day);
+                try @import("../sim/merc_lifecycle.zig").liquidateMercCompany(&g, alloc, dissolved);
                 try validateReferences(&g);
                 const p = g.person(fx.person(.trainee)).?;
                 p.outfit = .{ .merc_company = dissolved };
