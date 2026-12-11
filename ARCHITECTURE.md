@@ -337,8 +337,11 @@ cheap, copyable, and impossible to mix up.
   completion and recall cores (`requireCompany`, `requireCompanyFree`,
   `requireSlotOpen`, `transitDaysFor`, `setObjective`, `acceptanceMoney`,
   `arrive`, `closeCompleted`, `returnDays`, `startHome`, `reachHome`). A
-  hire's money and its monthly net move quietly through its base HQ's
-  funds (`rivals.creditMercCompanyFunds`), with no ledger row or line, and
+  hire moves its base HQ's funds, found before any change
+  (`rivals.mercCompanyBase`), by its advance and signing bonus less its
+  outbound freight in its own commit, a net that is negative when the
+  freight is the larger; each payday credits the monthly net
+  (`rivals.creditMercCompanyFunds`). Neither writes a ledger row or line, and
   an NPC contract reaches no player walk; the company's sheet shows it. A
   company out on its own contract is committed
   (`rivals.mercCompanyCommitted`, which also reads the rival overlay until

@@ -8711,9 +8711,7 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // conflicts hire merc companies as contracts, drawing on `.politics`,
     // which then travel, are paid, complete and go home (R11b). The year's
     // first hire is on day 31, the first month start (conflict 235 hires
-    // merc company 1 as contract 10), and the year makes twelve; the same
-    // year with every merc company held back from hire hashes alike at each
-    // weekly step through day 28, so the hires are what this pin holds.
+    // merc company 1 as contract 10), and the year makes twelve.
     try std.testing.expectEqual(@as(u64, 12067259604716994999), digest.nonArtilleryReferenceHash(&gs));
     try std.testing.expectEqual(@as(u64, 4964318929994817173), digest.stateHash(&gs));
 
@@ -16428,28 +16426,28 @@ test "a v71 store reaches v87 through every migration, keeping every row, and it
     }
 }
 
-test "a v72 store reaches v87 withno conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v72 store reaches v87 with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73101 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 72);
 }
 
-test "a v73 store reaches v87 withevery conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
+test "a v73 store reaches v87 with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74101 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 73);
 }
 
-test "a v74 store reaches v87 withno news and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v74 store reaches v87 with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75101 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 74);
 }
 
-test "a v75 store reaches v87 witheach company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
+test "a v75 store reaches v87 with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76101 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -16472,14 +16470,14 @@ test "a v75 store reaches v87 witheach company on its compatibility base, a Peri
     try expectMigratedFixtureForTest(&gs, 75);
 }
 
-test "a v76 store reaches v87 withthe standard theme, keeping every row, and its campaign plays on identically" {
+test "a v76 store reaches v87 with the standard theme, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 76);
 }
 
-test "a v77 store reaches v87 withthe owner tables created, keeping every row, and its campaign plays on identically" {
+test "a v77 store reaches v87 with the owner tables created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -16509,14 +16507,14 @@ fn v78CampaignForTest(gs: *GameState) !void {
     stripNpcBoardsForTest(gs);
 }
 
-test "a v78 store reaches v87 witheach roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
+test "a v78 store reaches v87 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 78);
 }
 
-test "a v79 store reaches v87 withthe person owner table created, keeping every row, and its campaign plays on identically" {
+test "a v79 store reaches v87 with the person owner table created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 80101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -16524,7 +16522,7 @@ test "a v79 store reaches v87 withthe person owner table created, keeping every 
     try expectMigratedFixtureForTest(&gs, 79);
 }
 
-test "a v80 store reaches v87 withevery undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
+test "a v80 store reaches v87 with every undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
     const rivals = @import("../sim/rivals.zig");
     const personnel = @import("../sim/personnel.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 81101 });
@@ -16629,7 +16627,7 @@ fn v81CampaignForTest(gs: *GameState) !void {
     try std.testing.expect((try crewV81(gs, arena.allocator())).hires.len > 0);
 }
 
-test "a v81 store reaches v87 withthe HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
+test "a v81 store reaches v87 with the HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 82101 });
     defer gs.deinit();
     try v81CampaignForTest(&gs);
@@ -16663,7 +16661,7 @@ test "a malformed or mixed-version v81 store, and stores outside v71..v87, are r
     }
 }
 
-test "a v82 store reaches v87 withevery merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
+test "a v82 store reaches v87 with every merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D6; rule 51. A v82 campaign
     // holds the companies' crews and no NPC HQ (`v81CampaignForTest` has a
     // dissolved company and a bought hull).
@@ -16902,7 +16900,7 @@ fn v83ArrivalsForTest(gs: *GameState) ![2][2]i64 {
     return error.TestUnexpectedResult;
 }
 
-test "a v83 store reaches v87 withevery arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
+test "a v83 store reaches v87 with every arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D7; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 84101 });
@@ -17101,7 +17099,7 @@ fn npcBayWorkedForTest(gs: *GameState, wreck: types.UnitId) bool {
     return false;
 }
 
-test "a v84 store reaches v87 withevery row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
+test "a v84 store reaches v87 with every row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
     // docs/p5d-conflict-world-design.md R8; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 85101 });
@@ -17343,7 +17341,7 @@ fn npcOrdersForTest(gs: *GameState, company: types.MercCompanyId) struct { place
     return .{ .placed = placed, .delivered = delivered };
 }
 
-test "a v85 store reaches v87 withevery row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
+test "a v85 store reaches v87 with every row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
     // docs/p5d-conflict-world-design.md R9b; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 86101 });
@@ -17439,27 +17437,36 @@ test "a malformed or mixed-version v85 store, a v85 store holding a part order t
     _ = try Store.fromDb(raw);
 }
 
-/// A campaign as schema v86 held one: a 3025 start with a company of the
-/// player's, played through its first month start, on which conflicts open
-/// and their aggressor sides hire merc companies, with every NPC contract
-/// struck off (`stripNpcContractsForTest`), so its preparing conflicts hire
-/// again the next day.
+/// A campaign as schema v86 held one: the v85 fixture
+/// (`v85CampaignForTest`), whose first merc company's damaged hulls its
+/// weekly parts passes order for, played through its first month start, on
+/// which conflicts open and their aggressor sides hire merc companies, with
+/// every NPC contract struck off (`stripNpcContractsForTest`), so its
+/// preparing conflicts hire again the next day, and at least one part order
+/// to a merc company's base, which v86 holds, kept.
 fn v86CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
-    _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
-    _ = try commands.execute(gs, .{ .new_company = "Alpha" });
+    _ = try v85CampaignForTest(gs);
     while (gs.clock.date.month == 1) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
     }
     if (npcContractsForTest(gs) == 0) return error.TestUnexpectedResult;
-    stripNpcOrdersForTest(gs);
+    stripNpcContractsForTest(gs);
+    if (npcPartOrdersForTest(gs) == 0) return error.TestUnexpectedResult;
 }
 
 /// How many contracts of another outfit's `gs` holds. For tests.
 fn npcContractsForTest(gs: *const GameState) usize {
     var n: usize = 0;
     for (gs.contracts.values()) |*c| n += @intFromBool(!gs.contractOwnedByPlayer(c));
+    return n;
+}
+
+/// How many part orders to another outfit's site `gs` holds. For tests.
+fn npcPartOrdersForTest(gs: *const GameState) usize {
+    var n: usize = 0;
+    for (gs.part_orders.items) |o| n += @intFromBool(gs.siteOutfit(o.dest) != .player);
     return n;
 }
 
@@ -17497,6 +17504,7 @@ test "a v86 store reaches v87 with every row unchanged, and its campaign plays o
     var difference: [128]u8 = undefined;
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&direct_loaded, &migrated, &difference) orelse "");
     try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&migrated));
+    try std.testing.expectEqual(npcPartOrdersForTest(&gs), npcPartOrdersForTest(&migrated));
 
     // Its next day hires as its never-migrated twin's does; then it plays on
     // alike across a week and saves and loads as an ordinary current

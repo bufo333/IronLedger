@@ -3322,8 +3322,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // money and monthly pay are in their bases' funds, and a company out on
     // one is committed, so the lifecycle keeps it. The first hires are on
     // day 31, the first month start (conflicts 234 and 235 hire companies 7
-    // and 11), and the run makes eight; the same run with every merc company
-    // held back from hire hashes alike on every day through day 30.
+    // and 11), and the run makes eight.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 4242 });
     defer gs.deinit();
