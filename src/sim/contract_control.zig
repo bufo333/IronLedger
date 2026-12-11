@@ -1252,7 +1252,6 @@ test "another outfit holding one side of a conflict leaves the player's acceptan
     // docs/p5d-conflict-world-design.md §A "Both sides" is per outfit
     // (decision D16; ARCHITECTURE.md §5 "Ownership"); rule 13.
     const digest = @import("digest.zig");
-    const rivals = @import("rivals.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74014 });
     defer gs.deinit();
     const w = try bothSidesForTest(&gs);
@@ -1263,7 +1262,7 @@ test "another outfit holding one side of a conflict leaves the player's acceptan
     try gs.merc_companies.put(gs.allocator(), company, .{ .id = company, .faction_key = "DC", .band_key = "band_1_2" });
     const root = try gs.createForce("Npc Company", .company, .none);
     gs.force(root).?.outfit = .{ .merc_company = company };
-    const npc_force = rivals.mercCompanyForce(&gs, company).?;
+    const npc_force = rivals_m.mercCompanyForce(&gs, company).?;
     try std.testing.expectEqual(root, npc_force);
     var held = for (gs.contract_offers.items) |o| {
         if (o.id == w.aggressor) break o;

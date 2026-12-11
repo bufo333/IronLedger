@@ -779,7 +779,8 @@ test "buyerEligible: pirate reaches PER worlds, merc companies reach non-PER wor
 
 test "buyerEligible: player reaches HQ worlds and active-contract worlds only" {
     // Rule 67: player reach branches. HQ world → true; active-contract deployed
-    // world → true; unrelated world → false; transit contract (non-active) → false.
+    // world → true; unrelated world → false; transit contract (non-active) → false;
+    // another outfit's active contract → false.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 57102 });
     defer gs.deinit();
 
@@ -833,6 +834,12 @@ test "buyerEligible: player reaches HQ worlds and active-contract worlds only" {
     try std.testing.expect(!buyerEligible(&gs, mkL("antallos"), .player, current_day));
     // Transit contract world (non-active): not reachable.
     try std.testing.expect(!buyerEligible(&gs, mkL("outreach"), .player, current_day));
+    // The same active contract on a merc company's force is that outfit's
+    // (`GameState.contractOwnedByPlayer`): no player reach.
+    const npc_force = try gs.createForce("Raiders", .company, .none);
+    gs.force(npc_force).?.outfit = .{ .merc_company = @enumFromInt(1) };
+    gs.contracts.getPtr(contract_id).?.assigned_company = npc_force;
+    try std.testing.expect(!buyerEligible(&gs, mkL("solaris7"), .player, current_day));
 }
 
 test "runNpcBlackMarketDraw: pirates consume only PER-world listings and a merc company none; asset-safety" {

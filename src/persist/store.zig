@@ -18316,7 +18316,7 @@ test "a player record naming another outfit's unit, force, person or HQ, and ano
     const store = try Store.open(":memory:");
     defer store.close();
     try store.save(&gs);
-    const Mutation = enum { offer, bay_job, transfer_unit, transfer_to, refit_plan, held_hull, supply_policy, courier, policy, order_company, pending_event, artillery_company, artillery_field_freight, task_lance, person, artillery_crew, artillery_tech, maintenance_tech, officer_arc, pending_person, prisoner, missing, dissolved_company, hq_owner, hq_project, hq_posting, hq_berth, hq_supplier, hq_link, hq_listing, hq_artillery_offer, hq_stock_policy, hq_bay_job, hq_candidate, hq_courier, hq_policy, hq_ledger, hq_offer, hq_contract, hq_artillery_pool, hq_artillery_freight, hq_artillery_field_freight, hq_artillery_return };
+    const Mutation = enum { offer, contract, bay_job, transfer_unit, transfer_to, refit_plan, held_hull, supply_policy, courier, policy, order_company, pending_event, artillery_company, artillery_field_freight, task_lance, person, artillery_crew, artillery_tech, maintenance_tech, officer_arc, pending_person, prisoner, missing, dissolved_company, hq_owner, hq_project, hq_posting, hq_berth, hq_supplier, hq_link, hq_listing, hq_artillery_offer, hq_stock_policy, hq_bay_job, hq_candidate, hq_courier, hq_policy, hq_ledger, hq_offer, hq_contract, hq_artillery_pool, hq_artillery_freight, hq_artillery_field_freight, hq_artillery_return };
     for (std.enums.values(Mutation)) |m| {
         errdefer std.debug.print("record case: {s}\n", .{@tagName(m)});
         var g = try store.load(std.testing.allocator, gs.campaign_id);
@@ -18326,6 +18326,7 @@ test "a player record naming another outfit's unit, force, person or HQ, and ano
         const day = g.clock.day_index;
         switch (m) {
             .offer => g.contract_offers.items[0].assigned_company = fx.force,
+            .contract => g.contracts.values()[0].assigned_company = fx.force,
             .bay_job => try g.bay_jobs.append(alloc, .{ .hq = g.seat(), .kind = .depot_repair, .unit = fx.units[0], .duration_days = 1, .queued_day = day }),
             .transfer_unit => try g.unit_transfers.append(alloc, .{ .unit = fx.units[0], .to_company = owned.company, .eta_day = day + 1 }),
             .transfer_to => try g.unit_transfers.append(alloc, .{ .unit = owned.unit, .to_company = fx.force, .eta_day = day + 1 }),

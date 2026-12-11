@@ -855,7 +855,7 @@ test "every command naming another outfit's unit, force, person, HQ or contract 
     for (&twins) |*g| {
         _ = try execute(g, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
         co = (try execute(g, .{ .new_company = "Alpha" })).created_force;
-        player_contract = try @import("battle.zig").dueEngagementForCompanyForTest(g, co);
+        player_contract = try battle.dueEngagementForCompanyForTest(g, co);
     }
     const a = &twins[0];
     const b = &twins[1];

@@ -2184,6 +2184,26 @@ test "one HQ, one company — the second needs a second regional HQ" {
     try std.testing.expect(gs.unit(uid).?.tech == .none); // needs a Bravo tech
 }
 
+test "a world only another outfit's contracts touched is not reachable for founding, and the refusal changes nothing" {
+    // ARCHITECTURE.md §5 "Ownership": another outfit's contract is not the
+    // player's history, so it opens no world (`reachable`,
+    // `GameState.contractOwnedByPlayer`). A Combine commander: Callison is
+    // out of every band, as in the test above.
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 81 });
+    defer gs.deinit();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .DC, .profession = .paymaster } });
+    gs.funds = 20_000_000;
+    const fc = try @import("campaign_scripts.zig").ForeignContractsForTest.insert(&gs, "callison", .none, .defender);
+    const before = digest.stateHash(&gs);
+    try std.testing.expectError(commands.Error.NotReachable, commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "callison" } }));
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    // The same closed contract as the player's (its company disbanded, so
+    // `.none`) opens the world.
+    gs.contracts.getPtr(fc.id(.closed)).?.assigned_company = .none;
+    _ = (try commands.execute(&gs, .{ .found_hq = .{ .name = "Far", .planet_key = "callison" } })).created_hq;
+}
+
 test "depot work happens at the hull's home HQ — its components, its bay — not the outfit's first one" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 97 });
     defer gs.deinit();

@@ -1498,6 +1498,44 @@ test "advanceStop: the employer's breach notice stops inside a contract" {
     try std.testing.expectEqual(@as(?StopReason, .employer_notice), try ownerAgreesWithCommand(8113, S.understrength));
 }
 
+test "advanceStop: another outfit's contracts reaching their world, closing and served a breach notice stop nothing, and the player is still between contracts" {
+    // ARCHITECTURE.md §5 "Ownership": the stop owner reads only the player's
+    // contracts (`GameState.contractOwnedByPlayer`). Twins between contracts
+    // with a fund courier landing, a stop that applies only between
+    // contracts; A also holds another outfit's contracts
+    // (`ForeignContractsForTest`). After the day's tick, those contracts
+    // change as their own outfit's rules would change them: the one in
+    // transit reaches its world and is served the employer's notice, and
+    // the active one closes.
+    const Foreign = @import("campaign_scripts.zig").ForeignContractsForTest;
+    const tick = @import("tick.zig");
+    var twins: [2]GameState = .{ GameState.init(std.testing.allocator, .{ .seed = 8118 }), GameState.init(std.testing.allocator, .{ .seed = 8118 }) };
+    defer for (&twins) |*g| g.deinit();
+    for (&twins) |*g| {
+        try atHome(g);
+        try courierLands(g);
+    }
+    const a = &twins[0];
+    const b = &twins[1];
+    const fc = try Foreign.insert(a, "galatea", .none, .defender);
+    try std.testing.expectEqual(fc, Foreign.reserve(b));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const wa = try watchDay(arena.allocator(), a);
+    const wb = try watchDay(arena.allocator(), b);
+    try tick.advanceDay(a);
+    try tick.advanceDay(b);
+    const arrived = a.contracts.getPtr(fc.id(.transit)).?;
+    arrived.status = .active;
+    arrived.ineffective_since = a.clock.day_index;
+    try std.testing.expect(contract_control.breachNoticeServed(arrived, a.clock.day_index));
+    a.contracts.getPtr(fc.id(.active)).?.status = .completed;
+    try std.testing.expectEqual(advanceStop(b, &wb), advanceStop(a, &wa));
+    try std.testing.expectEqual(@as(?StopReason, .arrival), reasonOf(advanceStop(a, &wa)));
+    try std.testing.expect(!insideContract(a));
+    try std.testing.expect(nothingComing(a));
+}
+
 test "advanceStop: structural bay work stops when it finishes, not when the roll sends it back" {
     const commands = @import("commands.zig");
     const S = struct {
