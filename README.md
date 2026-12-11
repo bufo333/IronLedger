@@ -578,7 +578,10 @@ ship from the house capital, so a distant company waits out the travel time
 before the hull arrives and can fight. A company folds
 after a year below strength with no money and no contract, and is replaced the
 same month; the log records both. The Desk's Merc companies leaderboard ranks
-them.
+them. While a war is being prepared, the attacking house hires a rival
+company for it: the company travels there and back the way yours does, is
+paid by the same terms, quietly, and its sheet shows where it is and the
+contract it is on.
 
 *(Sources: GAMEPLAY.md "Who rules the Inner Sphere", "Wars between the
 powers", "Every contract comes from a war or a standing need")*

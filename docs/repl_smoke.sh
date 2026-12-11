@@ -159,28 +159,36 @@ printf '%s\n' \
   'day 7 force' \
   'recall co:61' \
   'day 28 force' \
-  'accept 26 61' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'day 30 force' \
+  'accept 87 61' \
   'day 28 force' \
   'offers' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
-  'battle 26' \
-  'battle 26 pursue' \
-  'battle 26 reserve' \
-  'commit 26 4 secure_objective' \
-  'task 26 4 63 reserve' \
-  'battle 26 engage' \
+  'battle 87' \
+  'battle 87 pursue' \
+  'battle 87 reserve' \
+  'commit 87 4 secure_objective' \
+  'task 87 4 63 reserve' \
+  'battle 87 engage' \
   'sell 195' \
-  'battle 26 reserve' \
-  'battle 26 call recon' \
-  'battle 26 call air' \
-  'battle 26 call recon' \
-  'battle 26' \
-  'battle 26 roe hold' \
-  'battle 26 on' \
-  'battle 26 consolidate' \
-  'battle 26 withdraw' \
+  'battle 87 reserve' \
+  'battle 87 call recon' \
+  'battle 87 call air' \
+  'battle 87 call recon' \
+  'battle 87' \
+  'battle 87 roe hold' \
+  'battle 87 on' \
+  'battle 87 consolidate' \
+  'battle 87 withdraw' \
   'conflicts' \
   'save' \
   'quit' >> "$work/input"
@@ -265,7 +273,7 @@ check '#1 sold'
 # `battle`: an order not legal at the pause and any other command under the
 # battle lock are refused; the AAR names each phase and its order.
 check 'an engagement waits on your orders'
-check 'battle 26 engage'
+check 'battle 87 engage'
 check 'refused: that order cannot be given at this point of the battle'
 check 'engage: contact fought — the battle pauses for orders'
 check 'refused: a battle is being fought'
@@ -277,7 +285,7 @@ check 'AAR\]   contact — engage: margin'
 # the raid's committed depot strike; air cover without a fighter, recon a
 # second time, and a lever before contact are refused; the AAR names each
 # lever.
-check 'battle 26 reserve  *commit the reserve'
+check 'battle 87 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
 check 'refused: the intervention gate is not met'
@@ -329,7 +337,7 @@ fi
 # posted and the discovered conflicts, with the side the outfit holds; a
 # trailing token is refused.
 check 'Border watch on Menkent  Lyran Commonwealth standing  a standing need  [0-9]* posted'
-check 'Allied reprisal on Connaught  Lyran Commonwealth against Free Worlds League  .*you: aggressor'
+check 'Punitive raid on Connaught  Lyran Commonwealth against Free Worlds League  .*you: aggressor'
 check 'usage: conflicts'
 # P5d.1g: `news` and `news 3` print the newest items heard within reach, on
 # day 0 none; a count that is not a positive number, or a second one, is
@@ -338,7 +346,7 @@ check 'usage: conflicts'
 [ "$(echo "$out" | grep -c -- 'usage: news \[count\]')" = 3 ] || { echo "MISSING: three news usage refusals"; echo "$out" | tail -40; exit 1; }
 # P5d.1f: every offer says why it exists, which side it serves, when the
 # company must be on station and when it closes.
-check '#24 why Fatima Abara (Governor of Alexandria) strikes at Connaught for an ally the Free Worlds League threatens.  ·  aggressor side  ·  on station d128 (34 days)  ·  closes d122'
+check '#91 why Rafael Baxter (Governor of Wyatt) means to punish Kenji Quintana (Governor of Connaught) for a recent defeat, starting with Connaught.  ·  aggressor side  ·  on station d376 (42 days)  ·  closes d370 (36 days)'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
@@ -349,7 +357,7 @@ closed_db="$work/closed.db"
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'day 60 force' \
+  'day 94 force' \
   'save' \
   'quit' > "$work/closed-setup"
 run_repl "$closed_db" "$work/closed-setup" "$work/closed-setup-output"
@@ -384,7 +392,7 @@ printf '%s\n' \
   'newco Alpha' \
   'found connaught Forward Base' \
   'newco Bravo' \
-  'day 120 force' \
+  'day 350 force' \
   'save' \
   'quit' > "$work/sides-setup"
 run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"

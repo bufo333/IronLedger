@@ -497,7 +497,7 @@ assert f"day {stopped_on + 3}" in plain()[-30000:], plain()[-2000:]
 # board; its id is the row's first cell.
 ARC_COMBAT = r"(relief duty|diversionary raid|objective raid|guerrilla warfare)"
 fought = None
-for _ in range(20):
+for _ in range(60):
     mark_board = len(out)
     send("4", 1.0)
     frame = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark_board:]).decode("utf-8", "replace")

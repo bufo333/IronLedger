@@ -523,14 +523,14 @@ test "freight charges local funds reserves catalogue mass and arrives only once"
     try std.testing.expectEqual(before, digest.stateHash(&gs));
     const funds = gs.hqs.getPtr(home).?.funds;
     const far_funds = gs.hqs.getPtr(far).?.funds;
-    const carry = treasury.monthlyHullUpkeep(&gs);
+    const carry = treasury.monthlyHullUpkeep(&gs, .player);
     const result = try commands.execute(&gs, .{ .transfer_artillery = .{ .formation = id, .to_hq = far } });
     try std.testing.expectEqual(home, gs.artillery_formations.get(id).?.placement.freight.from_hq);
     try std.testing.expectEqual(far, result.hq);
     try std.testing.expectEqual(funds - result.artillery_freight_cost, gs.hqs.getPtr(home).?.funds);
     try std.testing.expectEqual(far_funds, gs.hqs.getPtr(far).?.funds);
     try std.testing.expectEqual(carrier().vehicle.tons, gs.hq_links.items[0].tons_this_week);
-    try std.testing.expectEqual(carry, treasury.monthlyHullUpkeep(&gs));
+    try std.testing.expectEqual(carry, treasury.monthlyHullUpkeep(&gs, .player));
     const transit = digest.stateHash(&gs);
     try std.testing.expectError(error.ArtilleryWrongLocation, commands.execute(&gs, .{ .sell_artillery = id }));
     try std.testing.expectEqual(transit, digest.stateHash(&gs));

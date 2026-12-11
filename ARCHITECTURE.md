@@ -328,9 +328,27 @@ cheap, copyable, and impossible to mix up.
   contract as `UnknownContract`, and every query taking a contract id
   resolves only the player's (`GameState.playerContract`). `OppositeSide`
   is per outfit: `contract_control.requireOpenPosition` refuses only a
-  position the accepting company's outfit holds on the other side. No
-  production path creates another outfit's contract, and the loader
-  refuses one. A unit's force, pilot and tech, a force's
+  position the accepting company's outfit holds on the other side. **A
+  merc company's contracts are its hires** (`merc_contracts`,
+  `contract_control.hireMercCompany`; docs/p5d-conflict-world-design.md
+  R11b): while an offensive conflict prepares, its aggressor side takes a
+  merc company's root company force as a contract of the player's type,
+  and every effect goes through the player's acceptance, travel, arrival,
+  completion and recall cores (`requireCompany`, `requireCompanyFree`,
+  `requireSlotOpen`, `transitDaysFor`, `setObjective`, `acceptanceMoney`,
+  `arrive`, `closeCompleted`, `returnDays`, `startHome`, `reachHome`). A
+  hire's money and its monthly net move quietly through its base HQ's
+  funds (`rivals.creditMercCompanyFunds`), with no ledger row or line, and
+  an NPC contract reaches no player walk; the company's sheet shows it. A
+  company out on its own contract is committed
+  (`rivals.mercCompanyCommitted`, which also reads the rival overlay until
+  P5d.1k removes it) and is never drawn as an OpFor rival
+  (`rivals.mercCompanyEligibleAsOpFor`). The loader admits a contract on a
+  merc company's root company force only in its hire's shape (no board,
+  arc, operation, actor, rival, officer arc or situation, a backing
+  conflict, an undissolved company while it runs), never an offer, at most
+  one running contract per company, and no player record naming one. A
+  unit's force, pilot and tech, a force's
   parent, children and units, a person's force, and a non-player unit's
   hull instance share one owner, and the seat owners
   (`personnel.vacateSeats`, `crew.assignSlot`) clear a person's seats only
@@ -771,8 +789,12 @@ part of the spec:
    ones back, news included. Player state, presence and visibility are never
    inputs to progression — presence decides only what is news — but a
    standing need stands on while a contract it backs holds its position.
-   News never stops time. Then the contract board posts the day's positions
-   from the conflicts and retires the closed ones (§9.2).
+   News never stops time. Then the merc companies' contracts run
+   (`merc_contracts.runDaily`, §K step 1): their returns, arrivals,
+   releases and, on payday, their monthly net, then the preparing
+   conflicts' aggressor hires (§5 "Ownership"), all quiet. Then the
+   contract board posts the day's positions from the conflicts and retires
+   the closed ones (§9.2).
 5. **Maintenance** *(weekly per unit)* — tech rolls vs. target number
    (modified by part quality, supply state, facility, tech workload);
    failures degrade quality/parts, MekHQ-style.
@@ -1158,7 +1180,16 @@ offer count, each kind drawn on `.market` among the side's kinds that keep
 the board under its kind cap (a third) and garrison-class cap (half), never
 a planetary assault for an outfit below `assault_min_index`; the terms keep
 their owners and order (pay by kind, employer, rating, beachhead premium,
-cooling and standing, command rights, the opposition's price). The
+cooling and standing, command rights, the opposition's price). The pay
+base is one company's monthly running cost, `companyOpsCost` (the outfit's
+payroll, hull upkeep and consumables estimate over its companies, never
+below `min_ops_cost`), with the market margin and the difficulty's pay
+multiplier. The terms are one rule, `positionTerms`, that draws on the
+stream it is given and takes the hiring outfit's rating, cooling and
+standing as inputs: the board passes `.market` and the player's; a merc
+company's hire passes `.politics`, a neutral rating, no cooling, standing 0
+and no beachhead premium, priced off its own `companyOpsCost` with the
+margin and no difficulty (docs/p5d-conflict-world-design.md R11b-D2). The
 opposition is the backer's force facing the side (`conflict.opposition`):
 none for a standing need, whose garrison faces no named threat and fights
 no engagement until a threat emerges. Everything is prepared before the
@@ -1363,7 +1394,11 @@ idles on, else home. The world it stands on is `posture.companyWorld`: the
 contract's world (en route, the destination), else the world it idles on,
 else its home HQ's — also while returning, since starting home clears its
 world. Transfer days (`queries.companyChoices`) and news reach
-(`news.newsReach`, §6) read it.
+(`news.newsReach`, §6) read it. A merc company moves by the same cascade
+on its own contracts (§5 "Ownership"; docs/p5d-conflict-world-design.md
+R11b): its sheet's location, its repair site (`sites.siteForForce`, its
+company site while away, so its weekly repairs and depot work wait until it
+is home) and the travel rule all read it.
 
 **Training happens at home.** XP is *earned* anywhere (combat, garrison
 duty, tech work), but *converting* XP into skill levels — mekwarrior
@@ -1477,9 +1512,10 @@ active commitment. Low fieldable BV or lost hulls alone never dissolve a company
 that can pay. `rivals.mercCompanyUnderstrength` owns "below the line" (active
 meks under `merc_band.lineTarget`; vehicles and aerospace never count) and is
 also the mek purchase target and the OpFor readiness test.
-`rivals.mercCompanyCommitted` owns "active commitment": a rival naming the
-company on a contract that `isRunning()` (decision C1; the rival overlay stands
-for §D commitment records). After each surviving company's buy,
+`rivals.mercCompanyCommitted` owns "active commitment": the company's own
+contract running (`rivals.mercCompanyOnContract`; R11b-D8) or a rival naming
+the company on a contract that `isRunning()` (decision C1; the rival overlay
+stands for §D commitment records until P5d.1k). After each surviving company's buy,
 `runMercLifecycle` sets `MercCompany.understrength_since` to the pass day when
 the company is first found below its line, keeps it while it stays below, and
 clears it at the line; a replacement carries its founding day when its founding
@@ -1553,7 +1589,9 @@ of the HQ's own outfit posted there, so understaffing degrades an NPC base
 exactly as it does the player's. A dissolved company's people are released,
 so its base HQ ends unstaffed and stays with it, inert, its cash kept
 (R6b-D5). The company's current world (`rivals.mercCompanyCurrentWorld`) is
-derived, never stored: the base HQ's world, because no NPC company moves yet.
+derived, never stored: its root company force's `posture.companyWorld`, the
+player's position rule (§9.7), so the destination en route, the contract's
+world on station, and the base world on the road home or at home (R11b).
 `MercCompany.ready_day`, the first day it can muster
 (`rivals.mercCompanyReadyOn`), is 0 for a seeded company and the founding
 day for a replacement, and never before `founded_day`.
@@ -1976,12 +2014,13 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85 and v85 → v86; a v72 store the last fourteen; a v73 store the last
-thirteen; a v74 store the last twelve; a v75 store the last eleven; a v76
-store the last ten; a v77 store the last nine; a v78 store the last eight;
-a v79 store the last seven; a v80 store the last six; a v81 store the last
-five; a v82 store the last four; a v83 store the last three; a v84 store
-the last two; a v85 store only v85 → v86. The
+v85, v85 → v86 and v86 → v87; a v72 store the last fifteen; a v73 store
+the last fourteen; a v74 store the last thirteen; a v75 store the last
+twelve; a v76 store the last eleven; a v77 store the last ten; a v78 store
+the last nine; a v79 store the last eight; a v80 store the last seven; a
+v81 store the last six; a v82 store the last five; a v83 store the last
+four; a v84 store the last three; a v85 store the last two; a v86 store
+only v86 → v87. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2189,9 +2228,17 @@ and the current `ddl` and `index_ddl` are v83's without
   no `'hq'` part order naming a merc company's HQ, as the v85 loader
   refused. It sets every campaign and the store to 86 and reconstructs
   nothing: no value, id, counter or stream changes.
+- **v86 → v87** (`migrateV86ToV87`; docs/p5d-conflict-world-design.md
+  R11b). No table changes (`ddl_v84`, `index_ddl_v84` are v87's): a
+  contract may name a merc company's root company force, which the v86
+  loader refused. The source check: every v86 table, column and index, only
+  v86 campaigns, and no contract or offer naming a force
+  `merc_company_force` lists, as the v86 loader refused. It sets every
+  campaign and the store to 87 and reconstructs nothing: no value, id,
+  counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v86 — for a campaign with merc companies migrated from before v79, the
+at v87 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2219,7 +2266,8 @@ company; another outfit's force with a commander or supplying HQ; a person
 posted to an HQ of another outfit (from schema 83; before it, any posting
 of another outfit's person); another outfit's person held as or holding a
 prisoner (`pow`, `mia`); a player-only record naming another outfit's unit, force or person
-(a contract's or offer's company or tasked lance, a bay job, a unit
+(an offer's company, a contract's company but for a merc company's hire
+from schema 87, a contract's tasked lance, a bay job, a unit
 transfer, a refit plan, a held hull's lance, a supply policy, a fund courier
 or standing policy, a ledger transaction, a pending event or decision and
 the person it is about, an artillery placement, crew seat or mechanic, a
@@ -2257,7 +2305,16 @@ company's base HQ, a dissolved company's included (R9b), and a `.company`
 destination names a player force. The v85 → v86 migration
 (`migrateV85ToV86`) changes no row: it refuses as `CorruptStore`,
 unchanged, a v85 store holding a part order to a merc company's HQ, then
-sets the store and every campaign to 86. Each is `CorruptSave`.
+sets the store and every campaign to 86. Since schema 87 a contract (never
+an offer) may name a merc company's root company force in its hire's shape:
+posted by no board, backed by a conflict, with no arc, operation, actor,
+rival, officer arc or situation, and, while it runs, of an undissolved
+company (R11b); a company of any outfit holds at most one running contract;
+and a rival, actor, officer arc, ledger line or pending event naming a
+contract names the player's. The v86 → v87 migration (`migrateV86ToV87`)
+changes no row: it refuses as `CorruptStore`, unchanged, a v86 store holding
+a contract or offer on a merc company's force, then sets the store and
+every campaign to 87. Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`

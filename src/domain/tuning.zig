@@ -983,6 +983,11 @@ pub const Tuning = struct {
         /// days from its opening; it stands on while a contract it backs
         /// runs (§E; decision F1).
         standing_lifetime_days: u32,
+        /// Most merc companies an offensive conflict's aggressor side hires
+        /// while it prepares, in NPC contracts per side over the conflict's
+        /// life (`merc_contracts.runDaily`; docs/p5d-conflict-world-design.md
+        /// §D, decision R11b-D3). The player's contracts never count.
+        npc_hires_per_side: u8,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

@@ -351,39 +351,42 @@ pub const ForeignOutfitForTest = struct {
 /// Another outfit's contracts for tests that prove the player's contract
 /// rules, stops, views and commands pass them by (ARCHITECTURE.md §5
 /// "Ownership"; `GameState.contractOwnedByPlayer`), built in memory under
-/// the next contract ids. They stand on the root company forces
-/// (`rivals.mercCompanyForce`) of the second and third merc companies, so
-/// the position rules, which see every outfit's contracts, leave the first
-/// company's `ForeignOutfitForTest` holdings where they are. Each is on the
-/// world and conflict side given (a player contract's) and in a state a
-/// player contract rule acts on:
+/// the next contract ids in the shape a merc company's hire makes
+/// (`contract_control.hireMercCompany`): posted by no board, with no arc,
+/// operation, actor, rival, officer arc or situation. They stand on the
+/// root company forces (`rivals.mercCompanyForce`) of the second and third
+/// merc companies, so the position rules, which see every outfit's
+/// contracts, leave the first company's `ForeignOutfitForTest` holdings
+/// where they are. Each is on the world and conflict side given (a player
+/// contract's) and in a state a player contract rule acts on:
 /// - `transit`, on the third company: an opposed raid arriving tomorrow
 ///   (arrival, interdiction, the payday projection);
 /// - `active`, on the second: an opposed raid on station with no
 ///   engagement scheduled, far below its committed strength, its attrition
-///   objective met, an arc with a committed non-combat operation, employer
-///   support terms, a monthly net and a term ending inside a month
-///   (scheduling, events, effectiveness, operations, arc clocks, command
+///   objective met, employer support terms, a monthly net and a term ending
+///   in `active_term_days` (scheduling, events, effectiveness, command
 ///   capacity, the contract-world board, payday, end of term, warnings);
 /// - `closed`, on the second: a completed tour with victory points (the
 ///   rating, history and worked worlds).
+/// In play, the NPC owners (`merc_contracts.runDaily`) move them: the one in
+/// transit arrives tomorrow, and the active one completes at its end day and
+/// its company starts home.
 pub const ForeignContractsForTest = struct {
     pub const Which = enum { transit, active, closed };
     const count = @typeInfo(Which).@"enum".fields.len;
+    /// Days from insertion to the active contract's end day.
+    pub const active_term_days: u32 = 20;
 
     ids: [count]types.ContractId,
-    operation: types.OperationId,
 
     /// Take the fixture's ids from the counters without inserting anything,
     /// so a twin advances its counters exactly as `insert` does.
     pub fn reserve(gs: *GameState) ForeignContractsForTest {
         const first = gs.next_contract_id;
         gs.next_contract_id += count;
-        const operation: types.OperationId = @enumFromInt(gs.next_operation_id);
-        gs.next_operation_id += 1;
         var ids: [count]types.ContractId = undefined;
         for (&ids, 0..) |*id_out, i| id_out.* = @enumFromInt(first + @as(u32, @intCast(i)));
-        return .{ .ids = ids, .operation = operation };
+        return .{ .ids = ids };
     }
 
     pub fn id(self: ForeignContractsForTest, which: Which) types.ContractId {
@@ -413,13 +416,11 @@ pub const ForeignContractsForTest = struct {
                     c.status = .active;
                     c.assigned_company = second;
                     c.start_day = day;
-                    c.end_day = day + 20;
+                    c.end_day = day + active_term_days;
                     c.objective = .attrition;
                     c.committed_bv = 100_000_000;
                     c.enemy_pool_bv = 100;
                     c.enemy_pool_remaining = 10;
-                    c.arc_key = "enemy_supply_network";
-                    try c.operations.append(alloc, .{ .id = fx.operation, .template_key = "map_supply_routes", .state = .committed, .opened_day = 0, .committed_day = 0 });
                 },
                 .closed => {
                     c.status = .completed;
@@ -798,6 +799,46 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
     return view;
 }
 
+/// `fc`'s contracts in `gs` on day `today`, moved from the shape `inserted`
+/// held on day `start` by the NPC owners alone (`merc_contracts.runDaily`):
+/// the one in transit on station from `start + 1` for its term, its company
+/// on its world; the active one completed on its end day, its company on
+/// the road home by the recall travel rule (`contract_control.returnDays`
+/// from that world), or home once that road ends by `today`; the closed one
+/// as it went in. The window ends inside the arrived one's term.
+pub fn expectForeignContractsEvolvedForTest(gs: *GameState, fc: ForeignContractsForTest, inserted: [3]contract_mod.Contract, start: u32, today: u32) !void {
+    const contract_control = @import("contract_control.zig");
+    const digest = @import("digest.zig");
+    const arrived = gs.contracts.get(fc.id(.transit)).?;
+    const term_end = start + 1 + contract_mod.termDays(inserted[0].terms.length_months);
+    try std.testing.expect(term_end > today);
+    try std.testing.expectEqual(contract_mod.ContractStatus.active, arrived.status);
+    try std.testing.expectEqual(@as(?u32, start + 1), arrived.start_day);
+    try std.testing.expectEqual(@as(?u32, term_end), arrived.end_day);
+    try std.testing.expectEqualStrings(arrived.planet_key, gs.force(arrived.assigned_company).?.location_planet.?);
+    const released = gs.contracts.get(fc.id(.active)).?;
+    try std.testing.expectEqual(contract_mod.ContractStatus.completed, released.status);
+    const company = gs.force(released.assigned_company).?;
+    const home_day = inserted[1].end_day.? + contract_control.returnDays(gs, released.assigned_company, released.planet_key).?;
+    try std.testing.expectEqual(if (today >= home_day) null else @as(?u32, home_day), company.return_eta_day);
+    try std.testing.expectEqual(@as(?[]const u8, null), company.location_planet);
+    var closed_then = std.hash.Wyhash.init(0);
+    var closed_now = std.hash.Wyhash.init(0);
+    digest.update(&closed_then, inserted[2]);
+    digest.update(&closed_now, gs.contracts.get(fc.id(.closed)).?);
+    try std.testing.expectEqual(closed_then.final(), closed_now.final());
+}
+
+/// Hold every merc company back from hire until `day`: its ready day
+/// (`merc_contracts.hireCandidate`) is no earlier. For twins whose merc
+/// companies differ in what a hire reads (strength, payroll, commitment) and
+/// so would hire different companies on different days; held alike, neither
+/// twin hires before `day` and the hires' `.politics` draws and contract
+/// ids agree.
+pub fn holdHiresForTest(gs: *GameState, day: u32) void {
+    for (gs.merc_companies.values()) |*company| company.ready_day = @max(company.ready_day, day);
+}
+
 /// Twin campaigns on one seed, founded with a company of the player's
 /// (deployed on a raid whose engagements fall due when `deployed`): twin A
 /// holds another outfit's entities (`ForeignOutfitForTest`) beside the
@@ -820,11 +861,17 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 /// the books (no turnover) and the trainee's program unchanged. NPC policy
 /// may heal its wounded. A also holds another outfit's contracts
 /// (`ForeignContractsForTest`) on the player's contract world and conflict
-/// side (galatea, unbacked, at home): they come out as they went in, and
-/// no ledger row, log line, decision, battle report or contract-world
-/// listing names them or their companies; the rating and the payday
-/// projection read as B's. As the player's systems see them
-/// (`playerProjectionForTest`) the twins agree.
+/// side (galatea, unbacked, at home): they change only by the NPC owners
+/// (`merc_contracts.runDaily`): the one in transit is on station from
+/// tomorrow for its term, the active one completed on its end day with its
+/// company sent home by the recall travel rule, the closed one as it went
+/// in; and no ledger row, log line, decision, battle report or
+/// contract-world listing names them or their companies; the rating and the
+/// payday projection read as B's. Both twins hold their merc companies back
+/// from hire for the window (`holdHiresForTest`): A's are committed and
+/// richer in people where B's are not, so they would hire differently, and
+/// NPC hires' isolation is `merc_contracts`' own twin. As the player's
+/// systems see them (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
@@ -845,10 +892,11 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     const held: contract_mod.Contract = if (a.contracts.get(player_contract)) |c| c else .{ .id = .none, .kind = .objective_raid, .employer_key = "LC", .enemy_key = "DC", .planet_key = "galatea", .terms = .{ .length_months = 3, .base_pay_month = 400_000 } };
     const fc = try ForeignContractsForTest.insert(a, held.planet_key, held.conflict_id, held.side);
     try std.testing.expectEqual(fc, ForeignContractsForTest.reserve(b));
-    const contracts_inserted = fc.hash(a);
-    const npc_companies = [_]types.ForceId{ a.contracts.get(fc.id(.transit)).?.assigned_company, a.contracts.get(fc.id(.active)).?.assigned_company };
+    const inserted_contracts = [_]contract_mod.Contract{ a.contracts.get(fc.id(.transit)).?, a.contracts.get(fc.id(.active)).?, a.contracts.get(fc.id(.closed)).? };
+    const npc_companies = [_]types.ForceId{ inserted_contracts[0].assigned_company, inserted_contracts[1].assigned_company };
     const training = a.person(fx.person(.trainee)).?.training;
     const start = a.clock.day_index;
+    for (&twins) |*g| holdHiresForTest(g, start + days + 1);
     var reports: usize = 0;
     var paydays: usize = 0;
     for (&twins) |*g| {
@@ -886,7 +934,8 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     digest.update(&base_a, base_without_funds);
     digest.update(&base_b, b.hqs.getPtr(fx.hq).?.*);
     try std.testing.expectEqual(base_b.final(), base_a.final());
-    try std.testing.expectEqual(contracts_inserted, fc.hash(a));
+    // The NPC owners alone moved the other outfit's contracts.
+    try expectForeignContractsEvolvedForTest(a, fc, inserted_contracts, start, start + days);
     for (a.ledger.transactions.items) |t| try std.testing.expect(!fc.holds(t.contract) and std.mem.indexOfScalar(types.ForceId, &npc_companies, t.company) == null);
     for (a.event_log.items) |e| try std.testing.expect(!fc.holds(e.contract) and std.mem.indexOfScalar(types.ForceId, &npc_companies, e.company) == null);
     for (a.event_queue.pending.items) |ev| try std.testing.expect(!fc.holds(ev.contract));
@@ -924,7 +973,10 @@ test "another outfit's units, forces, people and HQ are untouched and unseen whi
 /// (`playerProjectionForTest`) they agree: payroll, turnover, training,
 /// rest, shares, ranks, awards, morale, staffing, rating and the campaign
 /// log. The twins' merc crews are different people, so a `[medbay]`,
-/// `[medical]` or `[award]` line naming one would split the logs.
+/// `[medical]` or `[award]` line naming one would split the logs. Both hold
+/// their merc companies back from hire for the window
+/// (`holdHiresForTest`): a crewless company is under strength, so A's would
+/// hire on the month start a day before B's recrewed ones.
 fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
@@ -940,6 +992,7 @@ fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     try std.testing.expect(npc > 0);
     stripNpcCrewsForTest(&twins[1]);
     const start = twins[0].clock.day_index;
+    for (&twins) |*g| holdHiresForTest(g, start + days + 1);
     var paydays: usize = 0;
     var reports: usize = 0;
     for (&twins) |*g| {

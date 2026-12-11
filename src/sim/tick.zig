@@ -16,6 +16,7 @@ const contract_market = @import("contract_market.zig");
 const faction_surplus = @import("faction_surplus.zig");
 const black_market = @import("black_market.zig");
 const merc_lifecycle = @import("merc_lifecycle.zig");
+const merc_contracts = @import("merc_contracts.zig");
 const politics = @import("politics.zig");
 const maintenance = @import("maintenance.zig");
 const contract_events = @import("contract_events.zig");
@@ -639,13 +640,15 @@ fn runSupplyConsumption(gs: *GameState) !void {
 
 /// markets phase: hiring halls churn daily; the political world moves
 /// daily and schemes on the 1st (docs/p5d-conflict-world-design.md §K);
-/// the contract board posts and retires its positions daily, after the
-/// political world moves (§A posting cadence); site-market listings
-/// refresh on the 1st.
+/// the merc companies' contracts run and their hires are made
+/// (`merc_contracts.runDaily`, §K step 1) after the political world moves;
+/// the contract board posts and retires its positions daily, after both
+/// (§A posting cadence); site-market listings refresh on the 1st.
 fn runMarkets(gs: *GameState) !void {
     try artillery.syncMarkets(gs);
     try contract_market.churnCandidates(gs); // people move daily
     try politics.advanceWorld(gs);
+    try merc_contracts.runDaily(gs);
     try contract_market.refresh(gs);
     if (gs.clock.date.day != 1) return;
     try contract_market.refreshListings(gs);
@@ -659,23 +662,22 @@ fn runMarkets(gs: *GameState) !void {
 
 /// contract lifecycle: transit arrivals and completions, checked daily.
 /// The player's contracts only (`GameState.contractOwnedByPlayer`): another
-/// outfit's neither arrives nor ends by the player's rules here.
+/// outfit's arrives and ends in `merc_contracts.runDaily`, by the same
+/// arrival and completion cores (`contract_control.arrive`,
+/// `contract_control.closeCompleted`).
 fn runContracts(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
         if (!gs.contractOwnedByPlayer(c)) continue;
         switch (c.status) {
-            .transit => if (c.arrive_day != null and gs.clock.day_index >= c.arrive_day.?) {
-                c.status = .active;
-                c.start_day = gs.clock.day_index;
-                c.end_day = gs.clock.day_index + contract_mod.termDays(c.terms.length_months);
-                if (gs.force(c.assigned_company)) |f| f.location_planet = c.planet_key;
+            .transit => if (contract_control.arrivalDue(c, gs.clock.day_index)) {
+                contract_control.arrive(gs, c);
                 try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[{s}] company on station at {s} — contract active", .{ c.kind.label(), c.planet_key });
                 // The contract world's hull board opens on arrival.
                 try contract_market.refreshContractWorld(gs, c);
             },
-            .active => if (c.end_day != null and gs.clock.day_index >= c.end_day.?) {
+            .active => if (contract_control.termServed(c, gs.clock.day_index)) {
                 // End of term: resolve the arc finale if not yet selected (P4h).
                 // A collapse finale (ends_contract==true) immediately fails the contract.
                 if (c.arc_key.len > 0 and c.arc_finale_key.len == 0) {
@@ -1056,11 +1058,11 @@ test "the payday bills payroll and hull upkeep to each company, its contract onl
     // Bravo's row (home, so Bravo's alone) and the unassigned overhead.
     const Expected = struct { company: types.ForceId, contract: types.ContractId, amount: types.CBills };
     const charges = [_]struct { note: []const u8, total: types.CBills, rows: [2]Expected }{
-        .{ .note = "monthly payroll", .total = treasury.monthlyPayroll(&gs), .rows = .{
+        .{ .note = "monthly payroll", .total = treasury.monthlyPayroll(&gs, .player), .rows = .{
             .{ .company = alpha, .contract = cid, .amount = types.applyBp(treasury.companyMonthlyPayroll(&gs, alpha), mult) },
             .{ .company = bravo, .contract = .none, .amount = types.applyBp(gs.person(bravo_hand).?.monthlySalary(), mult) },
         } },
-        .{ .note = "hangar & hull upkeep", .total = treasury.monthlyHullUpkeep(&gs), .rows = .{
+        .{ .note = "hangar & hull upkeep", .total = treasury.monthlyHullUpkeep(&gs, .player), .rows = .{
             .{ .company = alpha, .contract = cid, .amount = alpha_hulls },
             .{ .company = bravo, .contract = .none, .amount = gs.unit(bravo_hull).?.monthlyBill() },
         } },

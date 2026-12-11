@@ -322,6 +322,18 @@ lower tiers stand in vehicles where they are short of meks. A company is not
 ready to take the field against you until its four lances are all meks. New
 companies that replace a folded one start at the bottom tier.
 
+Rival companies take the attacking side's work in a war while it is still
+being prepared: each house going to war hires one company that is ready, at
+strength, at home and not already committed, never one of its foes' or the
+defender's own house, the one that can get there soonest. A hired company
+travels to the world and home again the way yours do, arrives when your
+company would on the same route, and is paid by the same terms (an advance,
+a signing bonus less its share of the freight, then the monthly net while it
+is on station), all quietly: nothing reaches your log, ledger or news. A
+company that arrives too late is not hired. Its sheet on the Merc companies
+report shows where it is — on its way, on the contract's world, or home —
+and the contract it is on.
+
 Every rival company has a home world in its own house's space (a Periphery
 outfit's is a Periphery world), shown on the Merc companies report beside its
 name. It buys only within 60 light-years of that home: boards, contract

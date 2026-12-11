@@ -247,15 +247,17 @@ pub fn postAttributedCharge(
 
 // ------------------------------------------------------ monthly costs
 
-/// The hangar ledger (ARCH §9.8): every player hull bills, running or not.
-/// The payday, the employer's cost reckoning and the forecast all read it.
-pub fn monthlyHullUpkeep(gs: *GameState) types.CBills {
+/// The hangar ledger (ARCH §9.8): every hull of `outfit` bills, running or
+/// not, and the player's artillery carriers, which are the player's alone,
+/// bill with the player's. The payday, the employer's cost reckoning and
+/// the forecast all read it.
+pub fn monthlyHullUpkeep(gs: *GameState, outfit: types.Outfit) types.CBills {
     var total: types.CBills = 0;
     var it = gs.units.iterator();
-    while (it.next()) |entry| if (entry.value_ptr.ownedByPlayer()) {
+    while (it.next()) |entry| if (std.meta.eql(entry.value_ptr.outfit, outfit)) {
         total += entry.value_ptr.monthlyBill();
     };
-    total += artillery.monthlyCarry(gs);
+    if (outfit == .player) total += artillery.monthlyCarry(gs);
     return total;
 }
 
@@ -267,33 +269,39 @@ pub fn hullUpkeepSplit(alloc: std.mem.Allocator, gs: *GameState) !CompanySplit {
     var it = gs.units.iterator();
     while (it.next()) |entry| if (entry.value_ptr.ownedByPlayer()) addToBucket(buckets, gs.companyOf(entry.value_ptr.force), entry.value_ptr.monthlyBill());
     for (buckets) |*b| b.amount += artillery.companyMonthlyCarry(gs, b.company);
-    return .{ .raw_total = monthlyHullUpkeep(gs), .per_company = buckets };
+    return .{ .raw_total = monthlyHullUpkeep(gs, .player), .per_company = buckets };
 }
 
-/// Sum of monthly salaries for everyone on the books (active or wounded),
-/// after the paymaster's discount if the commander has one.
-pub fn monthlyPayroll(gs: *GameState) types.CBills {
-    return types.applyBp(monthlySalaries(gs), commander_mod.costMultBp(gs.commander, .payroll));
+/// Sum of monthly salaries for everyone of `outfit` on the books (active or
+/// wounded); the player's after the paymaster's discount if the commander
+/// has one, which is the player's alone, and another outfit's at the full
+/// rate (docs/p5d-conflict-world-design.md R11b-D2).
+pub fn monthlyPayroll(gs: *GameState, outfit: types.Outfit) types.CBills {
+    const salaries = monthlySalaries(gs, outfit);
+    if (outfit != .player) return salaries;
+    return types.applyBp(salaries, commander_mod.costMultBp(gs.commander, .payroll));
 }
 
-/// Sum of monthly salaries for everyone on the books, before any discount.
-fn monthlySalaries(gs: *GameState) types.CBills {
+/// Sum of monthly salaries for everyone of `outfit` on the books, before
+/// any discount.
+fn monthlySalaries(gs: *GameState, outfit: types.Outfit) types.CBills {
     var total: types.CBills = 0;
     var it = gs.people.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
-        if (p.ownedByPlayer() and p.isOnBooks()) total += p.monthlySalary();
+        if (std.meta.eql(p.outfit, outfit) and p.isOnBooks()) total += p.monthlySalary();
     }
     return total;
 }
 
 /// Payroll split by company before the paymaster's discount: each
 /// company's `companyMonthlyPayroll`; staff outside every company are
-/// overhead. With that discount applied the whole is `monthlyPayroll`.
+/// overhead. With that discount applied the whole is the player's
+/// `monthlyPayroll`.
 pub fn payrollSplit(alloc: std.mem.Allocator, gs: *GameState) !CompanySplit {
     const buckets = try companyBuckets(alloc, gs);
     for (buckets) |*b| b.amount = companyMonthlyPayroll(gs, b.company);
-    return .{ .raw_total = monthlySalaries(gs), .per_company = buckets };
+    return .{ .raw_total = monthlySalaries(gs, .player), .per_company = buckets };
 }
 
 /// Monthly payroll for everyone assigned under one company's subtree.
@@ -561,7 +569,7 @@ test "the payday split owners bill each company its own staff and hulls" {
     try std.testing.expectEqual(CompanyAmount{ .company = fx.deployed, .amount = gs.person(hand).?.monthlySalary() }, payroll.per_company[0]);
     try std.testing.expectEqual(CompanyAmount{ .company = fx.home, .amount = 0 }, payroll.per_company[1]);
     const hulls = try hullUpkeepSplit(arena.allocator(), &gs);
-    try std.testing.expectEqual(monthlyHullUpkeep(&gs), hulls.raw_total);
+    try std.testing.expectEqual(monthlyHullUpkeep(&gs, .player), hulls.raw_total);
     try std.testing.expectEqual(gs.unit(hull).?.monthlyBill(), hulls.per_company[0].amount);
     try std.testing.expectEqual(@as(types.CBills, 0), hulls.per_company[1].amount);
 }

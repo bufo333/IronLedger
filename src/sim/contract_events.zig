@@ -1537,10 +1537,10 @@ test "a prisoner can be ransomed, released for standing, or recruited on a loyal
     try std.testing.expect(joined and refused);
     // Prisoners are not paid but do eat.
     const heads_before = toe.companyHeadcount(&gs, co);
-    const payroll_before = treasury.monthlyPayroll(&gs);
+    const payroll_before = treasury.monthlyPayroll(&gs, .player);
     _ = try mk.captive(&gs, co);
     try std.testing.expectEqual(heads_before + 1, toe.companyHeadcount(&gs, co));
-    try std.testing.expectEqual(payroll_before, treasury.monthlyPayroll(&gs));
+    try std.testing.expectEqual(payroll_before, treasury.monthlyPayroll(&gs, .player));
 }
 
 test "a weekly decision cools down, and the same answer three times becomes a standing order" {

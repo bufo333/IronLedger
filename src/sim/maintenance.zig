@@ -158,17 +158,18 @@ pub fn weeklyConsumables(u: *const unit_mod.Unit) types.CBills {
     return @divTrunc(u.purchase_price, tuning.maintenance.consumables_divisor);
 }
 
-/// Expected monthly maintenance consumables across the outfit (52 weeks
-/// over 12 months), for the employer's per-company cost.
-pub fn monthlyConsumablesEstimate(gs: *GameState) types.CBills {
+/// Expected monthly maintenance consumables across `outfit` (52 weeks over
+/// 12 months), for the employer's per-company cost: its hulls in service,
+/// and for the player its artillery, which is the player's alone.
+pub fn monthlyConsumablesEstimate(gs: *GameState, outfit: types.Outfit) types.CBills {
     var total: types.CBills = 0;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or u.status == .mothballed or u.kind == .infantry) continue;
+        if (!std.meta.eql(u.outfit, outfit) or u.status == .mothballed or u.kind == .infantry) continue;
         total += weeklyConsumables(u);
     }
-    total += artillery_service.weeklyConsumablesTotal(gs);
+    if (outfit == .player) total += artillery_service.weeklyConsumablesTotal(gs);
     return @divTrunc(total * 52, 12);
 }
 

@@ -278,7 +278,7 @@ pub fn status(alloc: Alloc, gs: *GameState) !Status {
         .outfit_name = .{ .raw = gs.outfit_name },
         .funds = try money(alloc, gs.funds),
         .funds_cbills = gs.funds,
-        .payroll = try money(alloc, treasury.monthlyPayroll(gs)),
+        .payroll = try money(alloc, treasury.monthlyPayroll(gs, .player)),
         .bankrupt = gs.bankrupt,
         .saved = gs.campaign_id != 0,
         .offers = gs.contract_offers.items.len,
@@ -1618,9 +1618,9 @@ pub fn ledger(alloc: Alloc, gs: *GameState, selected: state_mod.Treasury, period
     });
     try extras.append(alloc, "");
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "next payday d{d} (estimate)", .{treasury.nextPayday(gs)}));
-    const payroll = treasury.monthlyPayroll(gs);
+    const payroll = treasury.monthlyPayroll(gs, .player);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  payroll        {s: >14}", .{try money(alloc, -payroll)}));
-    const hull_upkeep = treasury.monthlyHullUpkeep(gs);
+    const hull_upkeep = treasury.monthlyHullUpkeep(gs, .player);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  hull upkeep    {s: >14}", .{try money(alloc, -hull_upkeep)}));
     var upkeep: types.CBills = 0;
     var hit = gs.hqs.iterator();
@@ -5937,14 +5937,14 @@ test "the hangar names a hull the enemy holds — a claim, not an asset" {
         unreachable;
     };
     const owned_before = gs.units.count();
-    const billed_before = treasury.monthlyHullUpkeep(&gs);
+    const billed_before = treasury.monthlyHullUpkeep(&gs, .player);
     try held_hulls_m.holdUnit(&gs, taken, "DC", @enumFromInt(7));
 
     // Off the books: gone from `units`, gone from its lance, billing
     // nothing — the whole point of holding rather than keeping.
     try std.testing.expectEqual(owned_before - 1, gs.units.count());
     try std.testing.expect(gs.unit(taken) == null);
-    try std.testing.expect(treasury.monthlyHullUpkeep(&gs) < billed_before);
+    try std.testing.expect(treasury.monthlyHullUpkeep(&gs, .player) < billed_before);
     try std.testing.expect(gs.heldHull(taken) != null);
 
     // But the portfolio still names it, ranked nowhere and costing nothing.
@@ -7160,14 +7160,18 @@ pub fn crewStateText(seated: ?*const person_mod.Person, today: u32) []const u8 {
 }
 
 /// Detail sheet for one merc company: identity, base (its base HQ's world),
-/// current world and ready day (`rivals.mercCompanyReadyOn`), lifecycle,
-/// treasury (its base HQ's funds), strength (crewed fieldable BV, tagged
-/// `(under strength)` by `rivals.mercCompanyBelowLine`), hull roster with
-/// each unit's crew and its state (`crewStateText`), and linked rival
-/// standing when present.
+/// current world (`rivals.mercCompanyCurrentWorld`: the destination en
+/// route, the contract's world on station, its base on the road home or at
+/// home), its running contract when it is out on one (world, employer,
+/// side, and the arrival day en route or the end day on station;
+/// docs/p5d-conflict-world-design.md §L10, R11b-D9) and ready day
+/// (`rivals.mercCompanyReadyOn`), lifecycle, treasury (its base HQ's funds),
+/// strength (crewed fieldable BV, tagged `(under strength)` by
+/// `rivals.mercCompanyBelowLine`), hull roster with each unit's crew and its
+/// state (`crewStateText`), and linked rival standing when present.
 /// Returns markup lines suitable for a scrolling sheet modal. `CorruptSave`
-/// for a company with no base HQ or a base or current world that names no
-/// world.
+/// for a company with no base HQ or root force, or a base, current or
+/// contract world that names no world.
 pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) ![]const []const u8 {
     const mc = gs.merc_companies.getPtr(id) orelse return &.{};
     const today = gs.clock.day_index;
@@ -7182,6 +7186,7 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     const location = try rivals_m.mercCompanyCurrentWorld(gs, id);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  base        {s}", .{(try rivals_m.mercCompanyBaseWorld(gs, id)).name}));
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  location    {s}", .{location.name}));
+    if (try mercCompanyContractLine(alloc, gs, id)) |line| try lines.append(alloc, line);
     const ready: []const u8 = if (rivals_m.mercCompanyReadyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.ready_day, today);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  ready       {s}", .{ready}));
     try lines.append(alloc, "");
@@ -7218,6 +7223,22 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     }
     try lines.append(alloc, "");
     return lines.toOwnedSlice(alloc);
+}
+
+/// The merc company sheet's contract line: the contract its root company
+/// force is out on (`posture.companyPosture`), its world, employer and
+/// side, with the arrival day en route or the end day on station; null
+/// when it is out on none. `CorruptSave` for a contract world that names no
+/// world or a running contract without its day.
+fn mercCompanyContractLine(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) !?[]const u8 {
+    const root = rivals_m.mercCompanyForce(gs, id) orelse return null;
+    const c, const when = switch (posture.companyPosture(gs, root)) {
+        .en_route => |c| .{ c, try std.fmt.allocPrint(alloc, "en route, arrives {s}", .{try clock_mod.etaText(alloc, c.arrive_day orelse return error.CorruptSave, gs.clock.day_index)}) },
+        .deployed => |c| .{ c, try std.fmt.allocPrint(alloc, "on station until {s}", .{try clock_mod.etaText(alloc, c.end_day orelse return error.CorruptSave, gs.clock.day_index)}) },
+        .home, .returning, .idle_afield => return null,
+    };
+    const world = planet_mod.find(c.planet_key) orelse return error.CorruptSave;
+    return try std.fmt.allocPrint(alloc, "  contract    {s}  for {s}  {s}  {s}", .{ world.name, c.employer_key, c.side.label(), when });
 }
 
 test "leaderboard: row per company, sorted by its base HQ's cash desc, active/dissolved tags, hull count" {
@@ -7400,6 +7421,117 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready d
     base.outfit = .player;
     try std.testing.expectError(error.CorruptSave, leaderboard(a, &gs));
     try std.testing.expectError(error.CorruptSave, mercCompanyDetail(a, &gs, id));
+}
+
+test "a merc company's sheet stands it at its destination en route, the contract's world on station and its base on the road home and at home, with a contract line only while one runs, and changes no other sheet or leaderboard column" {
+    // docs/p5d-conflict-world-design.md §L10; decisions R11b-D9, P5.
+    const merc_contracts = @import("merc_contracts.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87201 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const other = for (gs.merc_companies.keys()) |company| {
+        if (company != first) break company;
+    } else return error.TestUnexpectedResult;
+    const root = rivals_m.mercCompanyForce(&gs, first).?;
+    const base = (try rivals_m.mercCompanyBaseWorld(&gs, first)).name;
+    const has = struct {
+        fn line(all: []const []const u8, want: []const u8) bool {
+            for (all) |l| if (std.mem.indexOf(u8, l, want) != null) return true;
+            return false;
+        }
+        fn contractLine(all: []const []const u8) bool {
+            return line(all, "  contract    ");
+        }
+    };
+    const home = try mercCompanyDetail(a, &gs, first);
+    try std.testing.expect(has.line(home, try std.fmt.allocPrint(a, "location    {s}", .{base})));
+    try std.testing.expect(!has.contractLine(home));
+    const other_before = try mercCompanyDetail(a, &gs, other);
+    const board_before = try leaderboard(a, &gs);
+
+    const cid = try contract_control.hireMercCompany(&gs, id, root);
+    const c = gs.contracts.getPtr(cid).?;
+    const world = planet_mod.find(c.planet_key).?.name;
+    const en_route = try mercCompanyDetail(a, &gs, first);
+    try std.testing.expect(has.line(en_route, try std.fmt.allocPrint(a, "location    {s}", .{world})));
+    try std.testing.expect(has.line(en_route, try std.fmt.allocPrint(a, "  contract    {s}  for {s}  aggressor  en route, arrives {s}", .{ world, c.employer_key, try clock_mod.etaText(a, c.arrive_day.?, gs.clock.day_index) })));
+    // Another company's sheet, and every leaderboard row but the hired
+    // company's cash, read as before.
+    const other_after = try mercCompanyDetail(a, &gs, other);
+    try std.testing.expectEqual(other_before.len, other_after.len);
+    for (other_before, other_after) |was, now| try std.testing.expectEqualStrings(was, now);
+    const board_after = try leaderboard(a, &gs);
+    try std.testing.expectEqual(board_before.len, board_after.len);
+    for (board_before) |was| {
+        const now = for (board_after) |row| {
+            if (row.id == was.id) break row;
+        } else return error.TestUnexpectedResult;
+        for (leaderboard_cols, was.cells, now.cells) |col, x, y| if (!std.mem.eql(u8, col.name, "cbills") or was.id != first) try std.testing.expectEqualStrings(x, y);
+    }
+
+    gs.clock.day_index = c.arrive_day.?;
+    contract_control.arrive(&gs, c);
+    const on_station = try mercCompanyDetail(a, &gs, first);
+    try std.testing.expect(has.line(on_station, try std.fmt.allocPrint(a, "location    {s}", .{world})));
+    try std.testing.expect(has.line(on_station, try std.fmt.allocPrint(a, "aggressor  on station until {s}", .{try clock_mod.etaText(a, c.end_day.?, gs.clock.day_index)})));
+
+    const days = contract_control.returnDays(&gs, root, c.planet_key).?;
+    contract_control.closeCompleted(&gs, c);
+    contract_control.startHome(&gs, root, days);
+    const returning = try mercCompanyDetail(a, &gs, first);
+    try std.testing.expect(has.line(returning, try std.fmt.allocPrint(a, "location    {s}", .{base})));
+    try std.testing.expect(!has.contractLine(returning));
+    contract_control.reachHome(gs.force(root).?);
+    const back = try mercCompanyDetail(a, &gs, first);
+    try std.testing.expect(has.line(back, try std.fmt.allocPrint(a, "location    {s}", .{base})));
+    try std.testing.expect(!has.contractLine(back));
+}
+
+test "a fixed-seed run whose merc companies are hired shows no NPC contract in any player contract view, stop, ledger row or log line" {
+    // ARCHITECTURE.md §5 "Ownership"; decision R11b-D9: an NPC contract
+    // reaches no player surface but its company's sheet.
+    const commands = @import("commands.zig");
+    const tick = @import("tick.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87202 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    _ = try commands.execute(&gs, .{ .new_company = "Alpha" });
+    const npc = struct {
+        fn is(g: *GameState, id: types.ContractId) bool {
+            const k = g.contracts.getPtr(id) orelse return false;
+            return !g.contractOwnedByPlayer(k);
+        }
+    };
+    var npc_seen = false;
+    while (gs.clock.day_index < 100) {
+        try tick.clearHolds(&gs);
+        const watch = try checklist.watchDay(a, &gs);
+        _ = try commands.execute(&gs, .advance_day);
+        if (checklist.advanceStop(&gs, &watch)) |stop| try std.testing.expect(!npc.is(&gs, stop.contract));
+        for (gs.contracts.values()) |*k| npc_seen = npc_seen or !gs.contractOwnedByPlayer(k);
+    }
+    try std.testing.expect(npc_seen);
+    for (gs.ledger.transactions.items) |t| try std.testing.expect(!npc.is(&gs, t.contract));
+    for (gs.event_log.items) |e| try std.testing.expect(!npc.is(&gs, e.contract));
+    for (gs.event_queue.pending.items) |ev| try std.testing.expect(!npc.is(&gs, ev.contract));
+    const view = try contracts(a, &gs, gs.seat());
+    for (view.active) |row| {
+        try std.testing.expect(!npc.is(&gs, row.id));
+        try std.testing.expect(gs.forceOutfit(row.company) == .player);
+    }
+    for (view.board) |row| try std.testing.expect(!npc.is(&gs, row.id));
+    for (try contractHistory(a, &gs)) |row| try std.testing.expect(!npc.is(&gs, row.id));
+    for (gs.contracts.values()) |*k| if (!gs.contractOwnedByPlayer(k)) {
+        try std.testing.expectEqual(@as(?[]const u8, null), try acceptedLine(a, &gs, k.id));
+        try std.testing.expectEqual(@as(usize, 0), (try contractOperations(a, &gs, k.id)).rows.len);
+    };
 }
 
 test "the merc company sheet lists each unit's crew and state, and the leaderboard and sheet read crewed strength, under strength tagged" {
@@ -8257,7 +8389,7 @@ pub fn payrollLine(alloc: Alloc, gs: *GameState) ![]const u8 {
     for (gs.people.values()) |*p| if (p.ownedByPlayer()) {
         roster += 1;
     };
-    return try std.fmt.allocPrint(alloc, "Roster {d} | payroll {s}/mo | hull upkeep {s}/mo", .{ roster, try money(alloc, treasury.monthlyPayroll(gs)), try money(alloc, treasury.monthlyHullUpkeep(gs)) });
+    return try std.fmt.allocPrint(alloc, "Roster {d} | payroll {s}/mo | hull upkeep {s}/mo", .{ roster, try money(alloc, treasury.monthlyPayroll(gs, .player)), try money(alloc, treasury.monthlyHullUpkeep(gs, .player)) });
 }
 
 /// The hangar in one line: quality spread, broken slots, structure spares.
@@ -13466,7 +13598,10 @@ test "every player contract view reads the same with another outfit's contracts 
     };
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const ids = [_]Ctx{ .{ .contract = player_contract, .operation = fc.operation }, .{ .contract = fc.id(.transit), .operation = fc.operation }, .{ .contract = fc.id(.active), .operation = fc.operation }, .{ .contract = fc.id(.closed), .operation = fc.operation } };
+    // The operation id is one of the player's own contract's, when it has
+    // one: a merc company's contract holds none.
+    const operation: types.OperationId = if (held.operations.items.len > 0) held.operations.items[0].id else .none;
+    const ids = [_]Ctx{ .{ .contract = player_contract, .operation = operation }, .{ .contract = fc.id(.transit), .operation = operation }, .{ .contract = fc.id(.active), .operation = operation }, .{ .contract = fc.id(.closed), .operation = operation } };
     inline for (views, 0..) |view, i| for (ids, 0..) |ctx, j| {
         errdefer std.debug.print("view {d}, ids {d}\n", .{ i, j });
         const with_foreign = view.run(arena.allocator(), a, ctx);

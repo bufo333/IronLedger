@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 86, the current store and campaign format. Schema
+-- Matches schema_version 87, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84 or v85 store reaches 86 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85 or v86 store reaches 87 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -15,10 +15,12 @@
 -- company's base HQ and staffs it and rebuilds `merc_company`, v83 → v84
 -- drops `merc_hull_arrival`, v84 → v85 changes no table and lets a merc
 -- company's base HQ hold `stock` and its own `bay_job` rows, v85 → v86
--- changes no table and lets a `part_order` name a merc company's base HQ;
--- see each at its table). Older and newer formats are refused before
--- persistent mutation under docs/engineering-contract.md rule 51; only
--- empty stores initialize schema 86.
+-- changes no table and lets a `part_order` name a merc company's base HQ,
+-- v86 → v87 changes no table and lets a `contract` name a merc company's
+-- root company force, its hire; see each at its table). Older and newer
+-- formats are refused before persistent mutation under
+-- docs/engineering-contract.md rule 51; only empty stores initialize
+-- schema 87.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -509,7 +511,12 @@ CREATE TABLE hq_link (
 
 ---------------------------------------------------------------- contracts
 
--- Contracts and the current offers (is_offer = 1) share this table.
+-- Contracts and the current offers (is_offer = 1) share this table. From
+-- schema 87 a contract (never an offer) may name a merc company's root
+-- company force: its hire (docs/p5d-conflict-world-design.md R11b), with
+-- offer_hq 0, a backing conflict_id, no arc and no operation, actor, rival,
+-- officer arc or situation rows. The v86 → v87 migration changes no row and
+-- refuses a v86 store holding a contract or offer on a merc company's force.
 CREATE TABLE contract (
     cid             INTEGER NOT NULL,
     is_offer        INTEGER NOT NULL CHECK (is_offer IN (0,1)),    -- bool

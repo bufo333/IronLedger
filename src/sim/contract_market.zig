@@ -142,7 +142,9 @@ fn sidePosted(gs: *const GameState, offers: []const contract.Contract, hq: types
 /// The kinds of position a side of conflict `c` posts (decisions D3, F3):
 /// a standing conflict's and an offensive aggressor's from its template's
 /// `position_kinds`, an offensive defender's `political_event.defender_kinds`.
-fn sideKinds(c: *const conflict_mod.Conflict, side: contract.ConflictSide) error{CorruptSave}![]const contract.ContractKind {
+/// The board and an NPC hire read it. `CorruptSave` for a template the table
+/// does not hold.
+pub fn sideKinds(c: *const conflict_mod.Conflict, side: contract.ConflictSide) error{CorruptSave}![]const contract.ContractKind {
     const row = political_event.find(c.template_key) orelse return error.CorruptSave;
     if (c.family == .offensive and side == .defender) return &political_event.defender_kinds;
     return row.position_kinds;
@@ -221,12 +223,10 @@ fn preparePosting(gs: *GameState) !Posting {
     errdefer posted.deinit(scratch);
     var rng = gs.rng;
     if (gs.seat() != .none) {
-        // Employers price off what fielding ONE company costs per month —
-        // payroll, hulls and expected maintenance consumables, spread over
-        // the combat companies on the books. A contract hires one company;
-        // pricing it off the whole outfit would pay every company for all
-        // of them at once.
-        const base = types.applyBp(@max(perCompanyOpsCost(gs), tuning.market.min_ops_cost), types.applyBp(market_margin_bp, gs.diff().contract_pay_bp)); // difficulty
+        // Employers price off what fielding ONE company costs per month
+        // (`companyOpsCost`), with the market margin and the difficulty's
+        // pay multiplier, which is the player's alone.
+        const base = types.applyBp(companyOpsCost(gs, .player), types.applyBp(market_margin_bp, gs.diff().contract_pay_bp));
         // The Dragoons rating sets how many come calling, who, and at what pay.
         const rating_idx = try rating.currentIndex(gs);
         for (gs.hqs.values()) |*h| if (h.ownedByPlayer()) {
@@ -303,17 +303,19 @@ fn postBoard(gs: *GameState, rng: *rng_mod.Rng, hq_id: types.HqId, base: types.C
                     try kinds.append(scratch, kind);
                 }
                 if (kinds.items.len == 0) break;
-                const kind = kinds.items[rng.random(.market).uintLessThan(usize, kinds.items.len)]; // uniform pick among the side's open kinds
-                const offer = positionTerms(gs, rng, .{
+                const kind = drawPositionKind(rng, .market, kinds.items);
+                const offer = positionTerms(rng, .market, .{
                     .kind = kind,
                     .employer_key = employer,
                     .enemy_key = enemy_key,
                     .world = world,
-                    .seen = seen,
+                    .beachhead = seen == .beachhead,
                     .dist_ly = dist,
                     .hq = hq_id,
                     .base = base,
-                    .rating_idx = rating_idx,
+                    .rating_pay_bp = rating.payBp(rating_idx),
+                    .employer_cooling = gs.factionCooling(employer),
+                    .employer_standing = gs.standing(employer),
                     .opposition = opposition,
                     .conflict_id = c.id,
                     .side = side,
@@ -390,16 +392,28 @@ pub fn worldForTest(gs: *GameState) !types.ConflictId {
 /// catch-all pirate bucket (docs/p5d-conflict-world-design.md §E).
 const catch_all_enemy_key = "PER";
 
-const PositionSpec = struct {
+/// One position to price (`positionTerms`): what it is, where, for whom,
+/// and the hiring outfit's standing with the employer.
+pub const PositionSpec = struct {
     kind: contract.ContractKind,
     employer_key: []const u8,
     enemy_key: []const u8,
     world: *const planet.Planet,
-    seen: market.OfferVisibility,
+    /// The world lies in the posting board's beachhead band
+    /// (`market.visibilityFor`), whose employers pay a premium.
+    beachhead: bool,
     dist_ly: u32,
+    /// The posting board; `.none` for a position no board posts.
     hq: types.HqId,
+    /// The month's pay base before the position's multipliers.
     base: types.CBills,
-    rating_idx: u8,
+    /// The hiring outfit's rating pay multiplier (`rating.payBp`).
+    rating_pay_bp: types.Bp,
+    /// The employer cools on the hiring outfit after a breach
+    /// (`GameState.factionCooling`).
+    employer_cooling: bool,
+    /// The hiring outfit's standing with the employer (`GameState.standing`).
+    employer_standing: i32,
     opposition: ?conflict_mod.Force,
     conflict_id: types.ConflictId,
     side: contract.ConflictSide,
@@ -408,29 +422,41 @@ const PositionSpec = struct {
     id: types.ContractId,
 };
 
-/// One position's terms, drawn on `rng`'s `.market` in their existing
-/// order (length, cooling, standing, command rights, then the remaining
-/// terms); null when a cooling or shunning employer passes on it. Its
-/// strings are static table memory.
-fn positionTerms(gs: *GameState, rng: *rng_mod.Rng, spec: PositionSpec) ?contract.Contract {
+/// The kind of a position, one uniform draw on `stream` among `kinds`
+/// (decisions D3, F3): the board's among a side's kinds that keep it under
+/// its caps, an NPC hire's among the side's kinds (`sideKinds`). `kinds` is
+/// not empty.
+pub fn drawPositionKind(rng: *rng_mod.Rng, stream: rng_mod.Stream, kinds: []const contract.ContractKind) contract.ContractKind {
+    return kinds[rng.random(stream).uintLessThan(usize, kinds.len)];
+}
+
+/// One position's terms (CamOps payment terms; ARCH §9.2), drawn on
+/// `stream` in their fixed order: length, a cooling employer's coin, a
+/// shunning employer's coin, command rights, then the remaining terms; null
+/// when a cooling or shunning employer passes on it. The hiring outfit's
+/// relations come in `spec`, so the rule reads no campaign state: the
+/// player's board passes `.market` and the player's, an NPC hire `.politics`
+/// and neutral ones (docs/p5d-conflict-world-design.md R11b-D2). Its
+/// strings are `spec`'s.
+pub fn positionTerms(rng: *rng_mod.Rng, stream: rng_mod.Stream, spec: PositionSpec) ?contract.Contract {
     const kind = spec.kind;
-    const length_variance: i32 = @as(i32, rng.roll2d6(.market)) - 7;
+    const length_variance: i32 = @as(i32, rng.roll2d6(stream)) - 7;
     const length: u8 = @intCast(std.math.clamp(@as(i32, kind.baseLengthMonths()) + length_variance, 2, 30));
     // Beachhead employers pay a premium — nobody else will go.
-    var pay = contract.monthlyPayment(spec.base, kind, employerMultBp(spec.employer_key), rating.payBp(spec.rating_idx));
-    if (spec.seen == .beachhead) pay = types.applyBp(pay, tuning.market.beachhead_pay_bp);
+    var pay = contract.monthlyPayment(spec.base, kind, employerMultBp(spec.employer_key), spec.rating_pay_bp);
+    if (spec.beachhead) pay = types.applyBp(pay, tuning.market.beachhead_pay_bp);
     // A cooling employer (after a breach): half the offers, 70% pay.
-    if (gs.factionCooling(spec.employer_key)) {
-        if (rng.random(.market).boolean()) return null; // TUNE: project-chosen "half the offers" odds
+    if (spec.employer_cooling) {
+        if (rng.random(stream).boolean()) return null; // TUNE: project-chosen "half the offers" odds
         pay = types.applyBp(pay, tuning.market.cooling_pay_bp);
     }
     // Standing: a house that thinks well of you pays more and one that
     // doesn't shuns you like a cooling employer.
-    const standing = gs.standing(spec.employer_key);
-    if (standing <= -tuning.contract.standing_shun_depth and rng.random(.market).boolean()) return null; // TUNE: project-chosen "half the offers" odds
+    const standing = spec.employer_standing;
+    if (standing <= -tuning.contract.standing_shun_depth and rng.random(stream).boolean()) return null; // TUNE: project-chosen "half the offers" odds
     pay = types.applyBp(pay, standingPayBp(standing));
     // Command rights: the employer pays for the reins.
-    const rights: contract.CommandRights = switch (rng.roll2d6(.market)) {
+    const rights: contract.CommandRights = switch (rng.roll2d6(stream)) {
         2, 3, 4 => .integrated,
         5, 6, 7 => .house,
         8, 9, 10 => .liaison,
@@ -452,7 +478,7 @@ fn positionTerms(gs: *GameState, rng: *rng_mod.Rng, spec: PositionSpec) ?contrac
         .offer_hq = spec.hq,
         .planet_key = spec.world.key,
         .dist_ly = spec.dist_ly,
-        .beachhead = spec.seen == .beachhead,
+        .beachhead = spec.beachhead,
         .conflict_id = spec.conflict_id,
         .side = spec.side,
         .on_station_by = spec.on_station_by,
@@ -461,18 +487,18 @@ fn positionTerms(gs: *GameState, rng: *rng_mod.Rng, spec: PositionSpec) ?contrac
             .length_months = length,
             .base_pay_month = pay,
             .advance_pct = tuning.contract.advance_pct,
-            .signing_bonus = if (rng.roll2d6(.market) >= tuning.contract.signing_bonus_target) @divTrunc(pay, tuning.contract.signing_bonus_divisor) else 0,
-            .transport_pct = @intCast(@as(u32, rng.roll2d6(.market) -| 2) * tuning.contract.transport_pct_per_pip),
+            .signing_bonus = if (rng.roll2d6(stream) >= tuning.contract.signing_bonus_target) @divTrunc(pay, tuning.contract.signing_bonus_divisor) else 0,
+            .transport_pct = @intCast(@as(u32, rng.roll2d6(stream) -| 2) * tuning.contract.transport_pct_per_pip),
             // Straight support: the employer ships you supplies monthly
             // (goods, not cash).
             .overhead_pct = blk: {
-                const r = rng.roll2d6(.market);
+                const r = rng.roll2d6(stream);
                 break :blk if (r >= tuning.contract.overhead_full_at) @as(u8, 100) else if (r >= tuning.contract.overhead_half_at) 50 else if (r >= tuning.contract.overhead_quarter_at) 25 else 0;
             },
-            .battle_loss_pct = if (rng.roll2d6(.market) >= tuning.contract.battle_loss_target) tuning.contract.battle_loss_pct else 0,
-            .salvage_pct = @intCast(@as(u32, rng.roll2d6(.market) -| 2) * tuning.contract.salvage_pct_per_pip),
+            .battle_loss_pct = if (rng.roll2d6(stream) >= tuning.contract.battle_loss_target) tuning.contract.battle_loss_pct else 0,
+            .salvage_pct = @intCast(@as(u32, rng.roll2d6(stream) -| 2) * tuning.contract.salvage_pct_per_pip),
             // Salvage exchange: the employer keeps the wrecks and pays cash.
-            .salvage_exchange = rng.random(.market).uintLessThan(u32, tuning.contract.salvage_exchange_in) == 0, // TUNE: salvage_exchange_in constant named in tuning
+            .salvage_exchange = rng.random(stream).uintLessThan(u32, tuning.contract.salvage_exchange_in) == 0, // TUNE: salvage_exchange_in constant named in tuning
             .command_rights = rights,
         },
     };
@@ -929,21 +955,30 @@ pub fn refreshCandidates(gs: *GameState) !void {
     }
 }
 
-/// The outfit's monthly running cost divided by its combat companies: what
-/// an employer reckons one company costs to keep in the field.
-pub fn perCompanyOpsCost(gs: *GameState) types.CBills {
-    const ops_cost = treasury.monthlyPayroll(gs) + treasury.monthlyHullUpkeep(gs) + maintenanceEstimate(gs);
+/// What an employer reckons one company of `outfit` costs to keep in the
+/// field a month (CamOps' negotiation environment, abstracted): the
+/// outfit's monthly payroll, hull upkeep and maintenance consumables
+/// estimate divided by its companies, never below `min_ops_cost`. A
+/// contract hires one company, so pricing it off the whole outfit would pay
+/// every company for all of them at once. The player's carries the
+/// commander's payroll discount and its artillery, which are the player's
+/// alone (`treasury.monthlyPayroll`, `treasury.monthlyHullUpkeep`); the one
+/// pay base of every outfit's positions (docs/p5d-conflict-world-design.md
+/// R11b-D2). Pure.
+pub fn companyOpsCost(gs: *GameState, outfit: types.Outfit) types.CBills {
+    const ops_cost = treasury.monthlyPayroll(gs, outfit) + treasury.monthlyHullUpkeep(gs, outfit) + maintenanceEstimate(gs, outfit);
     var companies: i64 = 0;
     var it = gs.forces.iterator();
-    while (it.next()) |e| if (e.value_ptr.ownedByPlayer() and e.value_ptr.echelon == .company) {
+    while (it.next()) |e| if (std.meta.eql(e.value_ptr.outfit, outfit) and e.value_ptr.echelon == .company) {
         companies += 1;
     };
-    return @divTrunc(ops_cost, @max(1, companies));
+    return @max(@divTrunc(ops_cost, @max(1, companies)), tuning.market.min_ops_cost);
 }
 
-/// Expected monthly maintenance consumables: `maintenance.monthlyConsumablesEstimate`.
-fn maintenanceEstimate(gs: *GameState) types.CBills {
-    return @import("maintenance.zig").monthlyConsumablesEstimate(gs);
+/// Expected monthly maintenance consumables of `outfit`:
+/// `maintenance.monthlyConsumablesEstimate`.
+fn maintenanceEstimate(gs: *GameState, outfit: types.Outfit) types.CBills {
+    return @import("maintenance.zig").monthlyConsumablesEstimate(gs, outfit);
 }
 
 // ---- C4b exec wrappers ----
@@ -1535,14 +1570,14 @@ test "offers are priced per company — a second company does not double every c
     defer gs.deinit();
     _ = try founding.createCommander(&gs, "T", .LC, .quartermaster);
     _ = try @import("starter_company.zig").generateInto(&gs, "Alpha");
-    const one = perCompanyOpsCost(&gs);
+    const one = companyOpsCost(&gs, .player);
     _ = try @import("starter_company.zig").generateInto(&gs, "Bravo");
-    const two = perCompanyOpsCost(&gs);
+    const two = companyOpsCost(&gs, .player);
     // Two like companies: the per-company figure barely moves (HQ overhead is shared).
     try std.testing.expect(two < one);
     try std.testing.expect(two * 10 > one * 6);
     // The whole-outfit figure roughly doubles.
-    const whole = treasury.monthlyPayroll(&gs) + treasury.monthlyHullUpkeep(&gs) + maintenanceEstimate(&gs);
+    const whole = treasury.monthlyPayroll(&gs, .player) + treasury.monthlyHullUpkeep(&gs, .player) + maintenanceEstimate(&gs, .player);
     try std.testing.expect(whole > @divTrunc(two * 18, 10));
 }
 
@@ -1552,16 +1587,19 @@ test "company operating estimate consumes the shared artillery carrying owner" {
     var gs = GameState.init(std.testing.allocator, .{});
     defer gs.deinit();
     const home = try founding.createCommander(&gs, "T", .LC, .quartermaster);
+    // One company, so the figure is the whole outfit's, above the floor.
+    _ = try @import("starter_company.zig").generateInto(&gs, "Alpha");
     gs.hqs.getPtr(home).?.funds = artillery.purchasePrice();
-    const estimate = perCompanyOpsCost(&gs);
-    const consumables = maintenanceEstimate(&gs);
+    const estimate = companyOpsCost(&gs, .player);
+    try std.testing.expect(estimate > tuning.market.min_ops_cost);
+    const consumables = maintenanceEstimate(&gs, .player);
     const liquidation = try treasury.liquidationValue(std.testing.allocator, &gs);
     const bought = try artillery.buy(&gs, .{ .hq = home, .offer = gs.artillery_offers.items[0].id });
     try std.testing.expectEqual(unit.monthlyCarryCost(.vehicle), artillery.monthlyCarry(&gs));
-    try std.testing.expectEqual(estimate + artillery.monthlyCarry(&gs) + maintenanceEstimate(&gs) - consumables, perCompanyOpsCost(&gs));
+    try std.testing.expectEqual(estimate + artillery.monthlyCarry(&gs) + maintenanceEstimate(&gs, .player) - consumables, companyOpsCost(&gs, .player));
     try std.testing.expectEqual(liquidation + artillery.saleValue(gs.artillery_formations.getPtr(bought.artillery_formation).?), try treasury.liquidationValue(std.testing.allocator, &gs));
     _ = try artillery.sell(&gs, bought.artillery_formation);
-    try std.testing.expectEqual(estimate, perCompanyOpsCost(&gs));
+    try std.testing.expectEqual(estimate, companyOpsCost(&gs, .player));
     try std.testing.expectEqual(liquidation, try treasury.liquidationValue(std.testing.allocator, &gs));
 }
 

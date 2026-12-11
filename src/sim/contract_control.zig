@@ -15,6 +15,8 @@ const contract_mod = @import("../domain/contract.zig");
 const conflict_mod = @import("../domain/conflict.zig");
 const chassis_mod = @import("../domain/chassis.zig");
 const planet_mod = @import("../domain/planet.zig");
+const force_mod = @import("../domain/force.zig");
+const rng_mod = @import("rng.zig");
 const logistics = @import("../econ/logistics.zig");
 const toe = @import("toe.zig");
 const state_mod = @import("state.zig");
@@ -37,14 +39,16 @@ const personnel = @import("personnel.zig");
 pub const grace_days: u32 = tuning.contract.grace_days;
 pub const cooling_days: u32 = tuning.contract.cooling_days;
 
-/// Combat BV a company can actually field today: hulls with a fit pilot,
-/// not destroyed, not in the depot.
+/// Combat BV a company can actually field today: its own outfit's hulls
+/// in it with a fit pilot, not destroyed, not in the depot. Every outfit's
+/// acceptance commits it (`setObjective`).
 pub fn fieldableBv(gs: *GameState, company: types.ForceId) i64 {
+    const outfit = gs.forceOutfit(company);
     var total: i64 = 0;
     var it = gs.units.iterator();
     while (it.next()) |entry| {
         const u = entry.value_ptr;
-        if (!u.ownedByPlayer() or gs.companyOf(u.force) != company or !u.kind.isCombat()) continue;
+        if (!std.meta.eql(u.outfit, outfit) or gs.companyOf(u.force) != company or !u.kind.isCombat()) continue;
         if (!readiness_m.unitOperational(gs, u)) continue;
         const design = chassis_mod.find(u.chassis_key) orelse continue;
         total += design.bv;
@@ -69,13 +73,13 @@ pub fn combatEffective(fieldable_bv: i64, committed_bv: i64) bool {
     return fieldable_bv * 100 >= committed_bv * tuning.contract.effective_min_pct;
 }
 
-/// At acceptance: set the objective, remember what was committed, size the
-/// opposition, and select the contract arc (if any).
+/// The player's acceptance on the contract: every outfit's objective
+/// (`setObjective`), then the contract arc (if any), which is the player's
+/// story layer. Mutates only `c`.
 /// NOTE: actor instantiation is done in the PREPARE phase of acceptContract,
 /// not here (instantiateActors is called after onAccept in acceptContract).
 pub fn onAccept(gs: *GameState, c: *contract_mod.Contract) void {
-    c.objective = contract_mod.objectiveFor(c.kind);
-    c.committed_bv = fieldableBv(gs, c.assigned_company);
+    setObjective(gs, c);
     // Arc selection: deterministic in P4b (at most one arc per kind).
     if (operations.selectArcKeyFor(c.kind)) |k| {
         c.arc_key = k;
@@ -83,6 +87,15 @@ pub fn onAccept(gs: *GameState, c: *contract_mod.Contract) void {
         c.escalation_clock = 0;
         c.command_capacity = operations.commandGrant(gs, c);
     }
+}
+
+/// What every outfit's acceptance sets on the contract (ARCH §7;
+/// docs/p5d-conflict-world-design.md R11b-D4): its objective by kind, the
+/// combat BV its company commits (`fieldableBv`), and an attrition
+/// objective's opposition pool. Mutates only `c`; draws nothing.
+pub fn setObjective(gs: *GameState, c: *contract_mod.Contract) void {
+    c.objective = contract_mod.objectiveFor(c.kind);
+    c.committed_bv = fieldableBv(gs, c.assigned_company);
     if (c.objective == .attrition) {
         // The enemy's own force and its reinforcements; a contract saved
         // before schema v22 has no opfor and sizes off the company.
@@ -92,6 +105,27 @@ pub fn onAccept(gs: *GameState, c: *contract_mod.Contract) void {
             types.applyBp(c.committed_bv, contract_mod.enemyPoolBp(c.kind, c.terms.length_months));
         c.enemy_pool_remaining = c.enemy_pool_bv;
     }
+}
+
+/// The money every outfit's acceptance moves (CamOps payment terms;
+/// docs/p5d-conflict-world-design.md R11b-D4), before an outfit's own
+/// multipliers: the monthly net (base pay less the advance's share), the
+/// advance with the signing bonus, and the outbound freight the company
+/// pays, `dist_ly × freight_per_ly` less the employer's `transport_pct`.
+pub const AcceptanceMoney = struct {
+    monthly_net: types.CBills,
+    signing: types.CBills,
+    freight: types.CBills,
+};
+
+/// `AcceptanceMoney` of a contract's terms and distance. Pure.
+pub fn acceptanceMoney(c: *const contract_mod.Contract) AcceptanceMoney {
+    const freight_base: types.CBills = @as(types.CBills, c.dist_ly) * tuning.logistics.freight_per_ly;
+    return .{
+        .monthly_net = types.applyPct(c.terms.base_pay_month, 100 - @as(i64, c.terms.advance_pct)),
+        .signing = c.terms.advanceAmount() + c.terms.signing_bonus,
+        .freight = types.applyPct(freight_base, 100 - @as(i64, c.terms.transport_pct)),
+    };
 }
 
 pub const PreparedCompletion = struct {
@@ -105,7 +139,6 @@ pub const PreparedCompletion = struct {
     enemy: ?GameState.PreparedStandingAdjustment,
     employer_result: i32,
     enemy_result: ?i32,
-    finish_tour: PreparedFinishTour,
     tour: personnel.PreparedContractTour,
     shares: personnel.PreparedProfitShare,
     standing_log: []const u8,
@@ -116,25 +149,14 @@ pub const PreparedCompletion = struct {
     }
 };
 
-const PreparedFinishTour = struct {
-    company: types.ForceId,
-    planet_key: []const u8,
-    applies: bool,
-};
-
-fn prepareFinishTour(gs: *GameState, c: *const contract_mod.Contract) PreparedFinishTour {
-    return .{
-        .company = c.assigned_company,
-        .planet_key = c.planet_key,
-        .applies = gs.force(c.assigned_company) != null,
-    };
-}
-
-fn commitFinishTour(gs: *GameState, prepared: PreparedFinishTour) void {
-    if (!prepared.applies) return;
-    const force = gs.force(prepared.company).?;
-    force.location_planet = prepared.planet_key;
-    force.contracts_since_rotation += 1;
+/// The close every outfit's completed contract takes (ARCH §7;
+/// docs/p5d-conflict-world-design.md R11b-D6): `completed`, its company
+/// staying on the world it worked (`finishTour`). The player's completion
+/// commits it with its reputation, standings, tour, shares and lines; an
+/// NPC contract's release with nothing else. Cannot fail.
+pub fn closeCompleted(gs: *GameState, c: *contract_mod.Contract) void {
+    c.status = .completed;
+    finishTour(gs, c);
 }
 
 fn onBooks(gs: *GameState) u32 {
@@ -149,7 +171,7 @@ fn onBooks(gs: *GameState) u32 {
 fn prepareCompletion(gs: *GameState, c: *const contract_mod.Contract, broken: bool) !PreparedCompletion {
     var scratch = std.heap.ArenaAllocator.init(gs.scratch());
     errdefer scratch.deinit();
-    if (c.status != .active) return .{ .scratch = scratch, .active = false, .id = c.id, .company = c.assigned_company, .bonus = null, .gain = 0, .employer = undefined, .enemy = null, .employer_result = 0, .enemy_result = null, .finish_tour = undefined, .tour = undefined, .shares = undefined, .standing_log = "", .morale_log = null, .completion_log = "" };
+    if (c.status != .active) return .{ .scratch = scratch, .active = false, .id = c.id, .company = c.assigned_company, .bonus = null, .gain = 0, .employer = undefined, .enemy = null, .employer_result = 0, .enemy_result = null, .tour = undefined, .shares = undefined, .standing_log = "", .morale_log = null, .completion_log = "" };
     const months: i64 = if (c.end_day) |end| @divTrunc(@as(i64, end) - @as(i64, gs.clock.day_index), types.days_per_month) else 0;
     const amount: types.CBills = if (broken and months > 0) @divTrunc(c.monthly_net * @max(0, months), 2) else 0;
     const bonus = if (amount > 0) try gs.prepareTreasuryPosting(.outfit, .{ .day = gs.clock.day_index, .amount = amount, .category = .contract_payment, .company = c.assigned_company, .contract = c.id, .note = "early completion bonus" }) else null;
@@ -164,7 +186,6 @@ fn prepareCompletion(gs: *GameState, c: *const contract_mod.Contract, broken: bo
         employer.value = GameState.adjustedStandingValue(employer_result, -t.standing_enemy_loss);
         break :blk employer.value;
     } else enemy.?.value;
-    const finish_tour = prepareFinishTour(gs, c);
     const strong = @intFromEnum(c.gradeOf()) >= @intFromEnum(contract_mod.Contract.Grade.strong);
     const tour = try personnel.prepareContractTour(scratch.allocator(), gs, c.assigned_company, c.gradeOf() == .outstanding);
     const shares = try personnel.prepareProfitShare(scratch.allocator(), gs, c.id, c.assigned_company, amount);
@@ -177,7 +198,7 @@ fn prepareCompletion(gs: *GameState, c: *const contract_mod.Contract, broken: bo
     const morale_log = if (strong) try std.fmt.allocPrint(gs.allocator(), "{s} [morale] a {s} tour — spirits lift across the outfit (+{d} morale, {d} people)", .{ gs.clock.date.text(&date), c.grade(), tuning.person.morale_contract_strong, onBooks(gs) }) else null;
     const pay_note: []const u8 = if (months <= 0) "the employer pays in full" else if (broken) "the employer pays in full plus the early-completion bonus" else "closed out early — the remaining payments are forfeited";
     const completion_log = try std.fmt.allocPrint(gs.allocator(), "{s} [{s}] contract COMPLETE — {s} ({s}, {d} VP, score {d}) — reputation {s} ({s}{d}); {s}", .{ gs.clock.date.text(&date), @tagName(c.kind), c.grade(), if (broken) "objectives broken" else "closed out", c.victory_points, c.score, if (vp_bonus > 0) "soars" else if (gain > 0) "rises" else if (gain == 0) "unchanged" else "slips", if (gain >= 0) "+" else "", gain, pay_note });
-    return .{ .scratch = scratch, .active = true, .id = c.id, .company = c.assigned_company, .bonus = bonus, .gain = gain, .employer = employer, .enemy = enemy, .employer_result = employer_result, .enemy_result = enemy_result, .finish_tour = finish_tour, .tour = tour, .shares = shares, .standing_log = standing_log, .morale_log = morale_log, .completion_log = completion_log };
+    return .{ .scratch = scratch, .active = true, .id = c.id, .company = c.assigned_company, .bonus = bonus, .gain = gain, .employer = employer, .enemy = enemy, .employer_result = employer_result, .enemy_result = enemy_result, .tour = tour, .shares = shares, .standing_log = standing_log, .morale_log = morale_log, .completion_log = completion_log };
 }
 
 pub fn prepareComplete(gs: *GameState, id: types.ContractId, broken: bool) !PreparedCompletion {
@@ -187,13 +208,13 @@ pub fn prepareComplete(gs: *GameState, id: types.ContractId, broken: bool) !Prep
 pub fn commitComplete(gs: *GameState, prepared: *const PreparedCompletion) void {
     if (!prepared.active) return;
     if (prepared.bonus) |bonus| gs.commitTreasuryPosting(bonus);
-    const c = gs.contracts.getPtr(prepared.id).?;
-    c.status = .completed;
+    // Nothing below reads the company's world or rotation count that
+    // `closeCompleted` sets.
+    closeCompleted(gs, gs.contracts.getPtr(prepared.id).?);
     gs.reputation += prepared.gain;
     gs.commitStandingAdjustment(prepared.employer);
     if (prepared.enemy) |enemy| gs.commitStandingAdjustment(enemy);
     gs.event_log.appendAssumeCapacity(.{ .day = gs.clock.day_index, .category = .contract, .company = prepared.company, .contract = prepared.id, .text = prepared.standing_log });
-    commitFinishTour(gs, prepared.finish_tour);
     personnel.commitContractTour(gs, prepared.company, prepared.tour);
     personnel.commitProfitShare(gs, prepared.id, prepared.company, prepared.shares);
     if (prepared.morale_log) |line| {
@@ -278,7 +299,7 @@ pub fn breach(gs: *GameState, c: *contract_mod.Contract, reason: []const u8) !vo
     try gs.faction_cooling.append(gs.allocator(), .{ .faction = c.employer_key, .until_day = gs.clock.day_index + cooling_days });
     const standing_now = try gs.adjustStanding(c.employer_key, -tuning.contract.standing_breach_loss);
     try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[standing] {s} −{d} → {d}", .{ c.employer_key, tuning.contract.standing_breach_loss, standing_now });
-    try finishTour(gs, c);
+    finishTour(gs, c);
     try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[{s}] CONTRACT BREACHED ({s}) — {s} clawed back, remainder forfeited, {s} employers cool for a year", .{
         @tagName(c.kind), reason, try types.moneyText(gs.allocator(), clawback), c.employer_key,
     });
@@ -298,15 +319,15 @@ pub fn fail(gs: *GameState, c: *contract_mod.Contract, reason: []const u8) !void
     try gs.log(.rotation, .{ .company = c.assigned_company, .contract = c.id }, "[morale] the failure is felt across the outfit ({d} morale)", .{tuning.person.morale_contract_breached});
     const standing_now = try gs.adjustStanding(c.employer_key, -t.standing_failure_loss);
     try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[standing] {s} −{d} → {d}", .{ c.employer_key, t.standing_failure_loss, standing_now });
-    try finishTour(gs, c);
+    finishTour(gs, c);
     try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[{s}] CONTRACT FAILED ({s}, score {d}, {d} VP) — reputation {d}; the term was served, so no clawback and no cooling", .{
         @tagName(c.kind), reason, c.score, c.victory_points, t.failure_reputation,
     });
 }
 
 /// Shared end-of-tour bookkeeping: the company stays on the world it
-/// worked until recalled or redeployed.
-fn finishTour(gs: *GameState, c: *const contract_mod.Contract) !void {
+/// worked until recalled or redeployed. Cannot fail.
+fn finishTour(gs: *GameState, c: *const contract_mod.Contract) void {
     if (gs.force(c.assigned_company)) |f| {
         f.location_planet = c.planet_key;
         f.contracts_since_rotation += 1;
@@ -327,14 +348,66 @@ pub fn recall(gs: *GameState, company: types.ForceId) !u32 {
     }
     const f = gs.force(company) orelse return 0;
     const from_key = f.location_planet orelse return 0;
-    const home = gs.hqs.getPtr(gs.homeHqFor(company)) orelse return 0;
-    const a = planet_mod.find(from_key) orelse return 0;
-    const b = planet_mod.find(home.planet_key) orelse return 0;
-    const days = logistics.daysBetween(a, b);
-    f.return_eta_day = gs.clock.day_index + days;
-    f.location_planet = null;
+    const days = returnDays(gs, company, from_key) orelse return 0;
+    startHome(gs, company, days);
     try gs.log(.contract, .{ .company = company }, "[movement] {s} recalled home — {d} days in transit", .{ f.name, days });
     return days;
+}
+
+/// The road home every outfit's company takes (ARCH §9.7;
+/// docs/p5d-conflict-world-design.md §A "NPC company location and
+/// travel"): the days from the world keyed `from_key` to its home HQ's
+/// world (`GameState.homeHqFor`), `logistics.daysBetween`. Null when it has
+/// no home HQ or either world is no catalog world. Pure.
+pub fn returnDays(gs: *GameState, company: types.ForceId, from_key: []const u8) ?u32 {
+    const home = gs.hqs.getPtr(gs.homeHqFor(company)) orelse return null;
+    const a = planet_mod.find(from_key) orelse return null;
+    const b = planet_mod.find(home.planet_key) orelse return null;
+    return logistics.daysBetween(a, b);
+}
+
+/// Put a company on the road home, `days` (`returnDays`) from today: it
+/// leaves its world and is home on `return_eta_day` (`reachHome`). Every
+/// outfit's; writes no line. Cannot fail.
+pub fn startHome(gs: *GameState, company: types.ForceId, days: u32) void {
+    const f = gs.force(company) orelse return;
+    f.return_eta_day = gs.clock.day_index + days;
+    f.location_planet = null;
+}
+
+/// A company on the road home is home on `day` (`startHome`).
+pub fn homeDue(f: *const force_mod.Force, day: u32) bool {
+    return if (f.return_eta_day) |eta| day >= eta else false;
+}
+
+/// A company is home (ARCH §9.7): off the road and on no world but its home
+/// HQ's. Every outfit's; the player's carriers and line are its caller's.
+/// Cannot fail.
+pub fn reachHome(f: *force_mod.Force) void {
+    f.return_eta_day = null;
+    f.location_planet = null;
+}
+
+/// A contract in transit reaches its world on `day` (ARCH §7).
+pub fn arrivalDue(c: *const contract_mod.Contract, day: u32) bool {
+    return c.status == .transit and if (c.arrive_day) |arrival| day >= arrival else false;
+}
+
+/// A contract on station has served its term on `day` (ARCH §7).
+pub fn termServed(c: *const contract_mod.Contract, day: u32) bool {
+    return c.status == .active and if (c.end_day) |end| day >= end else false;
+}
+
+/// Every outfit's arrival (ARCH §7; docs/p5d-conflict-world-design.md §A
+/// "NPC company location and travel"): on station from today, the term
+/// running `termDays` from today, its company on the contract's world. The
+/// player's arrival line and contract-world board are its caller's. Cannot
+/// fail.
+pub fn arrive(gs: *GameState, c: *contract_mod.Contract) void {
+    c.status = .active;
+    c.start_day = gs.clock.day_index;
+    c.end_day = gs.clock.day_index + contract_mod.termDays(c.terms.length_months);
+    if (gs.force(c.assigned_company)) |f| f.location_planet = c.planet_key;
 }
 
 /// The employer served the breach notice on `day`: the contract fell below
@@ -408,18 +481,17 @@ pub fn driftStanding(gs: *GameState) void {
     }
 }
 
-/// Daily: companies travelling home arrive.
+/// Daily: the player's companies travelling home arrive (`reachHome`),
+/// their ships back in their berths, each with a line. A merc company's
+/// return is `merc_contracts.runDaily`'s.
 pub fn runReturns(gs: *GameState) !void {
     var it = gs.forces.iterator();
     while (it.next()) |entry| {
         const f = entry.value_ptr;
-        if (!f.ownedByPlayer()) continue;
-        if (f.return_eta_day) |eta| if (gs.clock.day_index >= eta) {
-            f.return_eta_day = null;
-            f.location_planet = null;
-            const ships = try releaseCarriers(gs, f.id);
-            try gs.log(.contract, .{ .company = f.id }, "[movement] {s} is home{s}", .{ f.name, if (ships > 0) " — its ships return to their berths" else "" });
-        };
+        if (!f.ownedByPlayer() or !homeDue(f, gs.clock.day_index)) continue;
+        reachHome(f);
+        const ships = try releaseCarriers(gs, f.id);
+        try gs.log(.contract, .{ .company = f.id }, "[movement] {s} is home{s}", .{ f.name, if (ships > 0) " — its ships return to their berths" else "" });
     }
 }
 
@@ -884,27 +956,65 @@ fn findOffer(gs: *GameState, offer_id: types.ContractId) ?usize {
 /// barred per outfit, so another outfit's position never refuses it. A
 /// position with no backer is never refused for either. Pure.
 pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
-    if (offer.close_day) |close| if (gs.clock.day_index > close) return error.TooLateToArrive;
-    if (offer.conflict_id == .none) return;
+    return requireSlotOpen(gs, .{ .close_day = offer.close_day, .conflict_id = offer.conflict_id, .side = offer.side }, outfit);
+}
+
+/// A position's place in its backing conflict: the last day it may be
+/// taken, the conflict and the side.
+pub const PositionSlot = struct {
+    close_day: ?u32,
+    conflict_id: types.ConflictId,
+    side: contract_mod.ConflictSide,
+};
+
+/// `requireOpenPosition` of a position not yet drawn: an NPC hire asks it
+/// before it draws the terms. Pure.
+pub fn requireSlotOpen(gs: *const GameState, slot: PositionSlot, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
+    if (slot.close_day) |close| if (gs.clock.day_index > close) return error.TooLateToArrive;
+    if (slot.conflict_id == .none) return;
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id == offer.conflict_id and c.side != offer.side and c.holdsPosition() and std.meta.eql(gs.contractOutfit(c), outfit)) return error.OppositeSide;
+        if (c.conflict_id == slot.conflict_id and c.side != slot.side and c.holdsPosition() and std.meta.eql(gs.contractOutfit(c), outfit)) return error.OppositeSide;
     }
+}
+
+/// The force a position names is a company (`UnknownForce`, `NotACompany`):
+/// every outfit's acceptance asks it first. Pure.
+pub fn requireCompany(gs: *GameState, company_id: types.ForceId) error{ UnknownForce, NotACompany }!*force_mod.Force {
+    const company = gs.force(company_id) orelse return error.UnknownForce;
+    if (company.echelon != .company) return error.NotACompany;
+    return company;
+}
+
+/// A company is free to take a position (ARCH §9.7): not out on a contract
+/// of any outfit (`CompanyDeployed`; the walk is keyed by the company, and a
+/// company on its own contract is deployed whoever owns it) and not on the
+/// road home (`CompanyInTransit`). Every outfit's acceptance asks it. Pure.
+pub fn requireCompanyFree(gs: *GameState, company_id: types.ForceId) error{ CompanyDeployed, CompanyInTransit }!void {
+    if (gs.deploymentContract(company_id) != null) return error.CompanyDeployed;
+    if (gs.force(company_id)) |company| if (company.return_eta_day != null) return error.CompanyInTransit;
+}
+
+/// Days a company takes to a world from where it stands (ARCH §9.7;
+/// docs/p5d-conflict-world-design.md §A "NPC company location and travel",
+/// decision P5): the jumps from its world (`sites.sitePlanetKey`: the world
+/// it idles on, else its home HQ's) to the world keyed `planet_key`, by
+/// `logistics.daysForJumps`; with either world unknown, the jumps `dist_ly`
+/// spans. The one travel rule every outfit's acceptance reckons
+/// `transit_days` and `arrive_day` by. Pure.
+pub fn transitDaysFor(gs: *GameState, company_id: types.ForceId, planet_key: []const u8, dist_ly: u32) u32 {
+    var jumps: u32 = planet_mod.jumpsForLy(dist_ly);
+    if (planet_mod.find(sites.sitePlanetKey(gs, .{ .company = company_id }) orelse "")) |from| {
+        if (planet_mod.find(planet_key)) |to| jumps = planet_mod.jumpsBetween(from, to);
+    }
+    return logistics.daysForJumps(jumps);
 }
 
 pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: types.ForceId) !void {
     // ---- VALIDATE: no mutation ----
     const offer_index = findOffer(gs, offer_id) orelse return error.NoSuchOffer;
-    const company = gs.force(company_id) orelse return error.UnknownForce;
-    if (company.echelon != .company) return error.NotACompany;
+    _ = try requireCompany(gs, company_id);
     if (!contract_market.offerEligible(gs, &gs.contract_offers.items[offer_index], company_id)) return error.OutOfRange;
-    // Every outfit's contracts: the walk is keyed by the company, and a
-    // company out on its own contract is deployed whoever owns it.
-    var cit = gs.contracts.iterator();
-    while (cit.next()) |entry| {
-        const c = entry.value_ptr;
-        if (c.assigned_company == company_id and c.isRunning()) return error.CompanyDeployed;
-    }
-    if (company.return_eta_day != null) return error.CompanyInTransit;
+    try requireCompanyFree(gs, company_id);
     try requireOpenPosition(gs, &gs.contract_offers.items[offer_index], gs.forceOutfit(company_id));
 
     // ---- PREPARE: reserve every fallible destination; no GameState mutation ----
@@ -935,13 +1045,8 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
     var c = gs.contract_offers.items[offer_index];
     c.status = .transit;
     c.assigned_company = company_id;
-    // Transit from wherever the company stands (a redeploy): the
-    // world it's idling on, else its home HQ.
-    var jumps: u32 = planet_mod.jumpsForLy(c.dist_ly);
-    if (planet_mod.find(sites.sitePlanetKey(gs, .{ .company = company_id }) orelse "")) |from| {
-        if (planet_mod.find(c.planet_key)) |to| jumps = planet_mod.jumpsBetween(from, to);
-    }
-    c.transit_days = logistics.daysForJumps(jumps);
+    // Transit from wherever the company stands (a redeploy).
+    c.transit_days = transitDaysFor(gs, company_id, c.planet_key, c.dist_ly);
     c.arrive_day = gs.clock.day_index + c.transit_days;
     onAccept(gs, &c); // mutates only the local copy c
     // Pass gs.next_operation_id as the id_start; instantiateOpening reads it
@@ -959,14 +1064,13 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
     // RNG consumption order is unchanged for existing saves (plan: RNG order).
     // instantiateOfficers does NOT advance next_officer_arc_id — the commit phase does (rules 7, 11-13).
     try officers_m.instantiateOfficers(gs, &c, gs.next_officer_arc_id); // failure-atomic: c is still local
-    c.monthly_net = types.applyPct(c.terms.base_pay_month, 100 - @as(i64, c.terms.advance_pct));
+    const money = acceptanceMoney(&c);
+    c.monthly_net = money.monthly_net;
 
     // Signing money in, transit freight out (employer covers transport_pct;
     // the quartermaster's 2% shaves the rest).
-    const signing = c.terms.advanceAmount() + c.terms.signing_bonus;
-    const freight_base: types.CBills = @as(types.CBills, c.dist_ly) * tuning.logistics.freight_per_ly;
-    var freight = types.applyPct(freight_base, 100 - @as(i64, c.terms.transport_pct));
-    freight = types.applyBp(freight, commander_mod.costMultBp(gs.commander, .freight));
+    const signing = money.signing;
+    var freight = types.applyBp(money.freight, commander_mod.costMultBp(gs.commander, .freight));
     // Your own ships lift what they can: query first (read-only), commit
     // in the commit phase. planLiftQuery and commitLift compute identical
     // plans since no unit state changes between the two.
@@ -1111,6 +1215,117 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
         .contract = c.id,
         .text = loadout_line,
     });
+}
+
+/// Every expected way an NPC hire is refused (`hireMercCompany`): a
+/// structured "not hired" that consumes nothing (rules 13, 18).
+pub const HireRefusal = error{
+    UnknownForce,
+    NotACompany,
+    CompanyDissolved,
+    CompanyDeployed,
+    CompanyInTransit,
+    UnknownConflict,
+    NoAggressorPosition,
+    TooLateToArrive,
+    OppositeSide,
+};
+
+// A neutral employer (standing 0, not cooling) never passes on an NPC
+// hire's position (`positionTerms`), so a hire draws its terms whole.
+comptime {
+    if (tuning.contract.standing_shun_depth < 1) @compileError("data/tables/tuning.zon: contract.standing_shun_depth must be positive");
+}
+
+/// Merc company force `company_force` takes conflict `conflict_id`'s
+/// aggressor position as a contract of the player's type
+/// (docs/p5d-conflict-world-design.md §D "NPC hires are contracts",
+/// decision P5; R11b-D1, R11b-D2, R11b-D4) and its id is returned (rule
+/// 16). Validated with no draw by the player's acceptance rules: a merc
+/// company's root company force (`requireCompany`,
+/// `rivals.mercCompanyForce`; else `NotACompany`) of an undissolved company
+/// (`CompanyDissolved`), free (`requireCompanyFree`), and an unresolved
+/// offensive conflict (`UnknownConflict`, `NoAggressorPosition`) whose
+/// position it can still take: today is not past its close day
+/// (`contract_market.closeDay` of `on_station_by` and its own
+/// `transitDaysFor`; none at all is `TooLateToArrive`) and its outfit holds
+/// no defender position of the conflict (`requireSlotOpen`,
+/// `OppositeSide`). Prepared on a copy of `.politics`: the kind
+/// (`contract_market.drawPositionKind` among `sideKinds`), the terms
+/// (`contract_market.positionTerms`) priced off its own outfit's
+/// `companyOpsCost` with the market margin, a neutral rating, standing 0,
+/// no cooling and no beachhead premium, the objective (`setObjective`) and
+/// the money (`acceptanceMoney`). Committed under the next `ContractId`:
+/// the contract in transit from where the company stands, enemy the
+/// defender's faction, posted by no board; the company off its world; its
+/// base HQ's funds moved by the advance and signing bonus less the freight
+/// at the full rate, with no ledger row and no line (R11b-D9); and the
+/// staged `.politics` stream. A refusal, `OutOfMemory` or `CorruptSave`
+/// changes nothing.
+pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, company_force: types.ForceId) (HireRefusal || error{ OutOfMemory, CorruptSave })!types.ContractId {
+    // ---- VALIDATE: no mutation, no draw ----
+    const force = try requireCompany(gs, company_force);
+    const company_id = switch (force.outfit) {
+        .player => return error.NotACompany,
+        .merc_company => |id| id,
+    };
+    if (rivals_m.mercCompanyForce(gs, company_id) != company_force) return error.NotACompany;
+    const company = gs.merc_companies.get(company_id) orelse return error.CorruptSave;
+    if (company.dissolved_day != 0) return error.CompanyDissolved;
+    try requireCompanyFree(gs, company_force);
+    const conflict = gs.conflicts.getPtr(conflict_id) orelse return error.UnknownConflict;
+    if (conflict.outcome != null) return error.NoAggressorPosition;
+    const employer = conflict_mod.sideFaction(conflict, .aggressor) orelse return error.NoAggressorPosition;
+    const on_station_by = conflict_mod.onStationBy(conflict) orelse return error.NoAggressorPosition;
+    const world = planet_mod.find(conflict.planet_key) orelse return error.CorruptSave;
+    const from = planet_mod.find(sites.sitePlanetKey(gs, .{ .company = company_force }) orelse return error.CorruptSave) orelse return error.CorruptSave;
+    const dist = planet_mod.distanceLy(from, world);
+    const transit = transitDaysFor(gs, company_force, world.key, dist);
+    const close = contract_market.closeDay(on_station_by, transit) orelse return error.TooLateToArrive;
+    try requireSlotOpen(gs, .{ .close_day = close, .conflict_id = conflict_id, .side = .aggressor }, force.outfit);
+    const kinds = try contract_market.sideKinds(conflict, .aggressor);
+    if (kinds.len == 0) return error.CorruptSave;
+    if (gs.next_contract_id == std.math.maxInt(u32)) return error.CorruptSave;
+    const base_hq = try rivals_m.mercCompanyBase(gs, company_id);
+
+    // ---- PREPARE: draws on a copy of `.politics`; no GameState mutation ----
+    var rng = gs.rng;
+    const kind = contract_market.drawPositionKind(&rng, .politics, kinds);
+    var c = contract_market.positionTerms(&rng, .politics, .{
+        .kind = kind,
+        .employer_key = employer,
+        .enemy_key = conflict.defender.faction_key,
+        .world = world,
+        .beachhead = false,
+        .dist_ly = dist,
+        .hq = .none,
+        .base = types.applyBp(contract_market.companyOpsCost(gs, force.outfit), contract_market.market_margin_bp),
+        .rating_pay_bp = types.full_bp,
+        .employer_cooling = false,
+        .employer_standing = 0,
+        .opposition = conflict_mod.opposition(conflict, .aggressor),
+        .conflict_id = conflict_id,
+        .side = .aggressor,
+        .on_station_by = on_station_by,
+        .close_day = close,
+        .id = @enumFromInt(gs.next_contract_id),
+    }) orelse unreachable;
+    c.status = .transit;
+    c.assigned_company = company_force;
+    c.transit_days = transit;
+    c.arrive_day = gs.clock.day_index + transit;
+    setObjective(gs, &c);
+    const money = acceptanceMoney(&c);
+    c.monthly_net = money.monthly_net;
+    try gs.contracts.ensureUnusedCapacity(gs.allocator(), 1);
+
+    // ---- COMMIT: cannot fail ----
+    gs.contracts.putAssumeCapacity(c.id, c);
+    gs.next_contract_id += 1;
+    force.location_planet = null;
+    base_hq.funds += money.signing - money.freight;
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng.prngs[@intFromEnum(rng_mod.Stream.politics)];
+    return c.id;
 }
 
 test "an offer carries its backer's opposition, and acceptance sizes the pool from it" {
@@ -1437,4 +1652,274 @@ test "acceptContract: arc contract attaches actors (len > 0) and advances next_a
         try acceptContract(&gs, offer_id, co);
         try std.testing.expectEqual(@as(usize, 0), gs.actors.count());
     }
+}
+
+// ---- an NPC hire through the player's acceptance (docs/p5d-conflict-world-design.md R11b) ----
+
+test "a merc company at home and a player company idle on the same world take one conflict's aggressor position with the same transit and arrival day, today plus the days between the worlds" {
+    // docs/p5d-conflict-world-design.md §A "NPC company location and
+    // travel"; decision P5: one travel rule.
+    const merc_contracts = @import("merc_contracts.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87101 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const alpha = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const offer = for (gs.contract_offers.items) |o| {
+        if (o.conflict_id == id and o.side == .aggressor and contract_market.offerEligible(&gs, &o, alpha)) break o.id;
+    } else return error.TestUnexpectedResult;
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const world = try rivals_m.mercCompanyBaseWorld(&gs, first);
+    const target = planet_mod.find(gs.conflicts.get(id).?.planet_key).?;
+    try std.testing.expect(world != target);
+    // The player's company idles afield on the merc company's base world.
+    gs.force(alpha).?.location_planet = world.key;
+    const taken = (try commands.execute(&gs, .{ .accept_contract = .{ .offer = offer, .company = alpha } })).contract;
+    const hired = try hireMercCompany(&gs, id, rivals_m.mercCompanyForce(&gs, first).?);
+    const player = gs.contracts.get(taken).?;
+    const npc = gs.contracts.get(hired).?;
+    const days = logistics.daysBetween(world, target);
+    try std.testing.expectEqual(days, player.transit_days);
+    try std.testing.expectEqual(days, npc.transit_days);
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index + days), player.arrive_day);
+    try std.testing.expectEqual(player.arrive_day, npc.arrive_day);
+}
+
+test "a merc company takes its position on its close day and is refused TooLateToArrive the day after or when no day reaches it, each refusal changing nothing" {
+    // docs/p5d-conflict-world-design.md §A "Arriving late"; rule 13.
+    const merc_contracts = @import("merc_contracts.zig");
+    const campaign_backup = @import("campaign_backup.zig");
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87102 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    try std.testing.expectEqual(@as(u32, 0), gs.clock.day_index);
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const root = rivals_m.mercCompanyForce(&gs, first).?;
+    const transit = logistics.daysBetween(try rivals_m.mercCompanyBaseWorld(&gs, first), planet_mod.find(gs.conflicts.get(id).?.planet_key).?);
+    const grace = tuning.market.position_close_grace_days;
+    // Its close day today: the strike its transit and the grace away.
+    merc_contracts.strikeInForTest(&gs, id, transit + grace);
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index), contract_market.closeDay(gs.conflicts.get(id).?.strike_day.?, transit));
+    {
+        var on_close = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&on_close);
+        const cid = try hireMercCompany(&on_close, id, root);
+        try std.testing.expectEqual(@as(?u32, on_close.clock.day_index), on_close.contracts.get(cid).?.close_day);
+    }
+    {
+        var day_after = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&day_after);
+        day_after.clock.advance();
+        const before = digest.stateHash(&day_after);
+        try std.testing.expectError(error.TooLateToArrive, hireMercCompany(&day_after, id, root));
+        try std.testing.expectEqual(before, digest.stateHash(&day_after));
+    }
+    {
+        // A day short: no day from day 0 reaches it.
+        var unreachable_position = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&unreachable_position);
+        merc_contracts.strikeInForTest(&unreachable_position, id, transit + grace - 1);
+        try std.testing.expectEqual(@as(?u32, null), contract_market.closeDay(unreachable_position.conflicts.get(id).?.strike_day.?, transit));
+        const before = digest.stateHash(&unreachable_position);
+        try std.testing.expectError(error.TooLateToArrive, hireMercCompany(&unreachable_position, id, root));
+        try std.testing.expectEqual(before, digest.stateHash(&unreachable_position));
+    }
+}
+
+test "the NPC entry refuses a lance, a player company, a deployed, returning or dissolved company and its own outfit's other side, each changing nothing, and another outfit's other side refuses nothing" {
+    // docs/p5d-conflict-world-design.md §A "Both sides" per outfit (decision
+    // D16), §D; decision R11b-D4; rule 13.
+    const merc_contracts = @import("merc_contracts.zig");
+    const campaign_backup = @import("campaign_backup.zig");
+    const digest = @import("digest.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87103 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const alpha = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const root = rivals_m.mercCompanyForce(&gs, first).?;
+    const c = gs.conflicts.get(id).?;
+    const Case = enum { lance, player_company, deployed, returning, dissolved, own_other_side };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        var force = root;
+        const expected: HireRefusal = switch (case) {
+            .lance => blk: {
+                force = g.force(root).?.children.items[0];
+                break :blk error.NotACompany;
+            },
+            .player_company => blk: {
+                force = alpha;
+                break :blk error.NotACompany;
+            },
+            .deployed => blk: {
+                _ = try hireMercCompany(&g, id, root);
+                break :blk error.CompanyDeployed;
+            },
+            .returning => blk: {
+                g.force(root).?.return_eta_day = g.clock.day_index + 5;
+                break :blk error.CompanyInTransit;
+            },
+            .dissolved => blk: {
+                g.merc_companies.getPtr(first).?.dissolved_day = g.clock.day_index + 1;
+                break :blk error.CompanyDissolved;
+            },
+            .own_other_side => blk: {
+                // Its own outfit holds the defender position, accepted.
+                const held: types.ContractId = @enumFromInt(g.next_contract_id);
+                g.next_contract_id += 1;
+                try g.contracts.put(g.allocator(), held, .{ .id = held, .kind = .garrison_duty, .employer_key = c.defender.faction_key, .enemy_key = c.aggressor.?.faction_key, .planet_key = c.planet_key, .terms = .{ .length_months = 3, .base_pay_month = 100_000 }, .status = .accepted, .assigned_company = root, .conflict_id = id, .side = .defender });
+                break :blk error.OppositeSide;
+            },
+        };
+        const before = digest.stateHash(&g);
+        try std.testing.expectError(expected, hireMercCompany(&g, id, force));
+        try std.testing.expectEqual(before, digest.stateHash(&g));
+    }
+    // The player's company holds the defender position: the merc company is
+    // hired on the aggressor side all the same.
+    const held: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), held, .{ .id = held, .kind = .garrison_duty, .employer_key = c.defender.faction_key, .enemy_key = c.aggressor.?.faction_key, .planet_key = c.planet_key, .terms = .{ .length_months = 3, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = alpha, .conflict_id = id, .side = .defender });
+    const cid = try hireMercCompany(&gs, id, root);
+    try std.testing.expectEqual(contract_mod.ConflictSide.aggressor, gs.contracts.get(cid).?.side);
+}
+
+test "an NPC hire draws its kind among the aggressor's and the player's terms on .politics with neutral relations, priced off its own outfit's operating cost and not the difficulty, and leaves .market alone" {
+    // docs/p5d-conflict-world-design.md §D "The draw is on .politics";
+    // decisions R11b-D1, R11b-D2; rule 71's asymmetric twins.
+    const merc_contracts = @import("merc_contracts.zig");
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87104 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const root = rivals_m.mercCompanyForce(&gs, first).?;
+    const outfit: types.Outfit = .{ .merc_company = first };
+    const conflict = gs.conflicts.get(id).?;
+    const kinds = try contract_market.sideKinds(&conflict, .aggressor);
+    const world = planet_mod.find(conflict.planet_key).?;
+    const from = try rivals_m.mercCompanyBaseWorld(&gs, first);
+    // The position drawn apart on a copy of the stream.
+    var rng = gs.rng;
+    const kind = contract_market.drawPositionKind(&rng, .politics, kinds);
+    const want = contract_market.positionTerms(&rng, .politics, .{
+        .kind = kind,
+        .employer_key = conflict.aggressor.?.faction_key,
+        .enemy_key = conflict.defender.faction_key,
+        .world = world,
+        .beachhead = false,
+        .dist_ly = planet_mod.distanceLy(from, world),
+        .hq = .none,
+        .base = types.applyBp(contract_market.companyOpsCost(&gs, outfit), contract_market.market_margin_bp),
+        .rating_pay_bp = types.full_bp,
+        .employer_cooling = false,
+        .employer_standing = 0,
+        .opposition = conflict_mod.opposition(&conflict, .aggressor),
+        .conflict_id = id,
+        .side = .aggressor,
+        .on_station_by = conflict.strike_day,
+        .close_day = null,
+        .id = .none,
+    }).?;
+    const market = gs.rng.encode(.market);
+    var unhired = try campaign_backup.take(&gs);
+    defer campaign_backup.discard(&unhired);
+    const cid = try hireMercCompany(&gs, id, root);
+    const c = gs.contracts.get(cid).?;
+    try std.testing.expect(std.mem.indexOfScalar(contract_mod.ContractKind, kinds, c.kind) != null);
+    try std.testing.expectEqual(want.kind, c.kind);
+    try std.testing.expectEqualDeep(want.terms, c.terms);
+    try std.testing.expectEqualStrings(conflict.aggressor.?.faction_key, c.employer_key);
+    try std.testing.expectEqualStrings(conflict.defender.faction_key, c.enemy_key);
+    const opposition = conflict_mod.opposition(&conflict, .aggressor).?;
+    try std.testing.expectEqual(opposition.lances, c.enemy_lances);
+    try std.testing.expectEqual(opposition.quality, c.enemy_quality);
+    try std.testing.expectEqual(opposition.lance_bv, c.enemy_lance_bv);
+    try std.testing.expectEqual(types.HqId.none, c.offer_hq);
+    try std.testing.expect(!c.beachhead);
+    try std.testing.expectEqualSlices(u8, &rng.encode(.politics), &gs.rng.encode(.politics));
+    try std.testing.expectEqualSlices(u8, &market, &gs.rng.encode(.market));
+    // The difficulty moves the player's board base, never the hire's pay.
+    var harder = try campaign_backup.take(&unhired);
+    defer campaign_backup.discard(&harder);
+    harder.difficulty = if (unhired.difficulty == .elite) .green else .elite;
+    try std.testing.expect(unhired.diff().contract_pay_bp != harder.diff().contract_pay_bp);
+    const pay_hard = try hireMercCompany(&harder, id, root);
+    try std.testing.expectEqualDeep(c.terms, harder.contracts.get(pay_hard).?.terms);
+    // A bigger payroll costs the company more to field, and the employer
+    // pays more for it.
+    var richer = try campaign_backup.take(&unhired);
+    defer campaign_backup.discard(&richer);
+    const hand = try richer.hirePerson("Extra", "Hand", .mekwarrior);
+    richer.person(hand).?.outfit = outfit;
+    richer.person(hand).?.assigned_force = root;
+    try std.testing.expect(contract_market.companyOpsCost(&richer, outfit) > contract_market.companyOpsCost(&unhired, outfit));
+    const pay_rich = try hireMercCompany(&richer, id, root);
+    try std.testing.expect(richer.contracts.get(pay_rich).?.terms.base_pay_month > c.terms.base_pay_month);
+}
+
+test "an NPC hire moves its base HQ's funds by the advance and signing bonus less the freight at the full rate, with no ledger row or line and the player's funds untouched" {
+    // Decisions R11b-D4, R11b-D9.
+    const merc_contracts = @import("merc_contracts.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87105 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const base_funds = try rivals_m.mercCompanyFunds(&gs, first);
+    const funds = gs.funds;
+    const ledger = gs.ledger.transactions.items.len;
+    const log = gs.event_log.items.len;
+    const cid = try hireMercCompany(&gs, id, rivals_m.mercCompanyForce(&gs, first).?);
+    const c = gs.contracts.get(cid).?;
+    try std.testing.expectEqual(planet_mod.distanceLy(try rivals_m.mercCompanyBaseWorld(&gs, first), planet_mod.find(c.planet_key).?), c.dist_ly);
+    const freight = types.applyPct(@as(types.CBills, c.dist_ly) * tuning.logistics.freight_per_ly, 100 - @as(i64, c.terms.transport_pct));
+    try std.testing.expectEqual(base_funds + c.terms.advanceAmount() + c.terms.signing_bonus - freight, try rivals_m.mercCompanyFunds(&gs, first));
+    try std.testing.expectEqual(types.applyPct(c.terms.base_pay_month, 100 - @as(i64, c.terms.advance_pct)), c.monthly_net);
+    try std.testing.expectEqual(funds, gs.funds);
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+    try std.testing.expectEqual(log, gs.event_log.items.len);
+}
+
+test "an NPC hire changes nothing, its contract id and .politics included, when any allocation fails" {
+    // Rules 12, 69: the hire's one fallible step, the contract map's room,
+    // is prepared before its first mutation (the contract's insertion).
+    const merc_contracts = @import("merc_contracts.zig");
+    const digest = @import("digest.zig");
+    var failures: usize = 0;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var gs = GameState.init(outer.allocator(), .{ .seed = 87106 });
+        const id = try merc_contracts.conflictForTest(&gs);
+        const root = rivals_m.mercCompanyForce(&gs, merc_contracts.firstCandidateForTest(&gs, id).?).?;
+        // The contract map full, so the hire's reservation must allocate.
+        while (gs.contracts.count() < gs.contracts.capacity()) {
+            const filler: types.ContractId = @enumFromInt(gs.next_contract_id);
+            gs.next_contract_id += 1;
+            gs.contracts.putAssumeCapacity(filler, .{ .id = filler, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "galatea", .terms = .{ .length_months = 3, .base_pay_month = 100_000 }, .status = .completed });
+        }
+        const before = digest.stateHash(&gs);
+        const next_id = gs.next_contract_id;
+        const politics = gs.rng.encode(.politics);
+        // Every further campaign allocation reaches the failing allocator.
+        gs.arena.state.used_list = null;
+        gs.arena.state.free_list = null;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = i });
+        gs.arena.child_allocator = failing.allocator();
+        if (hireMercCompany(&gs, id, root)) |cid| {
+            try std.testing.expectEqual(@as(types.ContractId, @enumFromInt(next_id)), cid);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+            try std.testing.expectEqual(next_id, gs.next_contract_id);
+            try std.testing.expectEqualSlices(u8, &politics, &gs.rng.encode(.politics));
+            failures += 1;
+        }
+    }
+    try std.testing.expect(failures > 0);
 }

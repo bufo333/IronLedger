@@ -26,6 +26,7 @@ const hq_ops = @import("hq_ops.zig");
 const held_hulls = @import("held_hulls.zig");
 const contract_market = @import("contract_market.zig");
 const sites = @import("sites.zig");
+const posture = @import("posture.zig");
 const part_mod = @import("../domain/part.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
@@ -130,11 +131,25 @@ pub fn mercCompanyBaseWorld(gs: *const GameState, id: types.MercCompanyId) error
 }
 
 /// The world merc company `id` stands on today
-/// (docs/p5d-conflict-world-design.md §A "location_planet_key"): its base
-/// world, because no NPC company moves. `CorruptSave` as for
-/// `mercCompanyBaseWorld`. Pure.
-pub fn mercCompanyCurrentWorld(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!*const planet.Planet {
-    return mercCompanyBaseWorld(gs, id);
+/// (docs/p5d-conflict-world-design.md §A "location_planet_key", "NPC
+/// company location and travel"): its root company force's
+/// (`posture.companyWorld`), the player's position rule, so the destination
+/// en route, the contract's world on station, and its base world on the
+/// road home or at home. `CorruptSave` when it has no root force or that
+/// rule names no catalog world (rule 1). Pure.
+pub fn mercCompanyCurrentWorld(gs: *GameState, id: types.MercCompanyId) error{CorruptSave}!*const planet.Planet {
+    const root = mercCompanyForce(gs, id) orelse return error.CorruptSave;
+    const key = posture.companyWorld(gs, root) orelse return error.CorruptSave;
+    return planet.find(key) orelse error.CorruptSave;
+}
+
+/// Merc company `id` is out on its own contract, in transit or on station
+/// (`GameState.deploymentContract` of its root company force;
+/// docs/p5d-conflict-world-design.md §D, R11b-D8). False for an id with no
+/// root force. Pure.
+pub fn mercCompanyOnContract(gs: *GameState, id: types.MercCompanyId) bool {
+    const root = mercCompanyForce(gs, id) orelse return false;
+    return gs.deploymentContract(root) != null;
 }
 
 /// A new merc company's base world (docs/p5d-conflict-world-design.md §L1
@@ -180,6 +195,15 @@ pub fn mercCompanyFunds(gs: *const GameState, id: types.MercCompanyId) error{Cor
 pub fn chargeMercCompanyFunds(gs: *GameState, id: types.MercCompanyId, amount: types.CBills) error{CorruptSave}!void {
     std.debug.assert(amount >= 0);
     (try mercCompanyBase(gs, id)).funds -= amount;
+}
+
+/// Pay merc company `id` `amount` (≥ 0) of its contract's money: one credit
+/// of its base HQ's `funds`, with no ledger row and no line, which are the
+/// player's (docs/p5d-conflict-world-design.md R11b-D4, R11b-D9).
+/// `CorruptSave` when the company holds no HQ, before any change.
+pub fn creditMercCompanyFunds(gs: *GameState, id: types.MercCompanyId, amount: types.CBills) error{CorruptSave}!void {
+    std.debug.assert(amount >= 0);
+    (try mercCompanyBase(gs, id)).funds += amount;
 }
 
 /// The order a merc company's techs take the damage in the night after a
@@ -333,15 +357,17 @@ pub fn mercCompanyBelowLine(gs: *GameState, id: types.MercCompanyId) bool {
 }
 
 /// Single owner of "may this merc company be a contract OpFor" (rule 20).
-/// Eligible iff active (dissolved_day == 0) and not under strength
-/// (`mercCompanyBelowLine`: its crewed, fieldable meks reach its band's
-/// `merc_band.lineTarget`; docs/p5d-conflict-world-design.md §L1, §L8,
-/// D23, R5b). Vehicles and aerospace hulls contribute BV but never satisfy
-/// mek readiness. A company with no units, or whose `band_key` names no
-/// band, is under strength → ineligible (rule 1).
+/// Eligible iff active (dissolved_day == 0), not out on its own contract
+/// (`mercCompanyOnContract`; docs/p5d-conflict-world-design.md R11b-D8) and
+/// not under strength (`mercCompanyBelowLine`: its crewed, fieldable meks
+/// reach its band's `merc_band.lineTarget`; §L1, §L8, D23, R5b). Vehicles
+/// and aerospace hulls contribute BV but never satisfy mek readiness. A
+/// company with no units, or whose `band_key` names no band, is under
+/// strength → ineligible (rule 1).
 pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool {
     const mc = gs.merc_companies.getPtr(id) orelse return false;
     if (mc.dissolved_day != 0) return false;
+    if (mercCompanyOnContract(gs, id)) return false;
     return !mercCompanyBelowLine(gs, id);
 }
 
@@ -355,12 +381,14 @@ pub fn mercCompanyUnderstrength(band: *const merc_band.Band, counts: MercHullCou
 }
 
 /// Single owner of "does this merc company hold an active commitment"
-/// (rule 20; docs/p5d-conflict-world-design.md §L7 "Dissolution", C1): some
-/// rival naming it sits on a contract that `isRunning()`, the same test
-/// `priorRival` applies. The rival overlay stands for the §D commitment
-/// records; callers rely only on this answer, never on the overlay. Pure.
-pub fn mercCompanyCommitted(gs: *const GameState, id: types.MercCompanyId) bool {
+/// (rule 20; docs/p5d-conflict-world-design.md §D, §L7 "Dissolution", C1,
+/// R11b-D8): it is out on its own contract (`mercCompanyOnContract`), or
+/// some rival naming it sits on a contract that `isRunning()`, the same
+/// test `priorRival` applies. Callers rely only on this answer, never on the
+/// rival overlay. Pure.
+pub fn mercCompanyCommitted(gs: *GameState, id: types.MercCompanyId) bool {
     if (id == .none) return false;
+    if (mercCompanyOnContract(gs, id)) return true;
     for (gs.rivals.values()) |rv| {
         if (rv.merc_company_id != id) continue;
         const contract = gs.contracts.getPtr(rv.contract) orelse continue;
@@ -1683,6 +1711,10 @@ test "a merc company stands on its base HQ's world, is ready from its ready day,
     try std.testing.expectError(error.CorruptSave, mercCompanyBaseWorld(&gs, id));
     _ = try giveMercCompanyBaseForTest(&gs, id, "skye", 0);
     try std.testing.expectEqual(planet.find("skye").?, try mercCompanyBaseWorld(&gs, id));
+    // Where it stands is its root company force's world: none is corrupt.
+    try std.testing.expectError(error.CorruptSave, mercCompanyCurrentWorld(&gs, id));
+    const root = try gs.createForce("Root", .company, .none);
+    gs.force(root).?.outfit = .{ .merc_company = id };
     try std.testing.expectEqual(planet.find("skye").?, try mercCompanyCurrentWorld(&gs, id));
     // A base on no catalog world is corruption, never a default world.
     (try mercCompanyBase(&gs, id)).planet_key = "nowhere";

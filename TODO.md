@@ -284,10 +284,23 @@ A package has one primary invariant or subsystem outcome.
   `OppositeSide` is the holder's own, and a company's posture, world
   and a standing need's stand-down see every outfit's; no production
   path creates an NPC contract; no schema step.
-- [ ] P5d R11b NPC contracts and travel: conflicts' positions are taken
-  by NPC company forces as contracts under the player's acceptance,
-  travel, pay and release rules (replaces P5d.1i and P5d.1j). Needs
-  R11a.
+- [x] P5d R11b NPC contracts and travel: while a conflict prepares,
+  its aggressor side hires at most `npc_hires_per_side` (1) merc
+  companies (undissolved, ready, at strength, home, uncommitted, of
+  neither a foe's nor the defender's faction), the earliest to arrive
+  first, as contracts of the player's type through the player's
+  acceptance (`contract_control.hireMercCompany`): its travel from where
+  the company stands (the player's `arrive_day` for the same route; a
+  late candidate refused `TooLateToArrive`), the player's position terms
+  priced off the company's own operating cost and drawn on `.politics`,
+  the advance and signing bonus less outbound freight and each month's
+  net paid quietly into its base HQ's funds; it arrives on station,
+  completes at its end day with no player effect and travels home by the
+  player's recall rule (`merc_contracts`); an NPC contract fights no
+  engagement and reaches no player surface but its company's sheet, and
+  a company on its own contract is committed and never an overlay rival
+  (replaces P5d.1i and P5d.1j); schema v87 with a chained v71–v86 → v87
+  migration that changes no row.
 - [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
   payroll and HQ upkeep owners charge NPC outfits; dissolution by the
   player's solvency rule (P6). Needs R11b.

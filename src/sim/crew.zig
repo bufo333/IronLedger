@@ -653,7 +653,7 @@ test "artillery crew company hiring consumes actual hall shortfalls and ordinary
     }
     const people_before = gs.people.count();
     const funds_before = gs.funds;
-    const payroll_before = treasury.monthlyPayroll(&gs);
+    const payroll_before = treasury.monthlyPayroll(&gs, .player);
     const result = try crewCompany(&gs, co);
     try std.testing.expectEqual(people_before + result.hired_count, gs.people.count());
     try std.testing.expectEqual(funds_before - rules.crew_count * 100, gs.funds);
@@ -666,6 +666,6 @@ test "artillery crew company hiring consumes actual hall shortfalls and ordinary
     for (gs.people.values()) |p| if (@intFromEnum(p.id) >= people_before + 1) {
         newly_hired_pay += p.monthlySalary();
     };
-    try std.testing.expectEqual(payroll_before + newly_hired_pay, treasury.monthlyPayroll(&gs));
+    try std.testing.expectEqual(payroll_before + newly_hired_pay, treasury.monthlyPayroll(&gs, .player));
     try std.testing.expectEqual(personnel.manningHave(&gs, co, .vehicle_crew), rules.crew_count);
 }

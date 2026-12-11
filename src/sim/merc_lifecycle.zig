@@ -3317,7 +3317,13 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // its rolls. The churn's liquidation sells company 1's units into its
     // base through the player's sale owner and lists none of its hulls
     // (R10, R10-D1): its proceeds are in the projection, no later buy can
-    // take a sold hull, and no listing id goes to one.
+    // take a sold hull, and no listing id goes to one. Each month's new
+    // offensive conflicts hire merc companies as contracts (R11b): a hire's
+    // money and monthly pay are in their bases' funds, and a company out on
+    // one is committed, so the lifecycle keeps it. The first hires are on
+    // day 31, the first month start (conflicts 234 and 235 hire companies 7
+    // and 11), and the run makes eight; the same run with every merc company
+    // held back from hire hashes alike on every day through day 30.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 4242 });
     defer gs.deinit();
@@ -3326,7 +3332,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 14204875923049051922), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 12996921348765591438), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

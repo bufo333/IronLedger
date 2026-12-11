@@ -968,10 +968,12 @@ test "every command naming another outfit's unit, force, person, HQ or contract 
         .{ .cover_shortfall = .{ .hq = hq, .part_key = "comp_arm", .quantity = 1 } },
     };
     // Likewise every other id in a contract case names the player's own
-    // entity, so only the other outfit's contract, on station with an
-    // operation, can draw the refusal.
+    // entity (an operation of the player's own contract, when it has one),
+    // so only the other outfit's contract, on station, can draw the
+    // refusal. A merc company's contract holds no operation of its own
+    // (`contract_control.hireMercCompany`).
     const npc_contract = fc.id(.active);
-    const npc_operation = fc.operation;
+    const npc_operation: types.OperationId = if (held.operations.items.len > 0) held.operations.items[0].id else .none;
     const player_lance = a.force(co).?.children.items[0];
     const foreign_contracts = [_]Command{
         .{ .accept_contract = .{ .offer = npc_contract, .company = co } },

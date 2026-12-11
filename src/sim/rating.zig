@@ -190,7 +190,7 @@ pub fn report(gs: *GameState) !Report {
     {
         var debt: types.CBills = 0;
         for (gs.loans.items) |l| debt += l.balance;
-        const payroll = treasury.monthlyPayroll(gs);
+        const payroll = treasury.monthlyPayroll(gs, .player);
         var s: i32 = 10;
         var months: i64 = 0;
         if (debt > 0) {

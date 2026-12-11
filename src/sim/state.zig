@@ -979,11 +979,12 @@ pub const GameState = struct {
     }
 
     /// The outfit a contract belongs to (ARCHITECTURE.md §5 "Ownership";
-    /// docs/p5d-conflict-world-design.md §L principle 3, R11): its assigned
-    /// company's (`forceOutfit`), so the player's for an offer (no company)
-    /// and for a contract whose company was disbanded (`.none`), and a merc
-    /// company's for one on that company's force. Contracts of every outfit
-    /// share `contracts` and its id counter. Pure.
+    /// docs/p5d-conflict-world-design.md §L principle 3, §A "NPC company
+    /// location and travel"): its assigned company's (`forceOutfit`), so the
+    /// player's for an offer (no company) and for a contract whose company
+    /// was disbanded (`.none`), and a merc company's for its hire
+    /// (`contract_control.hireMercCompany`) on that company's force.
+    /// Contracts of every outfit share `contracts` and its id counter. Pure.
     pub fn contractOutfit(self: *const GameState, c: *const contract_mod.Contract) types.Outfit {
         return self.forceOutfit(c.assigned_company);
     }

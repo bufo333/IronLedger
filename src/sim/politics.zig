@@ -680,8 +680,9 @@ fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
 
 /// The markets-phase political step (§K "Progression is independent of the
 /// player"): today's due transitions (`prepareDue`), then on the 1st of
-/// the month the standing needs (`maintainStanding`) and `runSchemes`. NPC
-/// movements and beats are later increments'. Progression reads no player
+/// the month the standing needs (`maintainStanding`) and `runSchemes`. The
+/// merc companies' hires and movements follow it in the same phase
+/// (`merc_contracts.runDaily`). Progression reads no player
 /// state, presence or visibility but the contracts a standing need backs;
 /// presence decides only which steps are also news (`news.newsReach`).
 /// News never stops time (decision D11). Failure-atomic: an error leaves
@@ -1630,9 +1631,12 @@ test "a conflict no presence hears still resolves on its day, moves its world an
     try std.testing.expectEqual(@as(u32, 1), unheard.next_news_id);
 }
 
-test "two campaigns on one seed with their HQs on different worlds hold the same political world, and their news differs" {
+test "two campaigns on one seed with their HQs on different worlds hold the same political world and the same merc company hires and movements, and their news differs" {
     // Rule 71 and §K "Progression is independent of the player": presence
-    // decides only who hears.
+    // decides only who hears. The merc companies' hires and movements
+    // follow the political world in the same phase
+    // (`merc_contracts.runDaily`) and read no player presence either.
+    const merc_contracts = @import("merc_contracts.zig");
     var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
     defer a.deinit();
     var b = GameState.init(std.testing.allocator, .{ .seed = 73021 });
@@ -1645,11 +1649,31 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
         for ([_]*GameState{ &a, &b }) |g| {
             g.clock.advance();
             try advanceWorld(g);
+            try merc_contracts.runDaily(g);
             while (g.clock.date.day != 1) {
                 g.clock.advance();
                 try advanceWorld(g);
+                try merc_contracts.runDaily(g);
             }
         }
+    }
+    // Hires were made, and some company has moved.
+    var hires: usize = 0;
+    var moved: usize = 0;
+    for (a.contracts.values()) |*c| hires += @intFromBool(!a.contractOwnedByPlayer(c));
+    for (a.forces.values()) |f| moved += @intFromBool(!f.ownedByPlayer() and (f.location_planet != null or f.return_eta_day != null));
+    try std.testing.expect(hires > 0 and moved > 0);
+    {
+        var ha = std.hash.Wyhash.init(0);
+        var hb = std.hash.Wyhash.init(0);
+        digest.update(&ha, a.contracts);
+        digest.update(&hb, b.contracts);
+        for ([_]*GameState{ &a, &b }, [_]*std.hash.Wyhash{ &ha, &hb }) |g, h| for (g.forces.values()) |f| if (!f.ownedByPlayer()) {
+            digest.update(h, f.id);
+            digest.update(h, f.location_planet);
+            digest.update(h, f.return_eta_day);
+        };
+        try std.testing.expectEqual(ha.final(), hb.final());
     }
     var discovered: usize = 0;
     var struck: usize = 0;

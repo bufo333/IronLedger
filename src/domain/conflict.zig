@@ -211,7 +211,8 @@ pub fn localForceLances(rolled: u8, security: i16) u8 {
 
 // The timeline bounds every draw keeps: with these, `opened < discovery <
 // strike < expires` holds for every conflict `politics.runSchemes` opens.
-// A chance is a share of 10 000 bp and loyalty sits on the 1–100 scale.
+// A chance is a share of 10 000 bp and loyalty sits on the 1–100 scale. A
+// preparing aggressor side hires at least one merc company.
 comptime {
     const pol = tuning.politics;
     const file = "data/tables/tuning.zon: politics.";
@@ -226,6 +227,7 @@ comptime {
     if (pol.secession_loyalty_max < 1 or pol.secession_loyalty_max > 100) @compileError(file ++ "secession_loyalty_max must lie in 1..100");
     if (pol.schemes_per_month < 1 or pol.max_open_conflicts < 1) @compileError(file ++ "schemes_per_month and max_open_conflicts must be positive");
     if (pol.standing_lifetime_days < 1) @compileError(file ++ "standing_lifetime_days must be positive");
+    if (pol.npc_hires_per_side < 1) @compileError(file ++ "npc_hires_per_side must be positive");
 }
 
 test "status follows the days and the outcome" {
