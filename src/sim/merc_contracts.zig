@@ -192,6 +192,7 @@ fn runHires(gs: *GameState) !void {
 const contract_mod = @import("../domain/contract.zig");
 const planet = @import("../domain/planet.zig");
 const logistics = @import("../econ/logistics.zig");
+const market = @import("../econ/market.zig");
 
 /// A founded campaign (an LC commander, no company of the player's) whose
 /// seat sees an offensive conflict opened today
@@ -522,10 +523,11 @@ test "a payday pays an NPC contract arriving that day and not one whose term end
     try std.testing.expectEqual(funds[1], try rivals.mercCompanyFunds(&gs, second));
 }
 
-test "a merc company on its own contract is committed, never drawn as an OpFor rival, and never dissolved, until it completes" {
-    // docs/p5d-conflict-world-design.md §L7 "Dissolution", C1; decisions
-    // R11b-D7, R11b-D8.
+test "a merc company on its own contract is committed and no OpFor while out, and a fold in transit or on station walks out on its contract by the player's recall rule, quietly, its side hiring no one in its place" {
+    // docs/p5d-conflict-world-design.md §D "Release"; decisions P6,
+    // R11b-D7, R11b-D8, R12-D4, R12-D5, R12-D6.
     const merc_lifecycle = @import("merc_lifecycle.zig");
+    const campaign_backup = @import("campaign_backup.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87006 });
     defer gs.deinit();
     const id = try conflictForTest(&gs);
@@ -534,26 +536,88 @@ test "a merc company on its own contract is committed, never drawn as an OpFor r
     try std.testing.expect(rivals.mercCompanyEligibleAsOpFor(&gs, first));
     try std.testing.expect(!rivals.mercCompanyCommitted(&gs, first));
     const cid = try contract_control.hireMercCompany(&gs, id, root);
-    // Otherwise it qualifies for dissolution: no cash, under strength for
-    // more than its runway.
-    for (0..400) |_| gs.clock.advance();
-    (try rivals.mercCompanyBase(&gs, first)).funds = -1;
-    gs.merc_companies.getPtr(first).?.understrength_since = 0;
-    const hulls = try rivals.mercCompanyHullsForTest(&gs, std.testing.allocator, first);
-    defer std.testing.allocator.free(hulls);
-    for (hulls) |hull| try rivals.takeMercCompanyHullForTest(&gs, first, hull);
-    try std.testing.expect(rivals.mercCompanyBelowLine(&gs, first));
-    // In transit, then on station: committed, no OpFor, not dissolved.
+    try std.testing.expect(rivals.mercCompanyCommitted(&gs, first));
+    try std.testing.expect(!rivals.mercCompanyEligibleAsOpFor(&gs, first));
     for ([_]contract_mod.ContractStatus{ .transit, .active }) |status| {
-        gs.contracts.getPtr(cid).?.status = status;
-        try std.testing.expect(rivals.mercCompanyCommitted(&gs, first));
-        try std.testing.expect(!rivals.mercCompanyEligibleAsOpFor(&gs, first));
-        try std.testing.expectEqual(@as(?merc_lifecycle.DissolutionCause, null), try merc_lifecycle.dissolutionCause(&gs, first));
+        errdefer std.debug.print("status {s}\n", .{@tagName(status)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        const c = g.contracts.getPtr(cid).?;
+        if (status == .active) contract_control.arrive(&g, c);
+        // Three weeks on, off payday, owing what no sale or credit covers.
+        for (0..21) |_| g.clock.advance();
+        try std.testing.expect(!g.clock.date.isPayday());
+        (try rivals.mercCompanyBase(&g, first)).funds = -1_000_000_000;
+        try std.testing.expect(rivals.mercCompanyCommitted(&g, first));
+        try std.testing.expectEqual(@as(?merc_lifecycle.DissolutionCause, .bankrupt), try merc_lifecycle.dissolutionCause(&g, first));
+        const today = g.clock.day_index;
+        const clawback: types.CBills = if (status == .active) contract_control.breachClawback(&g, c) else 0;
+        if (status == .active) try std.testing.expect(clawback > 0);
+        const home_day = today + contract_control.returnDays(&g, root, c.planet_key).?;
+        var proceeds: types.CBills = 0;
+        for (g.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, first)) {
+            proceeds += try market.unitSaleValue(std.testing.allocator, u);
+        };
+        const funds = try rivals.mercCompanyFunds(&g, first);
+        const hired = aggressorHires(&g, id);
+        const reputation = g.reputation;
+        const cooling = g.faction_cooling.items.len;
+        var standing = std.hash.Wyhash.init(0);
+        @import("digest.zig").update(&standing, g.faction_standing);
+        const standing_before = standing.final();
+        const people_before = playerPeopleHashForTest(&g);
+        const ledger = g.ledger.transactions.items.len;
+        const log = g.event_log.items.len;
+
+        try merc_lifecycle.runMercLifecycle(&g);
+
+        try std.testing.expectEqual(today, g.merc_companies.get(first).?.dissolved_day);
+        const breached = g.contracts.get(cid).?;
+        try std.testing.expectEqual(contract_mod.ContractStatus.breached, breached.status);
+        try std.testing.expectEqual(@as(?u32, today), breached.breach_day);
+        try std.testing.expectEqual(funds - clawback + proceeds, try rivals.mercCompanyFunds(&g, first));
+        try std.testing.expectEqual(@as(?u32, home_day), g.force(root).?.return_eta_day);
+        try std.testing.expect(!rivals.mercCompanyCommitted(&g, first));
+        // Nothing of the player's moves, and the only lines are the
+        // dissolution's and its replacement's.
+        try std.testing.expectEqual(reputation, g.reputation);
+        try std.testing.expectEqual(cooling, g.faction_cooling.items.len);
+        standing = std.hash.Wyhash.init(0);
+        @import("digest.zig").update(&standing, g.faction_standing);
+        try std.testing.expectEqual(standing_before, standing.final());
+        try std.testing.expectEqual(people_before, playerPeopleHashForTest(&g));
+        try std.testing.expectEqual(ledger, g.ledger.transactions.items.len);
+        try std.testing.expectEqual(log + 2, g.event_log.items.len);
+        for (g.event_log.items[log..]) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.text, "[merc]") != null);
+        // The side still counts the contract it backed, so it hires no one
+        // in its place.
+        try std.testing.expectEqual(hired, aggressorHires(&g, id));
+        try runDaily(&g);
+        try std.testing.expectEqual(hired, aggressorHires(&g, id));
+        // The empty skeleton is home on its return day.
+        while (g.clock.day_index < home_day) {
+            g.clock.advance();
+            try runDaily(&g);
+        }
+        try std.testing.expect(posture.companyPosture(&g, root) == .home);
+
+        // The clawback is the one the player's breach of the same contract
+        // on the same day posts.
+        if (status == .active) {
+            var twin = try campaign_backup.take(&gs);
+            defer campaign_backup.discard(&twin);
+            const k = twin.contracts.getPtr(cid).?;
+            contract_control.arrive(&twin, k);
+            for (0..21) |_| twin.clock.advance();
+            const from = twin.ledger.transactions.items.len;
+            try contract_control.breach(&twin, k, "recalled by command");
+            var posted: types.CBills = 0;
+            for (twin.ledger.transactions.items[from..]) |t| if (t.category == .breach_clawback) {
+                posted -= t.amount;
+            };
+            try std.testing.expectEqual(clawback, posted);
+        }
     }
-    // Completed: free, and the runway takes it.
-    contract_control.closeCompleted(&gs, gs.contracts.getPtr(cid).?);
-    try std.testing.expect(!rivals.mercCompanyCommitted(&gs, first));
-    try std.testing.expect(try merc_lifecycle.dissolutionCause(&gs, first) != null);
 }
 
 test "a fixed-seed run's hires are pinned: the company, the conflict, the arrival by the travel rule and the terms" {

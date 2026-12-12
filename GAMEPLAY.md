@@ -306,9 +306,11 @@ you buy is gone from theirs. Its buys are quiet: they write nothing to
 your log or ledger and never move your standings.
 Wrecks on a field you held but claimed nothing from are struck off. The
 campaign log records each rival merc company's founding and its dissolution,
-with the reason. A rival company folds only after a year below strength with
-no money left and no contract on; losing its meks alone does not end it. A
-company that has lost its hulls stays in the world, out of the fight, and buys
+with the reason. Rival companies pay the same monthly bills you do (their
+people, their hulls, their base) and fold the way you would, when even
+selling everything and borrowing to the limit could not cover their debts;
+a company that folds while hired walks out on its contract. Losing its meks
+alone does not end a company. A company that has lost its hulls stays in the world, out of the fight, and buys
 back toward strength with the money it has. A company that folds sells its
 hulls the way you sell yours, for what they are worth as they stand, its
 wrecks for scrap; the money stays with the folded company, and the hulls

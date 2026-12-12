@@ -495,9 +495,9 @@ pub fn turnWarnings(gs: *GameState, alloc: std.mem.Allocator) ![]Warning {
 
     // Money first: nothing else matters if the outfit cannot pay.
     if (gs.funds + treasury.inboundToOutfit(gs) < 0) {
-        const folds = try treasury.isInsolvent(alloc, gs);
+        const folds = try treasury.isInsolvent(alloc, gs, .player);
         try out.append(alloc, .{ .kind = .insolvent, .text = try std.fmt.allocPrint(alloc, "outfit treasury overdrawn ({d}{s}) — take a loan (credit {d}), transfer funds back from an HQ or company, or sell assets (worth {d}){s}", .{
-            gs.funds, if (treasury.inboundToOutfit(gs) > 0) try std.fmt.allocPrint(alloc, ", {d} on the road", .{treasury.inboundToOutfit(gs)}) else "", try treasury.creditRemaining(alloc, gs), try treasury.liquidationValue(alloc, gs), if (folds) "; nothing left covers it: the outfit folds" else "",
+            gs.funds, if (treasury.inboundToOutfit(gs) > 0) try std.fmt.allocPrint(alloc, ", {d} on the road", .{treasury.inboundToOutfit(gs)}) else "", try treasury.creditRemaining(alloc, gs, .player), try treasury.liquidationValue(alloc, gs, .player), if (folds) "; nothing left covers it: the outfit folds" else "",
         }) });
     }
 

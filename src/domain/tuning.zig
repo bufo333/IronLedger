@@ -813,10 +813,6 @@ pub const Tuning = struct {
         /// multiplied by force.lance_size by the procurement selector
         /// (docs/p2-conventional-combat-design.md §NPC Policy). // TUNE
         merc_company_air_reserve_lances: u8,
-        /// Whole calendar months a world merc company may stay below its
-        /// band's line before it can dissolve (docs/p5d-conflict-world-design.md
-        /// §L7 "Dissolution": the owner-approved 12-month runway). // TUNE
-        npc_understrength_runway_months: u32,
         /// Flat starting hull-pool size for the Periphery/pirates faction (PER)
         /// at campaign creation. PER manufactures nothing
         /// (replenishment_hulls_per_year = 0) and is salvage-replenished only, so

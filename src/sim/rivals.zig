@@ -28,6 +28,7 @@ const contract_market = @import("contract_market.zig");
 const sites = @import("sites.zig");
 const posture = @import("posture.zig");
 const part_mod = @import("../domain/part.zig");
+const treasury = @import("treasury.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -179,11 +180,26 @@ pub fn validateMercCompanyReadyDays(gs: *const GameState) error{CorruptSave}!voi
 }
 
 /// Merc company `id`'s cash: its base HQ's `funds`
-/// (docs/p5d-conflict-world-design.md R6b-D4). Every NPC buy, black-market
-/// draw and the dissolution rule read it. `CorruptSave` when the company
-/// holds no HQ. Pure.
+/// (docs/p5d-conflict-world-design.md R6b-D4), the cash the solvency rule
+/// reads for its outfit (`treasury.outfitCash`). Every NPC buy and
+/// black-market draw reads it. `CorruptSave` when the company holds no HQ.
+/// Pure.
 pub fn mercCompanyFunds(gs: *const GameState, id: types.MercCompanyId) error{CorruptSave}!types.CBills {
     return (try mercCompanyBase(gs, id)).funds;
+}
+
+/// Single owner of merc company `id`'s monthly bill
+/// (docs/p5d-conflict-world-design.md §L principle 3, R12-D1): what the
+/// player's owners bill its outfit for the same assets, its payroll at the
+/// full rate (`treasury.monthlyPayroll`), its hulls' monthly bills, wrecks
+/// and benched hulls included (`treasury.monthlyHullUpkeep`), and its base
+/// HQ's upkeep (`treasury.monthlyHqUpkeep`). It holds no loan, supply link,
+/// artillery or courier, so nothing else is billed. Reads only its own
+/// people, units and HQ. `CorruptSave` when it holds no HQ. Pure.
+pub fn mercCompanyMonthlyBill(gs: *GameState, id: types.MercCompanyId) error{CorruptSave}!types.CBills {
+    _ = try mercCompanyBase(gs, id);
+    const outfit: types.Outfit = .{ .merc_company = id };
+    return treasury.monthlyPayroll(gs, outfit) + treasury.monthlyHullUpkeep(gs, outfit) + treasury.monthlyHqUpkeep(gs, outfit);
 }
 
 /// Charge merc company `id` `amount` (≥ 0) for its field work: one debit
@@ -374,18 +390,21 @@ pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool 
 /// Single owner of "is a merc company of `band` with `counts` below its line"
 /// (rule 20/3): its active meks fall short of `merc_band.lineTarget`
 /// (docs/p5d-conflict-world-design.md §L7 step 5, §L8). Vehicles and
-/// aerospace hulls never count toward it. OpFor readiness, the mek purchase
-/// target and the dissolution runway all read this one test. Pure.
+/// aerospace hulls never count toward it. OpFor readiness and the mek
+/// purchase target read this one test; it keeps no company and folds none.
+/// Pure.
 pub fn mercCompanyUnderstrength(band: *const merc_band.Band, counts: MercHullCounts) bool {
     return counts.meks < merc_band.lineTarget(band);
 }
 
 /// Single owner of "does this merc company hold an active commitment"
-/// (rule 20; docs/p5d-conflict-world-design.md §D, §L7 "Dissolution", C1,
-/// R11b-D8): it is out on its own contract (`mercCompanyOnContract`), or
-/// some rival naming it sits on a contract that `isRunning()`, the same
-/// test `priorRival` applies. Callers rely only on this answer, never on the
-/// rival overlay. Pure.
+/// (rule 20; docs/p5d-conflict-world-design.md §D, R11b-D8, R12-D5): it is
+/// out on its own contract (`mercCompanyOnContract`), or some rival naming
+/// it sits on a contract that `isRunning()`, the same test `priorRival`
+/// applies. The hire's eligibility (`merc_contracts.hireCandidate`) reads
+/// it; dissolution does not, so a committed company still folds by the
+/// solvency rule. Callers rely only on this answer, never on the rival
+/// overlay. Pure.
 pub fn mercCompanyCommitted(gs: *GameState, id: types.MercCompanyId) bool {
     if (id == .none) return false;
     if (mercCompanyOnContract(gs, id)) return true;
@@ -418,10 +437,9 @@ pub const MercHullCounts = struct {
 /// Count a merc company's owned hulls by chassis kind, crewed or not: each
 /// unit that stands in the line (`Unit.standsInLine`), is on the bench
 /// (`Unit.inShop`) or is a wreck the company keeps (`mercCompanyKeepsWreck`;
-/// docs/p5d-conflict-world-design.md R8-D4). The procurement need, the
-/// understrength record and the dissolution runway read owned hulls, so a
-/// hull waiting for a crew or coming back from the bay fills its slot and
-/// is not bought twice. Other kinds and unknown chassis are not counted; an
+/// docs/p5d-conflict-world-design.md R8-D4). The procurement need reads
+/// owned hulls, so a hull waiting for a crew or coming back from the bay
+/// fills its slot and is not bought twice. Other kinds and unknown chassis are not counted; an
 /// id that owns no unit counts zero. Pure.
 pub fn mercCompanyHullCounts(gs: *GameState, id: types.MercCompanyId) MercHullCounts {
     var counts: MercHullCounts = .{};

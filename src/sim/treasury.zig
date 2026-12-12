@@ -272,6 +272,20 @@ pub fn hullUpkeepSplit(alloc: std.mem.Allocator, gs: *GameState) !CompanySplit {
     return .{ .raw_total = monthlyHullUpkeep(gs, .player), .per_company = buckets };
 }
 
+/// The HQ ledger: the sum of `monthly_upkeep` over every HQ of `outfit`
+/// (ARCH §9.6), what its payday charges its bases. The player's payday
+/// posts each of its HQs' own upkeep to that HQ, and the Desk forecast
+/// shows this sum; a merc company's monthly bill
+/// (`rivals.mercCompanyMonthlyBill`) charges its base's
+/// (docs/p5d-conflict-world-design.md R12-D1). Pure.
+pub fn monthlyHqUpkeep(gs: *const GameState, outfit: types.Outfit) types.CBills {
+    var total: types.CBills = 0;
+    for (gs.hqs.values()) |*h| if (std.meta.eql(h.outfit, outfit)) {
+        total += h.monthly_upkeep;
+    };
+    return total;
+}
+
 /// Sum of monthly salaries for everyone of `outfit` on the books (active or
 /// wounded); the player's after the paymaster's discount if the commander
 /// has one, which is the player's alone, and another outfit's at the full
@@ -336,50 +350,96 @@ pub fn nextPaydayContractPay(gs: *GameState) types.CBills {
 }
 
 // -------------------------------------------------------- liquidation
+//
+// The solvency owners are outfit-scoped (ARCH §11;
+// docs/p5d-conflict-world-design.md §L principle 3, decision P6): one rule
+// read on the player's outfit or on a merc company's. Artillery, the outfit
+// depot's `spare_parts`, loans and couriers are the player's alone, so they
+// count only for `.player`.
 
-/// Nothing left covers the hole: funds, everything sellable and every
-/// credit line together are below zero. The checklist warns on it and the
-/// payday folds the outfit on it; one expression.
-pub fn isInsolvent(alloc: std.mem.Allocator, gs: *GameState) !bool {
-    return gs.funds + try liquidationValue(alloc, gs) + try creditRemaining(alloc, gs) < 0;
+/// An outfit's cash: the player's outfit treasury (`gs.funds`), or a merc
+/// company's base HQ's funds, its seat's (`GameState.seatOf`;
+/// R6b-D4). `CorruptSave` for a merc company holding no HQ. Pure.
+pub fn outfitCash(gs: *const GameState, outfit: types.Outfit) error{CorruptSave}!types.CBills {
+    return switch (outfit) {
+        .player => gs.funds,
+        .merc_company => (gs.hqs.getPtr(gs.seatOf(outfit)) orelse return error.CorruptSave).funds,
+    };
 }
 
-/// Everything the outfit could raise by selling its hulls, stock and all its
-/// HQs but the seat.
-pub fn liquidationValue(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
+/// Nothing left covers the hole: `outfit`'s cash (`outfitCash`), everything
+/// it could sell and its credit line left, together, are below zero. The
+/// checklist warns on it, the player's turn start folds the player on it
+/// and the monthly lifecycle pass folds a merc company on it
+/// (`solvency`); one expression.
+pub fn isInsolvent(alloc: std.mem.Allocator, gs: *GameState, outfit: types.Outfit) !bool {
+    return try outfitCash(gs, outfit) + try liquidationValue(alloc, gs, outfit) + try creditRemaining(alloc, gs, outfit) < 0;
+}
+
+/// Everything `outfit` could raise by selling its hulls, its stock and all
+/// its HQs but its seat (`GameState.seatOf`): its units at
+/// `market.unitSaleValue`, the stock of its HQs, and every other HQ of its
+/// at `market.hqSaleValue`; for the player also its artillery and the
+/// outfit depot's stock. A merc company holds only its seat, so no HQ of
+/// its is sold.
+pub fn liquidationValue(alloc: std.mem.Allocator, gs: *GameState, outfit: types.Outfit) !types.CBills {
     var total: types.CBills = 0;
     var uit = gs.units.iterator();
-    while (uit.next()) |e| if (e.value_ptr.ownedByPlayer()) {
+    while (uit.next()) |e| if (std.meta.eql(e.value_ptr.outfit, outfit)) {
         total += try market.unitSaleValue(alloc, e.value_ptr);
     };
-    for (gs.artillery_formations.values()) |*f| total += artillery.saleValue(f);
-    var sit = gs.spare_parts.iterator();
-    while (sit.next()) |e| total += market.stockSaleValue(e.key_ptr.*, e.value_ptr.*);
+    if (outfit == .player) {
+        for (gs.artillery_formations.values()) |*f| total += artillery.saleValue(f);
+        var sit = gs.spare_parts.iterator();
+        while (sit.next()) |e| total += market.stockSaleValue(e.key_ptr.*, e.value_ptr.*);
+    }
     var hqs_it = gs.hqs.iterator();
     while (hqs_it.next()) |e| {
-        if (!e.value_ptr.ownedByPlayer()) continue;
+        if (!std.meta.eql(e.value_ptr.outfit, outfit)) continue;
         var st = e.value_ptr.stock.iterator();
         while (st.next()) |line| total += market.stockSaleValue(line.key_ptr.*, line.value_ptr.*);
     }
-    const seat = gs.seat();
+    const seat = gs.seatOf(outfit);
     var hit = gs.hqs.iterator();
     while (hit.next()) |e| {
-        if (!e.value_ptr.ownedByPlayer() or e.value_ptr.id == seat) continue;
+        if (!std.meta.eql(e.value_ptr.outfit, outfit) or e.value_ptr.id == seat) continue;
         total += market.hqSaleValue(e.value_ptr);
     }
     return total;
 }
 
-/// Lenders extend half the liquidation value plus a floor.
-pub fn creditLimit(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
-    return types.applyBp(try liquidationValue(alloc, gs), tuning.finance.credit_liquidation_bp) + tuning.finance.credit_floor;
+/// Lenders extend `outfit` half its liquidation value plus a floor.
+pub fn creditLimit(alloc: std.mem.Allocator, gs: *GameState, outfit: types.Outfit) !types.CBills {
+    return types.applyBp(try liquidationValue(alloc, gs, outfit), tuning.finance.credit_liquidation_bp) + tuning.finance.credit_floor;
 }
 
-/// The credit line left after every open loan.
-pub fn creditRemaining(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
+/// `outfit`'s credit line left after every open loan; the loans are the
+/// player's, so a merc company's is its whole line.
+pub fn creditRemaining(alloc: std.mem.Allocator, gs: *GameState, outfit: types.Outfit) !types.CBills {
     var owed: types.CBills = 0;
-    for (gs.loans.items) |l| owed += l.balance;
-    return @max(0, try creditLimit(alloc, gs) - owed);
+    if (outfit == .player) for (gs.loans.items) |l| {
+        owed += l.balance;
+    };
+    return @max(0, try creditLimit(alloc, gs, outfit) - owed);
+}
+
+/// An outfit's standing under the solvency rule.
+pub const Solvency = enum { solvent, insolvent, bankrupt };
+
+/// Single owner of the solvency rule (ARCH §11; decision P6): `outfit` is
+/// `solvent` while its cash (`outfitCash`), with the player's couriers
+/// bound for its treasury (`inboundToOutfit`), is not below zero;
+/// `bankrupt` when nothing covers the hole (`isInsolvent`); `insolvent`
+/// between, when a sale or the credit line still could. The player's turn
+/// start holds on `insolvent` and folds on `bankrupt` (`tick`); a merc
+/// company, which never borrows, keeps operating while `insolvent` and
+/// folds on `bankrupt` (`merc_lifecycle.dissolutionCause`). Changes
+/// nothing; `CorruptSave` for a merc company holding no HQ.
+pub fn solvency(alloc: std.mem.Allocator, gs: *GameState, outfit: types.Outfit) !Solvency {
+    const inbound: types.CBills = if (outfit == .player) inboundToOutfit(gs) else 0;
+    if (try outfitCash(gs, outfit) + inbound >= 0) return .solvent;
+    if (!try isInsolvent(alloc, gs, outfit)) return .insolvent;
+    return .bankrupt;
 }
 
 // ---- C4b handlers (moved from commands.zig) ----
@@ -453,7 +513,7 @@ pub fn execSetPolicy(gs: *GameState, p: @FieldType(Command, "set_policy")) Error
 pub fn execTakeLoan(gs: *GameState, l: @FieldType(Command, "take_loan")) Error!Result {
     if (l.principal <= 0 or l.term_months == 0) return Error.NoSuchLoan;
     if (l.term_months > tuning.finance.loan_max_term_months) return Error.LoanTermTooLong;
-    if (l.principal > try creditRemaining(gs.scratch(), gs)) return Error.CreditExceeded;
+    if (l.principal > try creditRemaining(gs.scratch(), gs, .player)) return Error.CreditExceeded;
     const rate_bp: types.Bp = tuning.finance.loan_rate_bp; // 12%/yr simple interest
     const total_interest = finance_mod.totalInterest(l.principal, rate_bp, l.term_months);
     const loan_id: types.LoanId = @enumFromInt(gs.next_loan_id);
@@ -609,14 +669,108 @@ test "the credit line is backed by what the outfit could sell, less what it owes
     var gs = GameState.init(std.testing.allocator, .{ .seed = 1214 });
     defer gs.deinit();
     _ = try gs.addUnit("SHD-2H");
-    const worth = try liquidationValue(std.testing.allocator, &gs);
+    const worth = try liquidationValue(std.testing.allocator, &gs, .player);
     try std.testing.expect(worth > 0);
-    try std.testing.expectEqual(types.applyBp(worth, tuning.finance.credit_liquidation_bp) + tuning.finance.credit_floor, try creditLimit(std.testing.allocator, &gs));
-    try std.testing.expectEqual(try creditLimit(std.testing.allocator, &gs), try creditRemaining(std.testing.allocator, &gs));
-    gs.funds = -(worth + try creditRemaining(std.testing.allocator, &gs)) - 1;
-    try std.testing.expect(try isInsolvent(std.testing.allocator, &gs));
+    try std.testing.expectEqual(types.applyBp(worth, tuning.finance.credit_liquidation_bp) + tuning.finance.credit_floor, try creditLimit(std.testing.allocator, &gs, .player));
+    try std.testing.expectEqual(try creditLimit(std.testing.allocator, &gs, .player), try creditRemaining(std.testing.allocator, &gs, .player));
+    gs.funds = -(worth + try creditRemaining(std.testing.allocator, &gs, .player)) - 1;
+    try std.testing.expect(try isInsolvent(std.testing.allocator, &gs, .player));
     gs.funds = 0;
-    try std.testing.expect(!(try isInsolvent(std.testing.allocator, &gs)));
+    try std.testing.expect(!(try isInsolvent(std.testing.allocator, &gs, .player)));
+}
+
+/// A merc company `id` of the replacement band based on `world` holding
+/// `funds`, with one LCT-1V of `quality` and `stock` units of armor at its
+/// base. Its outfit.
+fn solvencyCompanyForTest(gs: *GameState, id: u32, world: []const u8, funds: types.CBills, quality: types.Quality, stock: u32) !types.Outfit {
+    const rivals = @import("rivals.zig");
+    const company: types.MercCompanyId = @enumFromInt(id);
+    try gs.merc_companies.put(gs.allocator(), company, .{ .id = company, .archetype_key = "enemy_raiders", .unit_name = "Co", .faction_key = "DC", .band_key = @import("../domain/merc_band.zig").replacementBand().key });
+    const base = try rivals.giveMercCompanyBaseForTest(gs, company, world, funds);
+    const hull: types.HullInstanceId = @enumFromInt(gs.next_hull_instance_id);
+    gs.next_hull_instance_id += 1;
+    try gs.hull_instances.put(gs.allocator(), hull, .{ .id = hull, .base_key = "LCT-1V", .owner = .{ .merc_company = company } });
+    try rivals.giveMercCompanyHullsForTest(gs, company, &.{hull});
+    for (gs.units.values()) |*u| if (u.hull_instance_id == hull) {
+        u.quality = quality;
+    };
+    if (stock > 0) try gs.addStock(.{ .hq = base }, "armor", stock);
+    gs.next_merc_company_id = @max(gs.next_merc_company_id, id + 1);
+    return .{ .merc_company = company };
+}
+
+test "solvency is outfit-local: each outfit's cash, hulls, stock and credit line are its own, and the player's loans, artillery and depot count only for the player" {
+    // docs/p5d-conflict-world-design.md decision P6; rules 22, 23, 71: two
+    // merc companies on unequal bases with unequal hulls and stock, beside a
+    // rich player with a loan, an artillery battery and depot stock.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1215 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .line_officer);
+    _ = try gs.addUnit("SHD-2H");
+    try gs.addStock(.outfit, "armor", 3);
+    try gs.artillery_formations.put(gs.allocator(), @enumFromInt(1), .{ .id = @enumFromInt(1), .hull = .none, .acquisition_day = 0, .paid_price = 0, .placement = .{ .hq_pool = gs.seat() } });
+    _ = try @import("commands.zig").execute(&gs, .{ .take_loan = .{ .principal = 100_000, .term_months = 6 } });
+    const player_worth = try liquidationValue(std.testing.allocator, &gs, .player);
+    const player_credit = try creditRemaining(std.testing.allocator, &gs, .player);
+    try std.testing.expect(player_credit < try creditLimit(std.testing.allocator, &gs, .player));
+
+    const rich = try solvencyCompanyForTest(&gs, 1, "luthien", 5_000_000, .f, 4);
+    const poor = try solvencyCompanyForTest(&gs, 2, "new_samarkand", -1, .a, 0);
+    // The player's figures do not move with the companies' assets.
+    try std.testing.expectEqual(player_worth, try liquidationValue(std.testing.allocator, &gs, .player));
+    try std.testing.expectEqual(player_credit, try creditRemaining(std.testing.allocator, &gs, .player));
+
+    for ([_]types.Outfit{ rich, poor }) |outfit| {
+        const base = gs.hqs.getPtr(gs.seatOf(outfit)).?;
+        // Its own hull and its base's stock; never the player's loan,
+        // artillery or depot, nor the other company's assets.
+        var expected: types.CBills = 0;
+        for (gs.units.values()) |*u| if (std.meta.eql(u.outfit, outfit)) {
+            expected += try market.unitSaleValue(std.testing.allocator, u);
+        };
+        var st = base.stock.iterator();
+        while (st.next()) |line| expected += market.stockSaleValue(line.key_ptr.*, line.value_ptr.*);
+        try std.testing.expectEqual(expected, try liquidationValue(std.testing.allocator, &gs, outfit));
+        try std.testing.expectEqual(types.applyBp(expected, tuning.finance.credit_liquidation_bp) + tuning.finance.credit_floor, try creditLimit(std.testing.allocator, &gs, outfit));
+        try std.testing.expectEqual(try creditLimit(std.testing.allocator, &gs, outfit), try creditRemaining(std.testing.allocator, &gs, outfit));
+        try std.testing.expectEqual(base.funds, try outfitCash(&gs, outfit));
+    }
+    try std.testing.expect(try liquidationValue(std.testing.allocator, &gs, rich) > try liquidationValue(std.testing.allocator, &gs, poor));
+
+    // A rich player keeps no poor company from folding: at exactly zero it
+    // stands, one C-bill lower it is bankrupt, and the player is untouched.
+    const poor_base = gs.hqs.getPtr(gs.seatOf(poor)).?;
+    const cover = try liquidationValue(std.testing.allocator, &gs, poor) + try creditRemaining(std.testing.allocator, &gs, poor);
+    poor_base.funds = -cover;
+    try std.testing.expectEqual(Solvency.insolvent, try solvency(std.testing.allocator, &gs, poor));
+    try std.testing.expect(!try isInsolvent(std.testing.allocator, &gs, poor));
+    poor_base.funds = -cover - 1;
+    try std.testing.expectEqual(Solvency.bankrupt, try solvency(std.testing.allocator, &gs, poor));
+    try std.testing.expectEqual(Solvency.solvent, try solvency(std.testing.allocator, &gs, rich));
+    try std.testing.expectEqual(Solvency.solvent, try solvency(std.testing.allocator, &gs, .player));
+    // The player's couriers bound home count for the player alone.
+    gs.funds = -1;
+    try gs.fund_couriers.append(gs.allocator(), .{ .to = .outfit, .amount = 1, .sent_day = 0, .eta_day = 5 });
+    try std.testing.expectEqual(Solvency.solvent, try solvency(std.testing.allocator, &gs, .player));
+    try std.testing.expectEqual(Solvency.bankrupt, try solvency(std.testing.allocator, &gs, poor));
+    // A company with no base is corrupt.
+    try gs.merc_companies.put(gs.allocator(), @enumFromInt(9), .{ .id = @enumFromInt(9), .band_key = "band_3" });
+    try std.testing.expectError(error.CorruptSave, solvency(std.testing.allocator, &gs, .{ .merc_company = @enumFromInt(9) }));
+}
+
+test "the HQ ledger sums each outfit's own HQs' upkeep" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1216 });
+    defer gs.deinit();
+    _ = try @import("founding.zig").createCommander(&gs, "T", .LC, .line_officer);
+    var player_upkeep: types.CBills = 0;
+    for (gs.hqs.values()) |h| player_upkeep += h.monthly_upkeep;
+    try std.testing.expect(player_upkeep > 0);
+    const company = try solvencyCompanyForTest(&gs, 1, "luthien", 0, .d, 0);
+    const base = gs.hqs.get(gs.seatOf(company)).?;
+    try std.testing.expect(base.monthly_upkeep > 0);
+    try std.testing.expectEqual(player_upkeep, monthlyHqUpkeep(&gs, .player));
+    try std.testing.expectEqual(base.monthly_upkeep, monthlyHqUpkeep(&gs, company));
+    try std.testing.expectEqual(@as(types.CBills, 0), monthlyHqUpkeep(&gs, .{ .merc_company = @enumFromInt(2) }));
 }
 
 test "a transfer debits now and credits on arrival; a short treasury refuses and nothing moves" {

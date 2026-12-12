@@ -271,15 +271,42 @@ pub fn recordBattle(gs: *GameState, c: *contract_mod.Contract, enemy_bv: i64, sc
     commitRecordBattle(gs, &prepared);
 }
 
-/// The breach clause: recalled early, or combat-ineffective with no
-/// replacements in time. Pro-rated advance back, remainder forfeited,
-/// reputation −2, and the employer's faction cools for a year.
-pub fn breach(gs: *GameState, c: *contract_mod.Contract, reason: []const u8) !void {
-    if (!c.isRunning()) return;
+/// The breach clause's clawback (ARCH §7; CamOps payment terms): the
+/// advance pro-rated over the part of the term not yet served on the
+/// campaign day, so a contract breached on its first day returns it whole
+/// and one breached at term returns nothing. Every outfit's breach on
+/// station owes it (docs/p5d-conflict-world-design.md §D "Release",
+/// R12-D4). Pure.
+pub fn breachClawback(gs: *const GameState, c: *const contract_mod.Contract) types.CBills {
     const total_days: i64 = @as(i64, c.terms.length_months) * types.days_per_month;
     const elapsed: i64 = if (c.start_day) |s| @as(i64, gs.clock.day_index) - @as(i64, s) else 0;
     const remaining_frac_bp: types.Bp = @intCast(std.math.clamp(@divTrunc((total_days - elapsed) * 10_000, @max(1, total_days)), 0, 10_000));
-    const clawback = types.applyBp(c.terms.advanceAmount(), remaining_frac_bp);
+    return types.applyBp(c.terms.advanceAmount(), remaining_frac_bp);
+}
+
+/// Every outfit's breached close: the contract `breached` on the campaign
+/// day. Its company's world is its caller's (`finishTour` on station,
+/// `abortInTransit` on the road). Cannot fail.
+fn markBreached(gs: *const GameState, c: *contract_mod.Contract) void {
+    c.status = .breached;
+    c.breach_day = gs.clock.day_index;
+}
+
+/// Every outfit's recall in transit (ARCH §7): aborted, `breached` on the
+/// campaign day with no clawback and no fee, its company turned around at
+/// the world it was bound for. Cannot fail.
+fn abortInTransit(gs: *GameState, c: *contract_mod.Contract) void {
+    markBreached(gs, c);
+    if (gs.force(c.assigned_company)) |f| f.location_planet = c.planet_key;
+}
+
+/// The breach clause: recalled early, or combat-ineffective with no
+/// replacements in time. Pro-rated advance back (`breachClawback`),
+/// remainder forfeited, reputation −2, and the employer's faction cools
+/// for a year.
+pub fn breach(gs: *GameState, c: *contract_mod.Contract, reason: []const u8) !void {
+    if (!c.isRunning()) return;
+    const clawback = breachClawback(gs, c);
     if (clawback > 0) {
         try gs.postTransaction(.{
             .day = gs.clock.day_index,
@@ -290,8 +317,7 @@ pub fn breach(gs: *GameState, c: *contract_mod.Contract, reason: []const u8) !vo
             .note = "advance clawback",
         });
     }
-    c.status = .breached;
-    c.breach_day = gs.clock.day_index;
+    markBreached(gs, c);
     // Morale: a breach shames everyone.
     _ = @import("personnel.zig").adjustMoraleAll(gs, tuning.person.morale_contract_breached);
     try gs.log(.rotation, .{ .company = c.assigned_company, .contract = c.id }, "[morale] the breach is felt across the outfit ({d} morale)", .{tuning.person.morale_contract_breached});
@@ -338,13 +364,7 @@ fn finishTour(gs: *GameState, c: *const contract_mod.Contract) void {
 /// breach. Returns the days until it arrives.
 pub fn recall(gs: *GameState, company: types.ForceId) !u32 {
     if (gs.deploymentContract(company)) |c| {
-        if (c.status == .active) try breach(gs, c, "recalled by command") else {
-            // Aborted in transit: no clawback, no fee — the dropships turn
-            // around from the destination they were bound for.
-            c.status = .breached;
-            c.breach_day = gs.clock.day_index;
-            if (gs.force(company)) |f| f.location_planet = c.planet_key;
-        }
+        if (c.status == .active) try breach(gs, c, "recalled by command") else abortInTransit(gs, c);
     }
     const f = gs.force(company) orelse return 0;
     const from_key = f.location_planet orelse return 0;
@@ -352,6 +372,35 @@ pub fn recall(gs: *GameState, company: types.ForceId) !u32 {
     startHome(gs, company, days);
     try gs.log(.contract, .{ .company = company }, "[movement] {s} recalled home — {d} days in transit", .{ f.name, days });
     return days;
+}
+
+/// Merc company `id` walks out on its running contract as it dissolves
+/// (docs/p5d-conflict-world-design.md §D "Release", R11b-D7, R12-D4): the
+/// player's recall of its root company force with the player's own effects
+/// omitted. On station the contract is breached, the pro-rated advance
+/// (`breachClawback`) debited quietly from its base HQ's funds
+/// (`rivals.chargeMercCompanyFunds`) and its tour finished (`finishTour`);
+/// in transit it is aborted with no clawback (`abortInTransit`). Then the
+/// company starts home by the recall travel rule (`returnDays` from the
+/// contract's world, `startHome`), and the NPC return step brings it home
+/// on its day. No ledger row, line, morale, reputation, cooling or
+/// standing, which are the player's (R11b-D4, R12-D6). A company with no
+/// running contract, or no root company force, is untouched. The road home
+/// and the base are found before the first change: `CorruptSave` for no
+/// road home or no base HQ, nothing changed. Draws nothing.
+pub fn breachMercCompanyContract(gs: *GameState, id: types.MercCompanyId) error{CorruptSave}!void {
+    const company = rivals_m.mercCompanyForce(gs, id) orelse return;
+    const c = gs.deploymentContract(company) orelse return;
+    const days = returnDays(gs, company, c.planet_key) orelse return error.CorruptSave;
+    const on_station = c.status == .active;
+    // The debit is the first change and refuses before it, so a company
+    // with no base changes nothing.
+    try rivals_m.chargeMercCompanyFunds(gs, id, if (on_station) breachClawback(gs, c) else 0);
+    if (on_station) {
+        markBreached(gs, c);
+        finishTour(gs, c);
+    } else abortInTransit(gs, c);
+    startHome(gs, company, days);
 }
 
 /// The road home every outfit's company takes (ARCH §9.7;

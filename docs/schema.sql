@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 87, the current store and campaign format. Schema
+-- Matches schema_version 88, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85 or v86 store reaches 87 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86 or v87 store reaches 88 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -17,10 +17,11 @@
 -- company's base HQ hold `stock` and its own `bay_job` rows, v85 → v86
 -- changes no table and lets a `part_order` name a merc company's base HQ,
 -- v86 → v87 changes no table and lets a `contract` name a merc company's
--- root company force, its hire; see each at its table). Older and newer
+-- root company force, its hire, v87 → v88 rebuilds `merc_company` without
+-- `understrength_since`; see each at its table). Older and newer
 -- formats are refused before persistent mutation under
 -- docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 87.
+-- schema 88.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -89,7 +90,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 86 (a v71–v85 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 88 (a v71–v87 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -1377,6 +1378,14 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 -- staffed from a fresh generator on the campaign's retained seed
 -- (`desksV83`): each admin's person rows, its merc_company_person row, its
 -- posting, the base HQ's staff count and next_person_id past them.
+-- Migration v87 → v88 (`migrateV87ToV88`; docs/p5d-conflict-world-design.md
+-- R12, decision P6): the table is rebuilt create–copy–drop–rename in stored
+-- order without understrength_since, every other column copied as stored. A
+-- company folds by the player's solvency rule, which reads no understrength
+-- record, so the dropped value has no reconstruction (its compatibility
+-- value is its absence). The source check refuses an understrength_since
+-- that is not NULL or an integer day in 0..u32 not after its campaign's day
+-- as CorruptStore.
 CREATE TABLE merc_company (
     cid              INTEGER NOT NULL,
     ord              INTEGER NOT NULL,                  -- stable insertion order for deterministic digest
@@ -1392,7 +1401,6 @@ CREATE TABLE merc_company (
     dissolved_day    INTEGER NOT NULL DEFAULT 0,        -- 0 = active; nonzero = day_index dissolved
     logo_key         TEXT    NOT NULL DEFAULT '',       -- logo basename; '' legacy
     band_key         TEXT    NOT NULL,                  -- -> data/tables/merc_bands.zon; unknown = CorruptSave (v68)
-    understrength_since INTEGER CHECK (understrength_since IS NULL OR (typeof(understrength_since)='integer' AND understrength_since BETWEEN 0 AND 4294967295)), -- day_index first found below its band's line; NULL = at its line; > campaign.day = CorruptSave (v69)
     ready_day        INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295), -- day_index it can first muster; >= founded_day (v76)
     PRIMARY KEY (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED

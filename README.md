@@ -575,9 +575,11 @@ only within 60 light-years of it, including the wrecks left on a lost field
 when they surface on the black market. Hulls a house sells wholesale, such as
 its factory surplus, are the exception: any company can order them, and they
 ship from the house capital, so a distant company waits out the travel time
-before the hull arrives and can fight. A company folds
-after a year below strength with no money and no contract, and is replaced the
-same month; the log records both. The Desk's Merc companies leaderboard ranks
+before the hull arrives and can fight. Rival companies pay the same monthly
+bills you do (their people, their hulls, their base) and fold the way you
+would, when even selling everything and borrowing to the limit could not
+cover their debts; a company that folds while hired walks out on its
+contract. A folded company is replaced the same month; the log records both. The Desk's Merc companies leaderboard ranks
 them. While a war is being prepared, the attacking house hires a rival
 company for it: the company travels there and back the way yours does, is
 paid by the same terms, quietly, and its sheet shows where it is and the

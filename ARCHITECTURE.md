@@ -375,8 +375,10 @@ cheap, copyable, and impossible to mix up.
   seat them by the player's auto-assign rule (`crew.autoAssignOrdinary`), all
   on the company's own outfit (`merc_lifecycle.prepareCrews`, inside the
   lifecycle's one commit). Each hire is the player's walk-in roll with no
-  bonus, drawn on `.rivals`; there is no signing bonus, payroll, turnover,
-  training, rest, rank, share or award for them (R12 and later). Enemy hits
+  bonus, drawn on `.rivals`; their salaries are paid in the company's monthly
+  bill at the full rate (R12-D1, §9.8 "Merc-company base and board"), and
+  there is no signing bonus, turnover, training, rest, rank, share or award
+  for them (R13 and later). Enemy hits
   wound and kill them through the player's per-hit casualty code: a KIA
   vacates its seat on its own unit only, counts in no player statistic and is
   paid no severance (`personnel.depart`), and their wounds, returns to duty
@@ -449,8 +451,8 @@ cheap, copyable, and impossible to mix up.
   holds strike them off, the skeleton staying. Units are created in
   purchase order and removed with an ordered removal, so a company's units in
   `GameState.units` order are its hulls in the order every NPC draw sees
-  them. Owned strength (`rivals.mercCompanyHullCounts`: procurement need,
-  the understrength record and the dissolution runway) counts a unit that
+  them. Owned strength (`rivals.mercCompanyHullCounts`: the procurement
+  need) counts a unit that
   stands in the line (`Unit.standsInLine`), crewed or not, one on the bench
   (`Unit.inShop`) and a wreck the company keeps (R8-D4), so a hull is never
   bought twice for want of a pilot or while it comes back from the bay.
@@ -1505,35 +1507,42 @@ replacement spawn) and each dissolution, with its cause, writes one `[merc]`
 line to the campaign log under the market category, committed with the
 lifecycle change it records.
 
-**Merc-company dissolution (P5d.4c).** `merc_lifecycle.dissolutionCause` owns
-the dissolution rule (docs/p5d-conflict-world-design.md §L7 "Dissolution"): a
-company dissolves only when all three hold together on the monthly pass — its
-C-bills are below zero; it has been below its band's line since its recorded
-`understrength_since` for at least `tuning.generation.npc_understrength_runway_months`
-(12) whole calendar months (`clock.Date.wholeMonthsBack`); and it holds no
-active commitment. Low fieldable BV or lost hulls alone never dissolve a company
-that can pay. `rivals.mercCompanyUnderstrength` owns "below the line" (active
-meks under `merc_band.lineTarget`; vehicles and aerospace never count) and is
-also the mek purchase target and the OpFor readiness test.
-`rivals.mercCompanyCommitted` owns "active commitment": the company's own
-contract running (`rivals.mercCompanyOnContract`; R11b-D8) or a rival naming
-the company on a contract that `isRunning()` (decision C1; the rival overlay
-stands for §D commitment records until P5d.1k). After each surviving company's buy,
-`runMercLifecycle` sets `MercCompany.understrength_since` to the pass day when
-the company is first found below its line, keeps it while it stays below, and
-clears it at the line; a replacement carries its founding day when its founding
-buy leaves it short. Only that monthly pass writes the field, so losses between
-passes are recorded at the next pass. The change commits with the rest of the
-pass, even when it is the pass's only change. A dissolution liquidates and
-spawns one replacement as before, and its line reads `dissolved: bankrupt,
-understrength N months, no commitment`; the direct `liquidateMercCompany` call
-logs `dissolved: liquidated` when the rule does not hold. A company's cash is
-its base HQ's funds (§9.8 "Merc-company base and board"). Nothing yet
-takes it below zero (its buys spend only within cash, and no
-NPC upkeep is charged), so no company dissolves in ordinary play until NPC
-costs arrive (decision C2). `understrength_since` persists in `merc_company` from
-schema v69 (NULL while at the line); a negative, non-integer or future value is
-refused as `CorruptSave`. `src/sim/merc_identity.zig` owns merc-company
+**Merc-company dissolution (P5d R12).** `merc_lifecycle.dissolutionCause` owns
+the dissolution rule (docs/p5d-conflict-world-design.md §L7 "Dissolution",
+decisions P6, R12-D3): a company folds by the player's solvency rule read on
+its own outfit (`treasury.solvency`, §11), when its cash (its base HQ's
+funds, §9.8 "Merc-company base and board"), the liquidation value of its own
+units and base stock and its credit line (the player's `creditLimit` formula,
+with no loans) together are below zero. It is judged once a month, in step
+2 of `runMercLifecycle`, after that payday's bill and before any sale, every
+company judged before any is sold, so the proceeds never undo a fold. The
+player's insolvent middle state (cash below zero, still covered) has no NPC
+effect: the company never borrows, keeps operating, and its discretionary buys
+still refuse what its funds cannot cover. Its strength, its own contract and
+a rival naming it keep no company: `rivals.mercCompanyUnderstrength` (active
+meks under `merc_band.lineTarget`; vehicles and aerospace never count) is
+the mek purchase target and the OpFor readiness test only, and
+`rivals.mercCompanyCommitted` (its own contract running or a rival naming it
+on a running contract; R11b-D8) is the hire's eligibility only (R12-D5). A
+folding company walks out on its running contract by the player's recall
+rule with the player's own effects omitted
+(`contract_control.breachMercCompanyContract`; §D "Release", R11b-D7,
+R12-D4): on station the contract is `breached`, its pro-rated advance
+(`contract_control.breachClawback`, the clawback the player's breach posts)
+debited quietly from the base's funds and its tour finished; in transit it
+is aborted with no clawback; either way the company starts home by the recall
+travel rule and the NPC return step brings its empty skeleton home. No ledger
+row, morale, reputation, cooling, standing or line is written, and the
+breached contract still counts toward its side's hires (R11b-D3), so the
+side hires no one in its place. A player engagement against a rival whose
+company folded meets no merc unit and takes the existing `.forfeit` (a
+bloodless win) until P5d.1k replaces the overlay. The breach and the sales
+commit before the staged dissolution in both `commitDissolutions` and the
+direct `liquidateMercCompany`. A dissolution liquidates and spawns one
+replacement as before, and its line reads `dissolved: bankrupt`; the direct
+`liquidateMercCompany` call logs `dissolved: liquidated` when the rule does
+not hold. No understrength record is kept: schema v88 drops
+`merc_company.understrength_since` (`migrateV87ToV88`). `src/sim/merc_identity.zig` owns merc-company
 identity: names are campaign-unique (a collision takes a Roman-numeral suffix)
 and each catalog logo goes to at most one company, after which new companies
 are logo-less (docs/p3f-faction-loop-design.md §5.3).
@@ -1577,11 +1586,19 @@ band's levels, R6b-D1), named and charged upkeep by its tier as the player's
 HQ is, with no project and no stock; NPC facility construction is not
 modelled. Its `funds` are the company's cash (R6b-D4): the band's capital
 at seed and founding, spent by every hull buy at the listing price
-(`rivals.mercCompanyFunds`; R9-D2), and read by the dissolution rule. NPC spend
-changes the HQ's funds at those commit points with no ledger row and no
-courier: the one ledger stays the player's, and upkeep is never charged
-because the upkeep walk is the player's (NPC ledger, upkeep and payroll
-parity is R12's). Its desks are staffed by the company's own admins (R6b-D2):
+(`rivals.mercCompanyFunds`; R9-D2), and read by the solvency rule as its
+outfit's cash (`treasury.outfitCash`). NPC spend changes the HQ's funds at
+those commit points with no ledger row and no courier: the one ledger stays
+the player's. Each payday, as the first step of the monthly lifecycle pass
+(after the NPC contracts' pay), every undissolved company pays its monthly
+bill (`rivals.mercCompanyMonthlyBill`; docs/p5d-conflict-world-design.md
+R12-D1, R12-D2, R12-D6): what the player's owners bill for the same assets,
+its payroll at the full rate (`treasury.monthlyPayroll`), its hulls' monthly
+bills, wrecks and benched hulls included (`treasury.monthlyHullUpkeep`),
+and this base's upkeep (`treasury.monthlyHqUpkeep`), one quiet debit of the
+base's funds (`rivals.chargeMercCompanyFunds`), allowed below zero, with no
+ledger row or line. A dissolved company is not billed, and a replacement is
+first billed the payday after its founding. Its desks are staffed by the company's own admins (R6b-D2):
 the monthly crew pass (`merc_lifecycle.prepareCrews`), seeding and founding
 hire each active company's open desks (`StaffRequirement.hiringPlan` against
 its posted active admins) after every company's crews, in company id order,
@@ -1634,17 +1651,18 @@ the player's delivery from that board's world to the company's home HQ
 same world, so `contract_market.hullDeliveryDays` is 0 and the hull joins
 the company on the buy day, placed by `toe.placeUnitInCompany`; no hull is
 ever in transit to an NPC company and nothing records an arrival. The
-monthly pass (`merc_lifecycle.runMercLifecycle`) runs in three steps: the
+monthly pass (`merc_lifecycle.runMercLifecycle`) runs in four steps: on
+payday the bill (§9.8 "Merc-company base and board"), then the
 dissolutions and foundings (every active company's dissolution judged
-first, then each dissolving company's units sold through the sale owner,
-§5 "Ownership", then the dissolutions and foundings in one commit; a sold
+first, then each dissolving company's running contract breached and its
+units sold through the sale owner, §5 "Ownership", then the dissolutions
+and foundings in one commit; a sold
 hull reaches no later buyer's board), then every active company's buys
-in id order, a replacement's after every survivor's, then the
-understrength records and the crew pass in one commit; the daily tick's
-campaign backup restores the whole day on any error. Owned and fieldable strength
+in id order, a replacement's after every survivor's, then the crew pass in
+one commit; the daily tick's campaign backup restores the whole day on any
+error. Owned and fieldable strength
 differ by crew and by the bay: `rivals.mercCompanyHullCounts` is the owned
-count the procurement need, the understrength record and the dissolution
-runway read, so a hull waiting for a crew, on the bench or kept as a wreck
+count the procurement need reads, so a hull waiting for a crew, on the bench or kept as a wreck
 for its rebuild fills its slot and is not bought twice (R8-D4);
 `rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv`,
 `mercCompanyEligibleAsOpFor` and the battle draw (`battle.drawOpposition`)
@@ -1880,6 +1898,23 @@ pro-rated slice of the advance back, forfeits remaining payments, −2
 reputation, and a cooling period with the employer's faction (their offers
 run thinner and cheaper for about a year).
 
+**Solvency is one rule per outfit** (decision P6;
+docs/p5d-conflict-world-design.md §L principle 3, R12). `treasury` owns it,
+read on any outfit: its cash (`treasury.outfitCash`: the outfit treasury
+for the player, a merc company's base HQ funds), its liquidation value
+(`liquidationValue`: its own units, the stock of its HQs and every HQ of its
+but its seat; the player's artillery and outfit depot too), its credit line
+(`creditLimit`, half the liquidation value plus a floor, and
+`creditRemaining` after the player's loans, which no other outfit holds),
+`isInsolvent` and the three states of `treasury.solvency` (solvent;
+insolvent, a sale or credit still covering the hole; bankrupt). The
+player's turn start reads it on the player's outfit, with the player's
+couriers bound home counted, exactly as before; the monthly lifecycle pass
+folds a bankrupt merc company on it (§9.8 "Merc-company dissolution").
+`treasury.monthlyHqUpkeep` is the HQ ledger of an outfit, the Desk
+forecast's HQ upkeep line for the player and part of a merc company's
+monthly bill.
+
 **Faction hull pools** (P3e.4). At `create_commander`, every manufacturing
 faction (nonzero `replenishment_hulls_per_year`) receives a seeded pool of
 `replenishment_hulls_per_year × generation.faction_roster_seed_years` hull
@@ -2017,13 +2052,13 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86 and v86 → v87; a v72 store the last fifteen; a v73 store
-the last fourteen; a v74 store the last thirteen; a v75 store the last
-twelve; a v76 store the last eleven; a v77 store the last ten; a v78 store
-the last nine; a v79 store the last eight; a v80 store the last seven; a
-v81 store the last six; a v82 store the last five; a v83 store the last
-four; a v84 store the last three; a v85 store the last two; a v86 store
-only v86 → v87. The
+v85, v85 → v86, v86 → v87 and v87 → v88; a v72 store the last sixteen; a
+v73 store the last fifteen; a v74 store the last fourteen; a v75 store the
+last thirteen; a v76 store the last twelve; a v77 store the last eleven; a
+v78 store the last ten; a v79 store the last nine; a v80 store the last
+eight; a v81 store the last seven; a v82 store the last six; a v83 store
+the last five; a v84 store the last four; a v85 store the last three; a v86
+store the last two; a v87 store only v87 → v88. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2239,9 +2274,22 @@ and the current `ddl` and `index_ddl` are v83's without
   `merc_company_force` lists, as the v86 loader refused. It sets every
   campaign and the store to 87 and reconstructs nothing: no value, id,
   counter or stream changes.
+- **v87 → v88** (`migrateV87ToV88`; docs/p5d-conflict-world-design.md R12,
+  decision P6). `merc_company` is rebuilt create–copy–drop–rename without
+  `understrength_since` (`merc_company_v88_ddl`; the other tables and every
+  index are v84's), rows in stored order and every other column copied as
+  stored. A merc company folds by the player's solvency rule, which reads
+  no understrength record, so the dropped value has no reconstruction: its
+  documented compatibility value is its absence, and a v87 company the rule
+  finds bankrupt folds at its next monthly pass. The source check: every
+  v87 table, column and index (`ddl_v84`, `index_ddl_v84`), only v87
+  campaigns, and every `understrength_since` NULL or an integer in 0..`u32`
+  not after its campaign's day, as the v87 loader refused otherwise. It sets
+  every campaign and the store to 88; no other value, id, counter or stream
+  changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v87 — for a campaign with merc companies migrated from before v79, the
+at v88 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2317,7 +2365,9 @@ and a rival, actor, officer arc, ledger line or pending event naming a
 contract names the player's. The v86 → v87 migration (`migrateV86ToV87`)
 changes no row: it refuses as `CorruptStore`, unchanged, a v86 store holding
 a contract or offer on a merc company's force, then sets the store and
-every campaign to 87. Each is `CorruptSave`.
+every campaign to 87. Since schema 88 a running contract of a dissolved
+company still never loads: a company that folds while hired breaches its
+contract first (§9.8 "Merc-company dissolution"). Each is `CorruptSave`.
 
 **The client's theme is a store-wide setting** (schema 77): the `setting`
 row `theme` holds a `Theme` tag (`standard` 1, `classic` 2, `high_contrast`

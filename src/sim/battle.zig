@@ -6569,6 +6569,38 @@ test "a merc company's kept wreck is out of play: never drawn, not counted, and 
     try testing.expectEqual(@as(usize, 4), (try rivals.mercCompanyHullsForTest(&gs, a, company)).len);
 }
 
+test "an overlay rival whose merc company has folded and holds no unit gives the enemy's forfeit" {
+    // docs/p5d-conflict-world-design.md decision R12-D5: the rival overlay
+    // keeps no company from folding; the player's engagement then meets no
+    // merc unit, a bloodless win.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4033 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    // The overlay rival sits on the player's running contract, so it
+    // commits its company.
+    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
+    rival.contract = c.id;
+    const company = rival.merc_company_id;
+    try testing.expect(rivals.mercCompanyCommitted(&gs, company));
+    (try rivals.mercCompanyBase(&gs, company)).funds = -1_000_000_000;
+    try @import("merc_lifecycle.zig").liquidateMercCompany(&gs, gs.allocator(), company);
+    try testing.expect(gs.merc_companies.get(company).?.dissolved_day != 0);
+    for (gs.units.values()) |u| try testing.expect(!rivals.ownedByMercCompany(u.outfit, company));
+
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+    defer staged.deinit();
+    try testing.expect(try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator()) == null);
+    const score = c.score;
+    try resolveEngagement(&gs, c);
+    try testing.expectEqual(score + tuning.battle.score.forfeit, c.score);
+}
+
 test "pool-path salvage decision holds the turn until resolved" {
     // Test 3: mandatory turn-hold (events.zig:77/181, checklist.zig:170, tick.zig:807).
     // After a pool-path held-field win, the salvage_priority event is queued;

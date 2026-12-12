@@ -1189,8 +1189,6 @@ fn advanceDays(gs: *GameState, days: u32) Error!Result {
     return result;
 }
 
-pub const Solvency = enum { solvent, insolvent, bankrupt };
-
 /// The turn-start money check shared by `advance` and `advanceUntilStop`.
 /// A negative outfit treasury, counting couriers already bound for it,
 /// is `insolvent` (the turn waits for a loan or a sale) and changes
@@ -1199,7 +1197,7 @@ pub const Solvency = enum { solvent, insolvent, bankrupt };
 /// the entry commit together, so an error leaves the campaign unchanged.
 /// Both commands report a fold as a typed `.bankrupt` stop, with zero days
 /// when it comes before the first.
-pub fn settleSolvency(gs: *GameState) !Solvency {
+pub fn settleSolvency(gs: *GameState) !treasury.Solvency {
     const solvency = try solvencyOf(gs);
     if (solvency != .bankrupt) return solvency;
     const log_entry = try gs.prepareLog(.finance, .{}, "[bankrupt] the outfit cannot cover {d}: creditors seize what is left", .{gs.funds});
@@ -1208,12 +1206,11 @@ pub fn settleSolvency(gs: *GameState) !Solvency {
     return .bankrupt;
 }
 
-/// The money check `settleSolvency` acts on, with nothing committed:
+/// The money check `settleSolvency` acts on, with nothing committed: the
+/// player's outfit under the solvency rule (`treasury.solvency`);
 /// `.bankrupt` means the outfit would fold.
-fn solvencyOf(gs: *GameState) !Solvency {
-    if (gs.funds + treasury.inboundToOutfit(gs) >= 0) return .solvent;
-    if (!try treasury.isInsolvent(gs.scratch(), gs)) return .insolvent;
-    return .bankrupt;
+fn solvencyOf(gs: *GameState) !treasury.Solvency {
+    return treasury.solvency(gs.scratch(), gs, .player);
 }
 
 /// The stop as the command reports it.
@@ -2160,7 +2157,7 @@ test "an allocation failure anywhere in a two-day advance leaves the campaign un
         switch (case) {
             .overdrawn => {
                 try std.testing.expect(one_day.funds + treasury.inboundToOutfit(&one_day) < 0);
-                try std.testing.expect(!try treasury.isInsolvent(one_day.scratch(), &one_day));
+                try std.testing.expect(!try treasury.isInsolvent(one_day.scratch(), &one_day, .player));
             },
             .solvent => try std.testing.expect(one_day.funds + treasury.inboundToOutfit(&one_day) >= 0),
         }

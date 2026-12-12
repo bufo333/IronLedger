@@ -3058,12 +3058,12 @@ test "retirement retains contract log and terminal order provenance and removes 
     try std.testing.expectEqual(home, @import("offer_rating.zig").intelHq(&gs, &retained));
     try std.testing.expectEqual(home, @import("contract_market.zig").offerBoardHq(&gs, &retained));
     const local_price = @import("field_supply.zig").localPriceMultBp(&gs, &retained);
-    const liquidation = try treasury.liquidationValue(std.testing.allocator, &gs);
+    const liquidation = try treasury.liquidationValue(std.testing.allocator, &gs, .player);
     const archived = gs.retired_hqs.getPtr(other).?;
     archived.tier = .brigade;
     archived.planet_key = "galatea";
     try std.testing.expectEqual(local_price, @import("field_supply.zig").localPriceMultBp(&gs, &retained));
-    try std.testing.expectEqual(liquidation, try treasury.liquidationValue(std.testing.allocator, &gs));
+    try std.testing.expectEqual(liquidation, try treasury.liquidationValue(std.testing.allocator, &gs, .player));
     try std.testing.expect(gs.stockMap(.{ .hq = other }) == null);
     try std.testing.expectEqual(@as(u32, 0), baySlots(&gs, other));
     try std.testing.expectEqual(@as(types.CBills, 0), gs.treasuryBalance(.{ .hq = other }));

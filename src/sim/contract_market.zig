@@ -1593,14 +1593,14 @@ test "company operating estimate consumes the shared artillery carrying owner" {
     const estimate = companyOpsCost(&gs, .player);
     try std.testing.expect(estimate > tuning.market.min_ops_cost);
     const consumables = maintenanceEstimate(&gs, .player);
-    const liquidation = try treasury.liquidationValue(std.testing.allocator, &gs);
+    const liquidation = try treasury.liquidationValue(std.testing.allocator, &gs, .player);
     const bought = try artillery.buy(&gs, .{ .hq = home, .offer = gs.artillery_offers.items[0].id });
     try std.testing.expectEqual(unit.monthlyCarryCost(.vehicle), artillery.monthlyCarry(&gs));
     try std.testing.expectEqual(estimate + artillery.monthlyCarry(&gs) + maintenanceEstimate(&gs, .player) - consumables, companyOpsCost(&gs, .player));
-    try std.testing.expectEqual(liquidation + artillery.saleValue(gs.artillery_formations.getPtr(bought.artillery_formation).?), try treasury.liquidationValue(std.testing.allocator, &gs));
+    try std.testing.expectEqual(liquidation + artillery.saleValue(gs.artillery_formations.getPtr(bought.artillery_formation).?), try treasury.liquidationValue(std.testing.allocator, &gs, .player));
     _ = try artillery.sell(&gs, bought.artillery_formation);
     try std.testing.expectEqual(estimate, companyOpsCost(&gs, .player));
-    try std.testing.expectEqual(liquidation, try treasury.liquidationValue(std.testing.allocator, &gs));
+    try std.testing.expectEqual(liquidation, try treasury.liquidationValue(std.testing.allocator, &gs, .player));
 }
 
 pub const NegotiateOutcome = enum { improved, hardened, withdrawn };

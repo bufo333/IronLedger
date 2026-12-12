@@ -345,7 +345,7 @@ test "terminal loss closes provenance clears service and retains escaped crew id
     const c = testContract(&gs, id);
     var result = try snapshot(&gs, &c, .not_ready);
     const lift_before = try @import("lift.zig").planLiftQuery(&gs, c.assigned_company);
-    const liquid_before = try @import("treasury.zig").liquidationValue(gs.allocator(), &gs);
+    const liquid_before = try @import("treasury.zig").liquidationValue(gs.allocator(), &gs, .player);
     const sale_before = artillery.saleValue(f);
     result.?.damage = .permanently_destroyed;
     result.?.newly_wrecked = true;
@@ -359,7 +359,7 @@ test "terminal loss closes provenance clears service and retains escaped crew id
     try std.testing.expectEqual(@as(types.CBills, 0), artillery.monthlyCarry(&gs));
     try std.testing.expectEqual(@as(types.CBills, 0), @import("artillery_service.zig").weeklyConsumablesTotal(&gs));
     try std.testing.expectEqual(lift_before.needed - formation.carrier_vehicle_bays, (try @import("lift.zig").planLiftQuery(&gs, c.assigned_company)).needed);
-    try std.testing.expectEqual(liquid_before - sale_before, try @import("treasury.zig").liquidationValue(gs.allocator(), &gs));
+    try std.testing.expectEqual(liquid_before - sale_before, try @import("treasury.zig").liquidationValue(gs.allocator(), &gs, .player));
     try std.testing.expectEqual(@as(types.CBills, 0), artillery.saleValue(f));
     try std.testing.expect(operations.serviceCapability(&gs, f) == null);
     const supply = try @import("field_supply.zig").plan(gs.allocator(), &gs, c.assigned_company, 0, 0, 0);

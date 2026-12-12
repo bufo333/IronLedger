@@ -1605,13 +1605,13 @@ pub fn ledger(alloc: Alloc, gs: *GameState, selected: state_mod.Treasury, period
     }
     if (gs.policies.items.len + gs.supply_policies.items.len > 0) try extras.append(alloc, "  {d}x on a treasury row clears its policy · keep-stocked lines live on the Market screen{/}");
     try extras.append(alloc, "");
-    try extras.append(alloc, try std.fmt.allocPrint(alloc, "loans · credit {s} of {s}", .{ try money(alloc, try treasury.creditRemaining(alloc, gs)), try money(alloc, try treasury.creditLimit(alloc, gs)) }));
+    try extras.append(alloc, try std.fmt.allocPrint(alloc, "loans · credit {s} of {s}", .{ try money(alloc, try treasury.creditRemaining(alloc, gs, .player)), try money(alloc, try treasury.creditLimit(alloc, gs, .player)) }));
     if (gs.loans.items.len == 0) try extras.append(alloc, "  none · [L] take one (12%/yr simple interest)");
     for (gs.loans.items) |l| {
         try extras.append(alloc, try std.fmt.allocPrint(alloc, "  [{d}] owe {s} of {s} · {s}/mo · next d{d}", .{ @intFromEnum(l.id), try money(alloc, l.balance), try money(alloc, l.principal), try money(alloc, l.payment), l.next_pay_day }));
     }
     try extras.append(alloc, "");
-    try extras.append(alloc, try std.fmt.allocPrint(alloc, "liquidation value    {s}", .{try money(alloc, try treasury.liquidationValue(alloc, gs))}));
+    try extras.append(alloc, try std.fmt.allocPrint(alloc, "liquidation value    {s}", .{try money(alloc, try treasury.liquidationValue(alloc, gs, .player))}));
     try extras.append(alloc, comptime blk: {
         const tn = @import("../domain/tuning.zig").t;
         break :blk "  {d}hulls at " ++ std.fmt.comptimePrint("{d}%", .{tn.unit.sale_bp / 100}) ++ " value × condition · HQs at " ++ std.fmt.comptimePrint("{d}%", .{tn.hq.sale_pct}) ++ " of build cost{/}";
@@ -1622,11 +1622,7 @@ pub fn ledger(alloc: Alloc, gs: *GameState, selected: state_mod.Treasury, period
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  payroll        {s: >14}", .{try money(alloc, -payroll)}));
     const hull_upkeep = treasury.monthlyHullUpkeep(gs, .player);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  hull upkeep    {s: >14}", .{try money(alloc, -hull_upkeep)}));
-    var upkeep: types.CBills = 0;
-    var hit = gs.hqs.iterator();
-    while (hit.next()) |e| if (e.value_ptr.ownedByPlayer()) {
-        upkeep += e.value_ptr.monthly_upkeep;
-    };
+    const upkeep = treasury.monthlyHqUpkeep(gs, .player);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  HQ upkeep      {s: >14}", .{try money(alloc, -upkeep)}));
     const income = treasury.nextPaydayContractPay(gs);
     try extras.append(alloc, try std.fmt.allocPrint(alloc, "  contract pay   {s: >14}", .{try money(alloc, income)}));
@@ -5426,6 +5422,30 @@ test "the ledger forecast shows the next payday's net contract pay" {
     try std.testing.expect(heading);
 }
 
+test "the ledger forecast's HQ upkeep is the player's HQ ledger and no merc company's base" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 8 });
+    defer gs.deinit();
+    const commands = @import("commands.zig");
+    // A founded campaign: the player's seat and every seeded merc company's
+    // base, each charged its tier's upkeep.
+    _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "Test", .origin = .LC, .profession = .quartermaster } });
+    var player_upkeep: types.CBills = 0;
+    var npc_upkeep: types.CBills = 0;
+    for (gs.hqs.values()) |h| {
+        if (h.ownedByPlayer()) player_upkeep += h.monthly_upkeep else npc_upkeep += h.monthly_upkeep;
+    }
+    try std.testing.expect(player_upkeep > 0 and npc_upkeep > 0);
+    try std.testing.expectEqual(player_upkeep, treasury.monthlyHqUpkeep(&gs, .player));
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const l = try ledger(arena.allocator(), &gs, .outfit, 31, 20);
+    const expected = try std.fmt.allocPrint(arena.allocator(), "  HQ upkeep      {s: >14}", .{try money(arena.allocator(), -player_upkeep)});
+    var shown = false;
+    for (l.extras) |line| shown = shown or std.mem.eql(u8, line, expected);
+    try std.testing.expect(shown);
+}
+
 test "a wounded pilot: the TO&E marks the hull sitting out, the Desk notes it, the end-turn prompt does not ask" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 1217 });
     defer gs.deinit();
@@ -8529,8 +8549,11 @@ pub fn outfitEmblem(gs: *GameState) ?[]const u8 {
     return null;
 }
 
-/// Credit left to borrow against.
-pub const creditRemaining = treasury.creditRemaining;
+/// The player's credit left to borrow against (`treasury.creditRemaining`
+/// on the player's outfit).
+pub fn creditRemaining(alloc: std.mem.Allocator, gs: *GameState) !types.CBills {
+    return treasury.creditRemaining(alloc, gs, .player);
+}
 
 /// Balance of the oldest open loan (what R repays), null with no loans.
 pub fn oldestLoanBalance(gs: *GameState) ?types.CBills {

@@ -301,9 +301,19 @@ A package has one primary invariant or subsystem outcome.
   a company on its own contract is committed and never an overlay rival
   (replaces P5d.1i and P5d.1j); schema v87 with a chained v71–v86 → v87
   migration that changes no row.
-- [ ] P5d R12 NPC operating costs and solvency: the player's monthly bill,
-  payroll and HQ upkeep owners charge NPC outfits; dissolution by the
-  player's solvency rule (P6). Needs R11b.
+- [x] P5d R12 NPC operating costs and solvency: each payday every
+  undissolved merc company pays, quietly from its base HQ's funds with
+  no ledger row or line, what the player's owners bill for the same
+  assets: its payroll at the full rate (`treasury.monthlyPayroll`), its
+  hulls' monthly bills (`treasury.monthlyHullUpkeep`) and its base HQ's
+  upkeep (`treasury.monthlyHqUpkeep`); it folds by the player's solvency
+  rule on its own outfit (`treasury.solvency`: cash, liquidation value
+  and credit line together below zero), judged in the monthly pass after
+  the bill, its running contract breached by the player's recall rule
+  with the player-only effects omitted, then liquidated and replaced as
+  before; the runway, `understrength_since` and the commitment test are
+  gone; schema v88 with a chained v71–v87 → v88 migration that drops
+  `understrength_since`.
 - [ ] P5d R13 NPC policy growth: upgrades, the cash-pressure ladder, earned air
   and promotion as policy calling the player's buy and sale owners; the
   no-passive-decay recovery proof. Needs R12.
