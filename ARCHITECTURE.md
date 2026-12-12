@@ -2091,8 +2091,11 @@ v79's plus `merc_company_person` and its `cid` index, `ddl_v81` and
 v81's plus `merc_company_hq` and its `cid` index, `ddl_v83` is v82's with
 `merc_company` in its v83 definition (v76's without `cbills` and
 `home_planet_key`; `ready_day` kept) and `index_ddl_v83` v82's unchanged,
-and the current `ddl` and `index_ddl` are v83's without
-`merc_hull_arrival` and its index.
+`ddl_v84` and `index_ddl_v84` are v83's without `merc_hull_arrival` and
+its index (v85's to v87's tables and indexes too, which change rows only),
+and the current `ddl` (`ddl_v88`) is v84's with `merc_company` in its v88
+definition (v83's without `understrength_since`) and the current
+`index_ddl` is v84's unchanged.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72

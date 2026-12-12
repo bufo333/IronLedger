@@ -413,7 +413,7 @@ fn commitDissolutions(gs: *GameState, scratch: std.mem.Allocator, day: u32) ![]c
     return dissolved;
 }
 
-/// Step 2 for merc company `id` (`runMercLifecycle`): while its pick
+/// Step 3 for merc company `id` (`runMercLifecycle`): while its pick
 /// (`rivals.mercCompanyHullPick`) is not empty, one `.market` draw over it
 /// chooses a listing, and the player's buy owner buys it for the company's
 /// force (`contract_market.buyHullFor`, no lance) in its outfit's scope:
@@ -3248,8 +3248,8 @@ test "a dissolving company's sold hulls reach no board: no buyer later in the sa
     // an NPC's, goes to no board. An LC company based on its capital
     // dissolves holding a hull first sold by DC and, in one case, a hull it
     // bought through `buyHullsForCompany` (open interval: the market). Step
-    // 1 of the pass sells both, each hull's open interval naming LC as
-    // seller; step 2's buyers, its replacement and a rich DC company one mek
+    // 2 of the pass sells both, each hull's open interval naming LC as
+    // seller; step 3's buyers, its replacement and a rich DC company one mek
     // short, find no listing for either, nor does the player's seat board.
     const a = std.testing.allocator;
     for ([_]bool{ true, false }) |bought_one| {

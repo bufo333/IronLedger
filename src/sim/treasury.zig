@@ -709,7 +709,7 @@ test "solvency is outfit-local: each outfit's cash, hulls, stock and credit line
     _ = try gs.addUnit("SHD-2H");
     try gs.addStock(.outfit, "armor", 3);
     try gs.artillery_formations.put(gs.allocator(), @enumFromInt(1), .{ .id = @enumFromInt(1), .hull = .none, .acquisition_day = 0, .paid_price = 0, .placement = .{ .hq_pool = gs.seat() } });
-    _ = try @import("commands.zig").execute(&gs, .{ .take_loan = .{ .principal = 100_000, .term_months = 6 } });
+    _ = try commands.execute(&gs, .{ .take_loan = .{ .principal = 100_000, .term_months = 6 } });
     const player_worth = try liquidationValue(std.testing.allocator, &gs, .player);
     const player_credit = try creditRemaining(std.testing.allocator, &gs, .player);
     try std.testing.expect(player_credit < try creditLimit(std.testing.allocator, &gs, .player));
