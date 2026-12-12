@@ -389,7 +389,7 @@ pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool 
 
 /// Single owner of "is a merc company of `band` with `counts` below its line"
 /// (rule 20/3): its active meks fall short of `merc_band.lineTarget`
-/// (docs/p5d-conflict-world-design.md §L7 step 5, §L8). Vehicles and
+/// (docs/p5d-conflict-world-design.md §L8, D23). Vehicles and
 /// aerospace hulls never count toward it. OpFor readiness and the mek
 /// purchase target read this one test; it keeps no company and folds none.
 /// Pure.
