@@ -579,7 +579,14 @@ before the hull arrives and can fight. Rival companies pay the same monthly
 bills you do (their people, their hulls, their base) and fold the way you
 would, when even selling everything and borrowing to the limit could not
 cover their debts; a company that folds while hired walks out on its
-contract. A folded company is replaced the same month; the log records both. The Desk's Merc companies leaderboard ranks
+contract. A folded company is replaced the same month; the log records both.
+Rivals keep a cash reserve no hull buy touches; short of cash, they sell
+their fighters, then their wrecks, then their weakest hulls; flush, they
+trade their weakest mek for a better one. The upper tiers earn an air lance,
+a company rises a tier after a run of contracts completed without a breach
+and drops one when forced to sell its line, and the log records each change.
+They buy armour for their meks and repair themselves when parts can reach
+them; each sheet shows its tier and repair state. The Desk's Merc companies leaderboard ranks
 them. While a war is being prepared, the attacking house hires a rival
 company for it: the company travels there and back the way yours does, is
 paid by the same terms, quietly, and its sheet shows where it is and the

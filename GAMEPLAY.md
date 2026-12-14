@@ -295,15 +295,31 @@ writes off. Pirate bands take some of those listings before the player
 returns to the board. Each week a rival merc company restocks the spares
 and components its repairs need off its own base's board, the cheapest it
 can afford first, and orders the rest from the catalogue to its base,
-quietly: nothing reaches your log, ledger, orders or stops. It does not buy
-armour for its meks. A rival merc company buys its hulls the way you do,
+quietly: nothing reaches your log, ledger, orders or stops. It buys armour
+for its meks the same way, a ton a week for each one still holed, and its
+techs patch it on. A rival merc company buys its hulls the way you do,
 off the board at its own base: its own lot, the house surplus you see too,
 and a black-market hull on its own world. It
-pays the listing price, buys only hulls it can afford and still needs to
-reach strength, gets them in the condition they are listed in, and can be
-cheated by the fence. A hull a rival buys is gone from your board, and one
-you buy is gone from theirs. Its buys are quiet: they write nothing to
-your log or ledger and never move your standings.
+pays the listing price, keeps a cash reserve of three months' bills that no
+hull buy touches (repairs and parts may spend below it), buys only hulls it
+still needs to reach strength, gets them in the condition they are listed
+in, and can be cheated by the fence. A hull a rival buys is gone from your
+board, and one you buy is gone from theirs. Its buys are quiet: they write
+nothing to your log or ledger and never move your standings.
+
+A rival company with money to spare grows. Once its line is whole and fully
+repaired, and its cash covers a better mek, its reserve and a margin, it
+buys the better mek and sells its weakest, one a month. The upper tiers earn
+an air lance: a "4 skull" or "5 skull" company buys fighters once its line
+is full and it can afford them beside its reserve; the lower tiers buy none,
+and keep any they already have. A company short of cash sells instead: when
+its cash goes below zero and it is home, it sells its fighters and spare
+vehicles first, then the wrecks it was keeping, then its cheapest line
+units, until its cash is back at zero, never below two lances. A company
+that completes contracts without breaking one, holds its tier six months and
+stays at strength with its reserve in hand rises a tier; one forced to sell
+its line drops one. Its base stays as it was built. The log records each
+rise and fall; its sales, upgrades and fighter buys are quiet.
 Wrecks on a field you held but claimed nothing from are struck off. The
 campaign log records each rival merc company's founding and its dissolution,
 with the reason. Rival companies pay the same monthly bills you do (their
@@ -311,7 +327,10 @@ people, their hulls, their base) and fold the way you would, when even
 selling everything and borrowing to the limit could not cover their debts;
 a company that folds while hired walks out on its contract. Losing its meks
 alone does not end a company. A company that has lost its hulls stays in the world, out of the fight, and buys
-back toward strength with the money it has. A company that folds sells its
+back toward strength with the money it has above its reserve. A damaged
+company with parts within reach repairs itself back to strength; one whose
+parts cannot reach it waits, and its sheet on the Merc companies report says
+it is awaiting parts. A company that folds sells its
 hulls the way you sell yours, for what they are worth as they stand, its
 wrecks for scrap; the money stays with the folded company, and the hulls
 leave the market rather than reaching any board. A company that folds is
@@ -322,7 +341,9 @@ ones — a company's own standing, not the difficulty of any one contract. Every
 tier fields four lances of meks; higher tiers start with more money, and the
 lower tiers stand in vehicles where they are short of meks. A company is not
 ready to take the field against you until its four lances are all meks. New
-companies that replace a folded one start at the bottom tier.
+companies that replace a folded one start at the bottom tier. A company's
+sheet on the Merc companies report shows its tier and its repair state:
+whole, repairing, or awaiting parts.
 
 Rival companies take the attacking side's work in a war while it is still
 being prepared: each house going to war hires one company that is ready, at

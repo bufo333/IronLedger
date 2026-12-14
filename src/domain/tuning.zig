@@ -809,10 +809,33 @@ pub const Tuning = struct {
         /// at campaign creation (docs/p3c-economy-design.md §4 — size TBD).
         /// Pool size = replenishment_hulls_per_year × faction_roster_seed_years. // TUNE
         faction_roster_seed_years: u16,
-        /// Bounded conventional air reserve for NPC merc companies: lances,
-        /// multiplied by force.lance_size by the procurement selector
-        /// (docs/p2-conventional-combat-design.md §NPC Policy). // TUNE
-        merc_company_air_reserve_lances: u8,
+        /// A merc company's reserve floor, in months of its monthly bill
+        /// (`rivals.mercCompanyReserveFloor`): no NPC hull buy leaves its
+        /// base's funds below it (docs/p5d-conflict-world-design.md R13-D2).
+        /// // TUNE
+        npc_reserve_months: u8,
+        /// Fewest lances of line units the cash-pressure ladder leaves a
+        /// merc company, in lances of `force.lance_size`
+        /// (`merc_growth.ladderPick`; R13-D3), 1..the smallest band's
+        /// `line_lances` (checked in `merc_band`). // TUNE
+        npc_min_viable_lances: u8,
+        /// C-bills a merc company keeps above its reserve floor beyond an
+        /// upgrade's price (`merc_growth.upgradePick`; R13-D4). // TUNE
+        npc_upgrade_margin_cbills: types.CBills,
+        /// C-bills a merc company keeps above its reserve floor beyond a
+        /// fighter's price (`rivals.mercCompanyHullPick`; earned air,
+        /// R13-D5). // TUNE
+        npc_air_margin_cbills: types.CBills,
+        /// Most upgrades a merc company makes in one monthly pass, in
+        /// upgrades per month (`merc_growth.upgradeCompany`; R13-D4). // TUNE
+        npc_upgrades_per_month: u8,
+        /// Own contracts a merc company completes without a breach in its
+        /// band to be promoted, in contracts (`merc_growth.bandChange`;
+        /// R13-D6), at least 1. // TUNE
+        npc_promotion_contracts: u8,
+        /// Days a merc company holds its band before a promotion, in days
+        /// (`merc_growth.bandChange`; R13-D6). // TUNE
+        npc_promotion_min_days: u32,
         /// Flat starting hull-pool size for the Periphery/pirates faction (PER)
         /// at campaign creation. PER manufactures nothing
         /// (replenishment_hulls_per_year = 0) and is salvage-replenished only, so

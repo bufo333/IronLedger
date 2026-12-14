@@ -839,6 +839,24 @@ pub fn holdHiresForTest(gs: *GameState, day: u32) void {
     for (gs.merc_companies.values()) |*company| company.ready_day = @max(company.ready_day, day);
 }
 
+/// Hold every undissolved merc company's growth for a window of under a
+/// month and one payday: its base HQ's funds set to its reserve floor
+/// (`rivals.mercCompanyReserveFloor`), where no hull buy, earned fighter or
+/// upgrade qualifies (`rivals.mercCompanyHullPick`,
+/// `merc_growth.upgradePick`; docs/p5d-conflict-world-design.md R13-D2,
+/// R13-D4), and its floor's months of bills keep it above zero, so its
+/// cash-pressure ladder sells nothing (R13-D3). For twins whose merc
+/// companies differ in what that policy reads (payroll, their own
+/// contracts) and so would grow differently, drawing `.market` differently;
+/// held alike, neither twin's companies grow in the window.
+pub fn holdGrowthForTest(gs: *GameState) !void {
+    const rivals = @import("rivals.zig");
+    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
+        if (company.dissolved_day != 0) continue;
+        (try rivals.mercCompanyBase(gs, id)).funds = try rivals.mercCompanyReserveFloor(gs, id);
+    }
+}
+
 /// Twin campaigns on one seed, founded with a company of the player's
 /// (deployed on a raid whose engagements fall due when `deployed`): twin A
 /// holds another outfit's entities (`ForeignOutfitForTest`) beside the
@@ -870,8 +888,10 @@ pub fn holdHiresForTest(gs: *GameState, day: u32) void {
 /// payday projection read as B's. Both twins hold their merc companies back
 /// from hire for the window (`holdHiresForTest`): A's are committed and
 /// richer in people where B's are not, so they would hire differently, and
-/// NPC hires' isolation is `merc_contracts`' own twin. As the player's
-/// systems see them (`playerProjectionForTest`) the twins agree.
+/// NPC hires' isolation is `merc_contracts`' own twin. Both hold their
+/// companies' growth alike (`holdGrowthForTest`): A's companies out on its
+/// contracts make no upgrade where B's would. As the player's systems see
+/// them (`playerProjectionForTest`) the twins agree.
 fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
@@ -896,7 +916,10 @@ fn expectForeignOutfitIgnoredForTest(seed: u64, deployed: bool, days: u32) !void
     const npc_companies = [_]types.ForceId{ inserted_contracts[0].assigned_company, inserted_contracts[1].assigned_company };
     const training = a.person(fx.person(.trainee)).?.training;
     const start = a.clock.day_index;
-    for (&twins) |*g| holdHiresForTest(g, start + days + 1);
+    for (&twins) |*g| {
+        holdHiresForTest(g, start + days + 1);
+        try holdGrowthForTest(g);
+    }
     var reports: usize = 0;
     var paydays: usize = 0;
     for (&twins) |*g| {
@@ -976,7 +999,10 @@ test "another outfit's units, forces, people and HQ are untouched and unseen whi
 /// `[medical]` or `[award]` line naming one would split the logs. Both hold
 /// their merc companies back from hire for the window
 /// (`holdHiresForTest`): a crewless company is under strength, so A's would
-/// hire on the month start a day before B's recrewed ones.
+/// hire on the month start a day before B's recrewed ones. Both hold their
+/// companies' growth alike (`holdGrowthForTest`): B's crewless companies'
+/// smaller payroll lowers their reserve floors, so they would upgrade where
+/// A's do not.
 fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     const digest = @import("digest.zig");
     const tick = @import("tick.zig");
@@ -992,7 +1018,10 @@ fn expectNpcCrewsIgnoredForTest(seed: u64, deployed: bool, days: u32) !void {
     try std.testing.expect(npc > 0);
     stripNpcCrewsForTest(&twins[1]);
     const start = twins[0].clock.day_index;
-    for (&twins) |*g| holdHiresForTest(g, start + days + 1);
+    for (&twins) |*g| {
+        holdHiresForTest(g, start + days + 1);
+        try holdGrowthForTest(g);
+    }
     var paydays: usize = 0;
     var reports: usize = 0;
     for (&twins) |*g| {
@@ -1153,9 +1182,11 @@ fn playerValuesHashForTest(gs: *GameState) u64 {
 }
 
 /// Twin campaigns on one seed, each with a company of the player's, played
-/// to the eve of a month start. Twin B's merc companies then hold no cash,
-/// so its month start buys nothing; twin A's buy through the player's buy
-/// owner (docs/p5d-conflict-world-design.md R9a). Crossing the 1st stops
+/// to the eve of a month start. Twin B's merc companies then hold their
+/// reserve floor and one month's bill, so after the 1st's bill they stand at
+/// their floor and buy nothing, nor sell (docs/p5d-conflict-world-design.md
+/// R13-D2, R13-D3); twin A's hold fifty million more and buy through the
+/// player's buy owner (docs/p5d-conflict-world-design.md R9a). Crossing the 1st stops
 /// alike, and the player-scoped values (`playerValuesHashForTest`) agree:
 /// an NPC buy writes no ledger row, campaign-log line or standing, touches
 /// no player entity or player board, and its own condition and fence rolls
@@ -1175,18 +1206,32 @@ fn expectNpcBuysIgnoredForTest(seed: u64) !void {
         }
         try tick.clearHolds(g);
     }
-    for (twins[1].hqs.values()) |*hq| if (!hq.ownedByPlayer()) {
-        hq.funds = 0;
-    };
-    var npc_units: [2]usize = .{ 0, 0 };
+    {
+        const rivals = @import("rivals.zig");
+        // A's companies hold fifty million above that, so each buys what its
+        // board offers.
+        for (&twins, [_]types.CBills{ 50_000_000, 0 }) |*g, above| {
+            for (g.merc_companies.keys(), g.merc_companies.values()) |id, company| {
+                if (company.dissolved_day != 0) continue;
+                (try rivals.mercCompanyBase(g, id)).funds = try rivals.mercCompanyReserveFloor(g, id) + try rivals.mercCompanyMonthlyBill(g, id) + above;
+            }
+        }
+    }
+    // The hulls merc companies acquired by a buy that day: an upgrade
+    // replaces a unit, so a count of units would not show it.
+    var npc_buys: [2]usize = .{ 0, 0 };
     var results: [2]commands.Result = undefined;
-    for (&twins, &results, &npc_units) |*g, *r, *n| {
+    for (&twins, &results, &npc_buys) |*g, *r, *n| {
         r.* = try commands.execute(g, .{ .advance_until_stop = 1 });
         try std.testing.expectEqual(@as(u8, 1), g.clock.date.day);
-        for (g.units.values()) |u| n.* += @intFromBool(!u.ownedByPlayer());
+        for (g.hull_ownership_history.items) |h| {
+            if (h.from_day != g.clock.day_index or !h.isOpen() or h.acquisition_type == .transfer) continue;
+            if (g.hull_instances.get(h.hull_instance_id).?.owner == .merc_company) n.* += 1;
+        }
     }
     // A's companies bought; B's did not.
-    try std.testing.expect(npc_units[0] > npc_units[1]);
+    try std.testing.expect(npc_buys[0] > 0);
+    try std.testing.expectEqual(@as(usize, 0), npc_buys[1]);
     try std.testing.expectEqual(results[1].stopped, results[0].stopped);
     try std.testing.expectEqual(results[1].days_advanced, results[0].days_advanced);
     try std.testing.expectEqual(playerValuesHashForTest(&twins[1]), playerValuesHashForTest(&twins[0]));

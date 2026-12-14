@@ -507,7 +507,15 @@
         .seed_inspections_min = 1, // TUNE
         .seed_inspections_max = 3, // TUNE
         .faction_roster_seed_years = 2, // TUNE
-        .merc_company_air_reserve_lances = 1, // TUNE — docs/p2-conventional-combat-design.md §NPC Policy
+        // NPC growth and pressure policy (docs/p5d-conflict-world-design.md
+        // R13-D2 to R13-D6, R13-D10). Project values, no sourcebook basis.
+        .npc_reserve_months = 3, // TUNE — months of a company's bill its hull buys keep
+        .npc_min_viable_lances = 2, // TUNE — lances the cash-pressure ladder never sells below
+        .npc_upgrade_margin_cbills = 2_000_000, // TUNE — kept beyond an upgrade's price and the reserve
+        .npc_air_margin_cbills = 2_000_000, // TUNE — kept beyond a fighter's price and the reserve
+        .npc_upgrades_per_month = 1, // TUNE
+        .npc_promotion_contracts = 2, // TUNE — own contracts completed without breach in the band
+        .npc_promotion_min_days = 180, // TUNE — days held in the band before a promotion
         .pirate_pool_hulls = 16, // TUNE — docs/p3c-economy-design.md §8.C
         .pirate_replenishment_hulls_per_year = 2, // TUNE — docs/p3f-faction-loop-design.md §2.6
     },

@@ -7185,13 +7185,17 @@ pub fn crewStateText(seated: ?*const person_mod.Person, today: u32) []const u8 {
 /// home), its running contract when it is out on one (world, employer,
 /// side, and the arrival day en route or the end day on station;
 /// docs/p5d-conflict-world-design.md §L10, R11b-D9) and ready day
-/// (`rivals.mercCompanyReadyOn`), lifecycle, treasury (its base HQ's funds),
-/// strength (crewed fieldable BV, tagged `(under strength)` by
-/// `rivals.mercCompanyBelowLine`), hull roster with each unit's crew and its
-/// state (`crewStateText`), and linked rival standing when present.
-/// Returns markup lines suitable for a scrolling sheet modal. `CorruptSave`
-/// for a company with no base HQ or root force, or a base, current or
-/// contract world that names no world.
+/// (`rivals.mercCompanyReadyOn`), lifecycle, its band's label
+/// (`rivals.mercCompanyBand`), treasury (its base HQ's funds), strength
+/// (crewed fieldable BV, tagged `(under strength)` by
+/// `rivals.mercCompanyBelowLine`), its repair state
+/// (`rivals.mercCompanyRepairState`, `awaiting parts` in attention markup;
+/// docs/p5d-conflict-world-design.md §L9, §L10, R13-D8), hull roster with
+/// each unit's crew and its state (`crewStateText`), and linked rival
+/// standing when present. Returns markup lines suitable for a scrolling
+/// sheet modal. `CorruptSave` for a company with no base HQ or root force,
+/// a band key that names no band, or a base, current or contract world
+/// that names no world.
 pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) ![]const []const u8 {
     const mc = gs.merc_companies.getPtr(id) orelse return &.{};
     const today = gs.clock.day_index;
@@ -7213,11 +7217,18 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     // Lifecycle.
     const diss: []const u8 = if (mc.dissolved_day == 0) "{g}active{/}" else try std.fmt.allocPrint(alloc, "d{d}", .{mc.dissolved_day});
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  founded     d{d}  dissolved  {s}", .{ mc.founded_day, diss }));
-    // Treasury and strength.
+    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  band        {s}", .{(try rivals_m.mercCompanyBand(mc.*)).label}));
+    // Treasury, strength and repairs.
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  treasury    {s}", .{try money(alloc, try rivals_m.mercCompanyFunds(gs, id))}));
     const bv = rivals_m.mercCompanyFieldableBv(gs, id);
     const strength_tag: []const u8 = if (rivals_m.mercCompanyBelowLine(gs, id)) "  {c}(under strength){/}" else "";
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  fieldable   {s} BV{s}", .{ try money(alloc, bv), strength_tag }));
+    const repair: []const u8 = switch (try rivals_m.mercCompanyRepairState(alloc, gs, id)) {
+        .whole => "whole",
+        .repairing => "repairing",
+        .awaiting_parts => "{c}awaiting parts{/}",
+    };
+    try lines.append(alloc, try std.fmt.allocPrint(alloc, "  repair      {s}", .{repair}));
     // Hull roster breakdown: the company's units, in campaign unit order.
     if (rivals_m.mercCompanyForce(gs, id) != null) {
         var hull_count: usize = 0;
@@ -7273,7 +7284,7 @@ test "leaderboard: row per company, sorted by its base HQ's cash desc, active/di
     // Seed two merc companies with IDs unlikely to collide.
     const mc1: types.MercCompanyId = @enumFromInt(501);
     const mc2: types.MercCompanyId = @enumFromInt(502);
-    try gs.merc_companies.put(alloc, mc1, .{ .id = mc1, .unit_name = "Alpha Wolves", .commander_first = "Hans", .commander_last = "Reinhardt", .faction_key = "LC", .founded_day = 10, .dissolved_day = 0 });
+    try gs.merc_companies.put(alloc, mc1, .{ .id = mc1, .unit_name = "Alpha Wolves", .commander_first = "Hans", .commander_last = "Reinhardt", .faction_key = "LC", .founded_day = 10, .dissolved_day = 0, .band_key = "band_3" });
     _ = try rivals_m.giveMercCompanyBaseForTest(&gs, mc1, "tharkad", 2_000_000);
     try gs.merc_companies.put(alloc, mc2, .{ .id = mc2, .unit_name = "Iron Vipers", .commander_first = "Yuki", .commander_last = "Sato", .faction_key = "DC", .founded_day = 5, .dissolved_day = 42 });
     _ = try rivals_m.giveMercCompanyBaseForTest(&gs, mc2, "luthien", 1_000_000);
@@ -7381,7 +7392,7 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready d
     for (0..10) |_| gs.clock.advance();
     const today = gs.clock.day_index;
     const id: types.MercCompanyId = @enumFromInt(1);
-    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today, .ready_day = today + 4 });
+    try gs.merc_companies.put(alloc, id, .{ .id = id, .unit_name = "Gamma Lancers", .faction_key = "DC", .founded_day = today, .ready_day = today + 4, .band_key = "band_3" });
     _ = try rivals_m.giveMercCompanyBaseForTest(&gs, id, "luthien", 1_250_000);
     const first: types.HullInstanceId = @enumFromInt(1);
     const second: types.HullInstanceId = @enumFromInt(2);
@@ -7405,6 +7416,18 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready d
     // Every hull a company owns has arrived: none carries a tag.
     try std.testing.expect(has(lines, "    SHD-2H  "));
     try std.testing.expect(has(lines, "    LCT-1V  "));
+    // Its band's label and its repair state (docs/p5d-conflict-world-design.md
+    // §L9, §L10, R13-D8): whole while nothing needs work; armour down with no
+    // ton on hand or coming awaits parts, in attention markup; a ton on its
+    // base's shelf makes it repairing.
+    try std.testing.expect(has(lines, "  band        3 skull"));
+    try std.testing.expect(has(lines, "  repair      whole"));
+    gs.units.values()[gs.units.count() - 1].armor_pct = 70;
+    try std.testing.expect(has(try mercCompanyDetail(a, &gs, id), "  repair      {c}awaiting parts{/}"));
+    try gs.addStock(.{ .hq = rivals_m.mercCompanyBaseHq(&gs, id).? }, "armor", 1);
+    try std.testing.expect(has(try mercCompanyDetail(a, &gs, id), "  repair      repairing"));
+    gs.units.values()[gs.units.count() - 1].armor_pct = 100;
+    _ = gs.takeStock(.{ .hq = rivals_m.mercCompanyBaseHq(&gs, id).? }, "armor", 1);
 
     // The leaderboard counts the owned hulls and fields both crewed ones.
     const rows = try leaderboard(a, &gs);

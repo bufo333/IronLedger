@@ -17,15 +17,21 @@
 //   base_warehouse_level built level of its base HQ's warehouse
 //   base_spaceport_level built level of its base HQ's spaceport
 //                       (each 1..hq.max_facility_level)
+//   air_lances          fighter lances of force.lance_size a company of the
+//                       band buys once its line is full (earned air,
+//                       docs/p5d-conflict-world-design.md D26, R13-D5);
+//                       at most force.max_lances_per_company
 //
 // The base HQ (docs/p5d-conflict-world-design.md P3, P7, R6b-D1) is regional,
 // the player's starter tier, with a mek bay, a warehouse and a spaceport at
 // 2, the level whose board offers a fighter (src/sim/contract_market.zig);
-// mek bay and warehouse rise with the band. Project-tuned, no sourcebook
-// basis.
+// mek bay and warehouse rise with the band. Every row shares one base_tier:
+// a promoted or demoted company keeps the base it was built with (P3,
+// R13-D6). Project-tuned, no sourcebook basis.
 //
 // Rows ascend in tier. The first row is the band a replacement company is
-// founded at.
+// founded at; a promotion moves a company one row down this list and a
+// demotion one row up (docs/p5d-conflict-world-design.md §L8, R13-D6).
 .{
     .bands = .{
         .{
@@ -39,6 +45,7 @@
             .base_mek_bay_level = 1, // TUNE
             .base_warehouse_level = 1, // TUNE
             .base_spaceport_level = 2, // TUNE
+            .air_lances = 0, // TUNE
         },
         .{
             .key = "band_3",
@@ -51,6 +58,7 @@
             .base_mek_bay_level = 2, // TUNE
             .base_warehouse_level = 2, // TUNE
             .base_spaceport_level = 2, // TUNE
+            .air_lances = 0, // TUNE
         },
         .{
             .key = "band_4",
@@ -63,6 +71,7 @@
             .base_mek_bay_level = 3, // TUNE
             .base_warehouse_level = 3, // TUNE
             .base_spaceport_level = 2, // TUNE
+            .air_lances = 1, // TUNE
         },
         .{
             .key = "band_5",
@@ -75,6 +84,7 @@
             .base_mek_bay_level = 4, // TUNE
             .base_warehouse_level = 4, // TUNE
             .base_spaceport_level = 2, // TUNE
+            .air_lances = 1, // TUNE
         },
     },
 }

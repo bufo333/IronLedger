@@ -38,9 +38,15 @@ pub const MercCompany = struct {
     /// Logo filename stem from data/logos/ (generated catalog); empty = no logo.
     logo_key: []const u8 = "",
     /// Key of the company's row in data/tables/merc_bands.zon (`merc_band.find`),
-    /// held in static table memory. Set at seed and replacement; a loaded
-    /// company's key always resolves. Empty names no band.
+    /// held in static table memory. Set at seed and replacement and by a band
+    /// change (`merc_lifecycle.commitBandChanges`); a loaded company's key always
+    /// resolves. Empty names no band.
     band_key: []const u8 = "",
+    /// Campaign day the company took its band (docs/p5d-conflict-world-design.md
+    /// §L8, R13-D6): 0 for a seeded company, its founding day for a
+    /// replacement, the day of its last promotion or demotion after one. Never
+    /// before `founded_day` nor after the campaign day. Promotion reads it.
+    band_since_day: u32 = 0,
     /// First campaign day the company can muster: 0 for a seeded company, its
     /// founding day for a replacement; never before `founded_day`
     /// (docs/p5d-conflict-world-design.md §A "ready_day").
@@ -58,5 +64,6 @@ test "MercCompany defaults" {
     try std.testing.expectEqual(@as(u32, 0), mc.dissolved_day);
     try std.testing.expectEqualStrings("", mc.logo_key);
     try std.testing.expectEqualStrings("", mc.band_key);
+    try std.testing.expectEqual(@as(u32, 0), mc.band_since_day);
     try std.testing.expectEqual(@as(u32, 0), mc.ready_day);
 }

@@ -117,12 +117,14 @@ parts are bought by the player's board part buy and `orderPart` at its base
 bought by the player's buy owner (`contract_market.buyHullFor`;
 docs/p5d-conflict-world-design.md R9a). It derives logical slots from the
 company's owned hulls: active meks meet the named mek target, vehicles occupy
-only otherwise open line slots, and fighters occupy only the bounded air
-reserve.
-`tuning.generation.merc_company_air_reserve_lances` is one lance // TUNE,
-because this design authorizes an air reserve without supplying an NPC air-lance
-count. Candidate traversal is market-board insertion order; accepted purchases
-draw from `.market` only after their affordable candidate set is formed.
+only otherwise open line slots, and fighters are earned: a company buys them
+only once its line is full, up to its band's `air_lances` lances
+(`data/tables/merc_bands.zon`, `merc_band.airTarget`; none for `band_1_2`
+and `band_3`, one lance for `band_4` and `band_5`), and only when its funds
+cover the price, its reserve floor and `npc_air_margin_cbills`
+(docs/p5d-conflict-world-design.md D26, R13-D5). Candidate traversal is
+market-board insertion order; accepted purchases draw from `.market` only
+after their affordable candidate set is formed.
 
 ## Delivery Order
 

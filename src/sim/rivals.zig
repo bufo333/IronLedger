@@ -202,6 +202,17 @@ pub fn mercCompanyMonthlyBill(gs: *GameState, id: types.MercCompanyId) error{Cor
     return treasury.monthlyPayroll(gs, outfit) + treasury.monthlyHullUpkeep(gs, outfit) + treasury.monthlyHqUpkeep(gs, outfit);
 }
 
+/// Single owner of merc company `id`'s reserve floor
+/// (docs/p5d-conflict-world-design.md R13-D2): `npc_reserve_months` of its
+/// monthly bill (`mercCompanyMonthlyBill`), as it stands. Every NPC hull buy,
+/// line, vehicle, fighter and upgrade alike, keeps its base HQ's funds at or
+/// above it (`mercCompanyHullPick`, `merc_growth.upgradePick`); repairs, bay
+/// work and parts are recovery and spend within funds alone (§L9). Promotion
+/// asks for it too. `CorruptSave` when the company holds no HQ. Pure.
+pub fn mercCompanyReserveFloor(gs: *GameState, id: types.MercCompanyId) error{CorruptSave}!types.CBills {
+    return @as(types.CBills, tuning.generation.npc_reserve_months) * try mercCompanyMonthlyBill(gs, id);
+}
+
 /// Charge merc company `id` `amount` (≥ 0) for its field work: one debit
 /// of its base HQ's `funds` at the full rate, with no ledger row and no
 /// commander multiplier, which are the player's
@@ -558,15 +569,44 @@ pub fn mercCompanyPartListing(gs: *const GameState, id: types.MercCompanyId, key
 }
 
 /// The ledgers a merc company's parts pass works, in order
-/// (docs/p5d-conflict-world-design.md R9b-D2).
-const PartsLedger = enum { components, spares };
+/// (docs/p5d-conflict-world-design.md R9b-D2, R13-D7).
+const PartsLedger = enum { components, spares, armor };
+
+/// The stock key a unit's armour patch takes (the weekly repair pass's one
+/// ton per patch, `maintenance.runWeeklyRepairs`).
+const armor_key = "armor";
+
+/// Single owner of merc company `id`'s armour line at its base HQ
+/// (docs/p5d-conflict-world-design.md R13-D7, R9b-D1; rule 27), the NPC
+/// policy beside the player's ledgers, which list no unit armour: need is one
+/// ton of `"armor"`, the weekly patch's one, for each unit of its outfit
+/// whose spare site is its base (`hq_ops.spareSiteFor`), that is not a
+/// `.destroyed` wreck and stands below full armour; on hand is the base's
+/// stock (`GameState.stockCount`), coming the orders bound there
+/// (`hq_ops.comingToSite`), short what they leave. Its parts pass buys for it
+/// (`mercCompanyPartsPass`) and its repair state reads it
+/// (`mercCompanyRepairState`). `CorruptSave` when the company holds no base
+/// HQ. Pure.
+pub fn mercCompanyArmorDemand(gs: *GameState, id: types.MercCompanyId) error{CorruptSave}!hq_ops.ComponentLine {
+    const site: types.Site = .{ .hq = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave };
+    var need: u32 = 0;
+    for (gs.units.values()) |*u| {
+        if (!ownedByMercCompany(u.outfit, id) or u.status == .destroyed or u.armor_pct >= 100) continue;
+        if (!std.meta.eql(hq_ops.spareSiteFor(gs, u), site)) continue;
+        need += 1;
+    }
+    const on_hand = gs.stockCount(site, armor_key);
+    const coming = hq_ops.comingToSite(gs, site, armor_key);
+    return .{ .key = armor_key, .need = need, .on_hand = on_hand, .coming = coming, .short = need -| (on_hand +| coming) };
+}
 
 /// Merc company `id`'s weekly parts pass at its base HQ, after its depot pass
-/// (docs/p5d-conflict-world-design.md R9b, R9b-D1–D3, §L principle 5): the NPC
-/// policy for what the player buys by hand, worked by the player's owners. It
-/// reads its base's components ledger (`hq_ops.componentDemand`), then its
-/// spares ledger (`hq_ops.spareDemand`), and works each short line of a
-/// catalogue key in ledger order. On hand and coming count in-flight orders
+/// (docs/p5d-conflict-world-design.md R9b, R9b-D1–D3, R13-D7, §L principle
+/// 5): the NPC policy for what the player buys by hand, worked by the
+/// player's owners. It reads its base's components ledger
+/// (`hq_ops.componentDemand`), then its spares ledger (`hq_ops.spareDemand`),
+/// then its armour line (`mercCompanyArmorDemand`), and works each short line
+/// of a catalogue key in that order. On hand and coming count in-flight orders
 /// and fabrication jobs, so a covered line places nothing. A line buys off its
 /// own board one unit at a time (`contract_market.buyListing` at the base)
 /// while short and a listing qualifies (`mercCompanyPartListing`), then orders
@@ -574,8 +614,8 @@ const PartsLedger = enum { components, spares };
 /// base's room for the key (`sites.orderRoom`). A line its funds or room
 /// cannot cover and an order whose roll finds no source (`InsufficientTreasury`,
 /// `StorageFull`, an unsourced result) wait for the next pass; every other
-/// error propagates (rule 18). Unit armour is never on the ledgers, so it is
-/// not bought (R9b-D1). Board buys draw nothing and an order's roll draws on
+/// error propagates (rule 18). Recovery spends within funds alone, below the
+/// reserve floor (R13-D2). Board buys draw nothing and an order's roll draws on
 /// `.rivals`; every payment is one quiet debit of the base's funds (R6b-D4,
 /// R9-D4). Each buy and order prepares before it mutates. `CorruptSave` when
 /// the company holds no base HQ.
@@ -589,6 +629,7 @@ pub fn mercCompanyPartsPass(gs: *GameState, id: types.MercCompanyId) !void {
         const ledger = switch (which) {
             .components => try hq_ops.componentDemand(scratch, gs, base, null),
             .spares => try hq_ops.spareDemand(scratch, gs, site),
+            .armor => try scratch.dupe(hq_ops.ComponentLine, &.{try mercCompanyArmorDemand(gs, id)}),
         };
         for (ledger) |line| {
             if (line.short == 0 or part_mod.find(line.key) == null) continue;
@@ -607,6 +648,49 @@ pub fn mercCompanyPartsPass(gs: *GameState, id: types.MercCompanyId) !void {
             };
         }
     }
+}
+
+/// Where a merc company's repairs stand (`mercCompanyRepairState`).
+pub const RepairState = enum {
+    /// Nothing of its needs work.
+    whole,
+    /// Something needs work and every part it needs is on hand or coming.
+    repairing,
+    /// Something needs work and a part it needs is neither on hand nor
+    /// coming: the waiting cause (docs/p5d-conflict-world-design.md §L9,
+    /// R13-D8).
+    awaiting_parts,
+};
+
+/// Single owner of merc company `id`'s repair state
+/// (docs/p5d-conflict-world-design.md §L9, R13-D7, R13-D8; rule 20):
+/// `whole` when none of its units has a slot whose condition is not `ok`,
+/// armour below full, a `.destroyed` status, a bench status (`Unit.inShop`)
+/// or a bay job (`hq_ops.hasJobForUnit`); otherwise `awaiting_parts` when a
+/// line of its base HQ's components ledger (`hq_ops.componentDemand`), spares
+/// ledger (`hq_ops.spareDemand`) or armour line (`mercCompanyArmorDemand`)
+/// is short, else `repairing`. Its upgrades wait for `whole`
+/// (`merc_growth.upgradePick`) and its sheet shows it. Ledger rows are
+/// allocated in `alloc`. `CorruptSave` when the company holds no base HQ.
+/// Changes nothing and draws nothing.
+pub fn mercCompanyRepairState(alloc: std.mem.Allocator, gs: *GameState, id: types.MercCompanyId) !RepairState {
+    const base = mercCompanyBaseHq(gs, id) orelse return error.CorruptSave;
+    const needs_work = for (gs.units.values()) |*u| {
+        if (ownedByMercCompany(u.outfit, id) and unitNeedsWork(gs, u)) break true;
+    } else false;
+    if (!needs_work) return .whole;
+    for (try hq_ops.componentDemand(alloc, gs, base, null)) |line| if (line.short > 0) return .awaiting_parts;
+    for (try hq_ops.spareDemand(alloc, gs, .{ .hq = base })) |line| if (line.short > 0) return .awaiting_parts;
+    if ((try mercCompanyArmorDemand(gs, id)).short > 0) return .awaiting_parts;
+    return .repairing;
+}
+
+/// A merc company's unit that keeps it from `whole` (`mercCompanyRepairState`).
+fn unitNeedsWork(gs: *GameState, u: *const unit.Unit) bool {
+    if (u.status == .destroyed or u.inShop() or u.armor_pct < 100) return true;
+    if (hq_ops.hasJobForUnit(gs, u.id)) return true;
+    for (u.slots.items) |slot| if (slot.condition != .ok) return true;
+    return false;
 }
 
 /// Count a merc company's units that count toward its strength today
@@ -629,20 +713,32 @@ pub fn mercCompanyBand(company: merc_company_mod.MercCompany) error{CorruptSave}
     return merc_band.find(company.band_key) orelse error.CorruptSave;
 }
 
+/// Single owner of "is the line of a merc company of `band` with `counts`
+/// full" (docs/p5d-conflict-world-design.md §L8, D23, R13-D5; rule 20): its
+/// meks reach `merc_band.lineTarget`, or, in a band whose
+/// `vehicles_fill_line` allows it, its meks and vehicles together do. Earned
+/// air waits for it (`mercCompanyNeedsHull`). Pure.
+pub fn mercCompanyLineFull(band: *const merc_band.Band, counts: MercHullCounts) bool {
+    const line_target = merc_band.lineTarget(band);
+    if (counts.meks >= line_target) return true;
+    return band.vehicles_fill_line and counts.meks + counts.vehicles >= line_target;
+}
+
 /// Single owner of "does a merc company of `band` with `counts` still want a
 /// hull of `kind`" (rule 20/3). Meks fill the band's `merc_band.lineTarget`;
 /// vehicles fill line positions meks leave open only in a band whose
-/// `vehicles_fill_line` allows it; aerospace fills the air reserve; no other
-/// kind is procured. Targets: docs/p5d-conflict-world-design.md §L8 and D23
-/// (line and mek) and docs/p2-conventional-combat-design.md §NPC Policy (air
-/// reserve). Pure.
+/// `vehicles_fill_line` allows it; fighters fill the band's earned air
+/// (`merc_band.airTarget`) only once its line is full
+/// (`mercCompanyLineFull`), so a company below its line never falls through
+/// to a fighter; no other kind is procured. Fighters held beyond the band's
+/// air are kept, never wanted. Targets: docs/p5d-conflict-world-design.md
+/// §L8, D23 (line and mek), D26 and R13-D5 (earned air). Pure.
 pub fn mercCompanyNeedsHull(band: *const merc_band.Band, counts: MercHullCounts, kind: unit.UnitKind) bool {
     const line_target = merc_band.lineTarget(band);
-    const air_target: usize = @as(usize, tuning.generation.merc_company_air_reserve_lances) * force.lance_size;
     return switch (kind) {
         .mek => mercCompanyUnderstrength(band, counts),
         .vehicle => band.vehicles_fill_line and counts.meks + counts.vehicles < line_target,
-        .aerospace => counts.aerospace < air_target,
+        .aerospace => mercCompanyLineFull(band, counts) and counts.aerospace < merc_band.airTarget(band),
         else => false,
     };
 }
@@ -665,27 +761,30 @@ const hull_pick_order = [_]unit.UnitKind{ .mek, .vehicle, .aerospace };
 /// docs/p5d-conflict-world-design.md R10 still holds), a dispersed
 /// black-market listing on its own world), conventionally eligible
 /// (`chassis.conventionalMarketEligible`) unless a mek, and whose quote
-/// (`contract_market.listingPrice`) its base HQ's funds cover. Returns the
-/// candidates' indices into `gs.market_listings` in board order, from
-/// `alloc`; empty when it needs nothing or nothing qualifies. Draws nothing
-/// and changes nothing. `CorruptSave` for an unknown company or band or no
-/// base HQ.
+/// (`contract_market.listingPrice`) leaves its base HQ's funds at or above
+/// its reserve floor (`mercCompanyReserveFloor`; R13-D2), a fighter's also
+/// `npc_air_margin_cbills` above it (R13-D5). Returns the candidates' indices
+/// into `gs.market_listings` in board order, from `alloc`; empty when it
+/// needs nothing or nothing qualifies. Draws nothing and changes nothing.
+/// `CorruptSave` for an unknown company or band or no base HQ.
 pub fn mercCompanyHullPick(alloc: std.mem.Allocator, gs: *GameState, id: types.MercCompanyId, day: u32) ![]const usize {
     const company = gs.merc_companies.get(id) orelse return error.CorruptSave;
     const band = try mercCompanyBand(company);
     const board = contract_market.hqBoard(gs, mercCompanyBaseHq(gs, id) orelse return error.CorruptSave).?;
-    const funds = try mercCompanyFunds(gs, id);
+    // What a buy may spend and still leave the floor.
+    const above_floor = try mercCompanyFunds(gs, id) - try mercCompanyReserveFloor(gs, id);
     const counts = mercCompanyHullCounts(gs, id);
     var candidates: std.ArrayListUnmanaged(usize) = .empty;
     for (hull_pick_order) |kind| {
         if (!mercCompanyNeedsHull(band, counts, kind)) continue;
+        const budget = if (kind == .aerospace) above_floor - tuning.generation.npc_air_margin_cbills else above_floor;
         for (gs.market_listings.items, 0..) |listing, i| {
             if (listing.kind != .unit or listing.available_after > day) continue;
             const chassis = chassis_mod.find(listing.item_key) orelse continue;
             if (chassis.kind != kind) continue;
             if (kind != .mek and !chassis_mod.conventionalMarketEligible(chassis, gs.clock.date.year)) continue;
             if (!contract_market.listingOnHqBoard(gs, listing, board, day)) continue;
-            if (contract_market.listingPrice(gs, listing, board.outfit) > funds) continue;
+            if (contract_market.listingPrice(gs, listing, board.outfit) > budget) continue;
             try candidates.append(alloc, i);
         }
         if (candidates.items.len > 0) break;
@@ -1606,26 +1705,40 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
     try std.testing.expectError(error.CorruptSave, mercCompanyBand(gs.merc_companies.get(mc_full).?));
 }
 
-test "mercCompanyNeedsHull: meks fill the band target; vehicles only in a band that fills the line with them" {
-    // Two bands that differ only in vehicle substitution (§L8, D23).
-    const fills: merc_band.Band = .{ .key = "fills", .label = "fills", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = true, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1 };
-    const meks_only: merc_band.Band = .{ .key = "meks_only", .label = "meks only", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = false, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1 };
-    const air_target = @as(usize, tuning.generation.merc_company_air_reserve_lances) * force.lance_size;
+test "mercCompanyNeedsHull: meks fill the band target; vehicles only in a band that fills the line with them; fighters only to a full line's earned air" {
+    // Two bands that differ only in vehicle substitution (§L8, D23), each
+    // earning one fighter lance (D26, R13-D5), and one earning none.
+    const fills: merc_band.Band = .{ .key = "fills", .label = "fills", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = true, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1, .air_lances = 1 };
+    const meks_only: merc_band.Band = .{ .key = "meks_only", .label = "meks only", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = false, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1, .air_lances = 1 };
+    const no_air: merc_band.Band = .{ .key = "no_air", .label = "no air", .seed_companies = 1, .line_lances = 4, .capital_cbills = 1, .vehicles_fill_line = false, .base_tier = .regional, .base_mek_bay_level = 1, .base_warehouse_level = 1, .base_spaceport_level = 1, .air_lances = 0 };
     for ([_]*const merc_band.Band{ &fills, &meks_only }) |band| {
         try std.testing.expectEqual(@as(usize, 16), merc_band.lineTarget(band));
+        const air_target = merc_band.airTarget(band);
+        try std.testing.expectEqual(@as(usize, force.lance_size), air_target);
         // A mek is wanted at 15 meks, not at 16.
         try std.testing.expect(mercCompanyNeedsHull(band, .{ .meks = 15 }, .mek));
         try std.testing.expect(!mercCompanyNeedsHull(band, .{ .meks = 16 }, .mek));
         // A vehicle fills meks + vehicles = 15 only where the band allows it.
         try std.testing.expectEqual(band.vehicles_fill_line, mercCompanyNeedsHull(band, .{ .meks = 10, .vehicles = 5 }, .vehicle));
         try std.testing.expect(!mercCompanyNeedsHull(band, .{ .meks = 10, .vehicles = 6 }, .vehicle));
-        // Aerospace is wanted below the unchanged air reserve in both.
+        // A fighter is wanted below the earned air only once the line is full.
         try std.testing.expect(mercCompanyNeedsHull(band, .{ .meks = 16, .aerospace = air_target - 1 }, .aerospace));
         try std.testing.expect(!mercCompanyNeedsHull(band, .{ .meks = 16, .aerospace = air_target }, .aerospace));
+        try std.testing.expect(!mercCompanyNeedsHull(band, .{ .meks = 15 }, .aerospace));
+        // Fighters held beyond the earned air are kept, never wanted.
+        try std.testing.expect(!mercCompanyNeedsHull(band, .{ .meks = 16, .aerospace = air_target + 3 }, .aerospace));
         // No other kind is procured.
         try std.testing.expect(!mercCompanyNeedsHull(band, .{}, .infantry));
     }
+    // A line full of meks and vehicles together is full only where vehicles
+    // fill it.
+    try std.testing.expect(mercCompanyLineFull(&fills, .{ .meks = 10, .vehicles = 6 }));
+    try std.testing.expect(mercCompanyNeedsHull(&fills, .{ .meks = 10, .vehicles = 6 }, .aerospace));
+    try std.testing.expect(!mercCompanyLineFull(&meks_only, .{ .meks = 10, .vehicles = 6 }));
+    try std.testing.expect(!mercCompanyNeedsHull(&meks_only, .{ .meks = 10, .vehicles = 6 }, .aerospace));
     try std.testing.expect(!mercCompanyNeedsHull(&meks_only, .{}, .vehicle));
+    // A band with no air wants no fighter at any strength.
+    try std.testing.expect(!mercCompanyNeedsHull(&no_air, .{ .meks = 16 }, .aerospace));
 }
 
 test "mercCompanyEligibleAsOpFor: conventional BV does not satisfy the active-mek target" {
@@ -2659,52 +2772,61 @@ test "each merc company buys only off its own base's board and receives its orde
 
 /// One merc company, built by hand, on the eve of a weekly service whose
 /// parts pass buys a PPC off its board and orders a medium laser and a heavy
-/// arm assembly, and whose depot pass fabricates a light wreck's component.
-/// No player company and no commander. For tests.
-fn npcPartsEveForTest(gs: *GameState, units: *[2]types.UnitId) !types.MercCompanyId {
+/// arm assembly, buys a ton of armour off its board and orders the other its
+/// armour line wants, and whose depot pass fabricates a light wreck's
+/// component: a WHM-6R missing a PPC, a medium laser and its left arm's
+/// structure, a wrecked LCT-1V and a SHD-2H, the WHM-6R's and the SHD-2H's
+/// armour at 60 per cent. No player company and no commander. For tests.
+fn npcPartsEveForTest(gs: *GameState, units: *[3]types.UnitId) !types.MercCompanyId {
     for (0..types.days_per_week - 1) |_| gs.clock.advance();
-    const id = try depotCompanyForTest(gs, "band_1_2", &.{ "WHM-6R", "LCT-1V" }, 50_000_000, units);
+    const id = try depotCompanyForTest(gs, "band_1_2", &.{ "WHM-6R", "LCT-1V", "SHD-2H" }, 50_000_000, units);
     const base = mercCompanyBaseHq(gs, id).?;
     for ([_][]const u8{ "ra.ppc.1", "rt.mlas.1" }) |slot| _ = try destroySlotForTest(gs, units[0], slot);
     _ = try destroyStructureForTest(gs, units[0], "la.");
     gs.unit(units[1]).?.markWrecked();
+    for ([_]types.UnitId{ units[0], units[2] }) |uid| gs.unit(uid).?.armor_pct = 60;
     _ = try partListingForTest(gs, base, "ppc", 200_000, 1, 0);
+    _ = try partListingForTest(gs, base, "armor", 10_000, 1, 0);
     return id;
 }
 
-test "advance_day over a weekly day with NPC board part buys, a sourced and a failed catalogue order and a fabrication leaves the campaign unchanged at every allocation failure" {
-    // Rules 11, 17, 69; docs/p5d-conflict-world-design.md R9b.
+test "advance_day over a weekly day with NPC board part buys, an armour line's board buy and order, a sourced and a failed catalogue order and a fabrication leaves the campaign unchanged at every allocation failure" {
+    // Rules 11, 17, 69; docs/p5d-conflict-world-design.md R9b, R13-D7.
     const commands = @import("commands.zig");
     const digest = @import("digest.zig");
     const Outcome = struct {
-        fn of(g: *GameState, id: types.MercCompanyId) struct { sourced: usize, failed: usize, bought: bool, fabricating: bool } {
+        fn of(g: *GameState, id: types.MercCompanyId) struct { sourced: usize, failed: usize, bought: bool, fabricating: bool, armor_bought: bool, armor_ordered: bool } {
             const base = mercCompanyBaseHq(g, id).?;
             var sourced: usize = 0;
             var failed: usize = 0;
+            var armor_ordered = false;
             for (g.part_orders.items) |o| if (std.meta.eql(o.dest, types.Site{ .hq = base })) {
                 sourced += @intFromBool(o.status == .in_transit);
                 failed += @intFromBool(o.status == .failed);
+                armor_ordered = armor_ordered or std.mem.eql(u8, o.part_key, "armor");
             };
             var fabricating = false;
             for (g.bay_jobs.items) |j| fabricating = fabricating or (j.kind == .fabrication and j.hq == base);
-            return .{ .sourced = sourced, .failed = failed, .bought = g.stockCount(.{ .hq = base }, "ppc") == 1, .fabricating = fabricating };
+            return .{ .sourced = sourced, .failed = failed, .bought = g.stockCount(.{ .hq = base }, "ppc") == 1, .fabricating = fabricating, .armor_bought = g.stockCount(.{ .hq = base }, "armor") == 1, .armor_ordered = armor_ordered };
+        }
+        fn all(got: anytype) bool {
+            return got.sourced > 0 and got.failed > 0 and got.bought and got.fabricating and got.armor_bought and got.armor_ordered;
         }
     };
     // The first seed whose weekly day has every outcome.
     const seed: u64 = for (9670..9670 + 400) |candidate| {
         var probe = GameState.init(std.testing.allocator, .{ .seed = candidate });
         defer probe.deinit();
-        var units: [2]types.UnitId = undefined;
+        var units: [3]types.UnitId = undefined;
         const id = try npcPartsEveForTest(&probe, &units);
         _ = try commands.execute(&probe, .advance_day);
-        const got = Outcome.of(&probe, id);
-        if (got.sourced > 0 and got.failed > 0 and got.bought and got.fabricating) break candidate;
+        if (Outcome.all(Outcome.of(&probe, id))) break candidate;
     } else return error.TestUnexpectedResult;
 
     var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer outer.deinit();
     var gs = GameState.init(outer.allocator(), .{ .seed = seed });
-    var units: [2]types.UnitId = undefined;
+    var units: [3]types.UnitId = undefined;
     const id = try npcPartsEveForTest(&gs, &units);
     var index: usize = 0;
     while (true) : (index += 1) {
@@ -2714,8 +2836,7 @@ test "advance_day over a weekly day with NPC board part buys, a sourced and a fa
         const result = commands.execute(&gs, .advance_day);
         gs.arena.child_allocator = outer.allocator();
         if (result) |_| {
-            const got = Outcome.of(&gs, id);
-            try std.testing.expect(got.sourced > 0 and got.failed > 0 and got.bought and got.fabricating);
+            try std.testing.expect(Outcome.all(Outcome.of(&gs, id)));
             break;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
@@ -2723,4 +2844,90 @@ test "advance_day over a weekly day with NPC board part buys, a sourced and a fa
         }
     }
     try std.testing.expect(index > 0);
+}
+
+test "a merc company's armour line wants one ton per unit at its base below full armour, none for a wreck or a unit away, buys off its board first and orders the rest at once, and the next weekly repairs patch each" {
+    // docs/p5d-conflict-world-design.md R13-D7, R9b-D1: an NPC policy line
+    // beside the player's ledgers, which list no unit armour.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9701 });
+    defer gs.deinit();
+    var npc: [4]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{ "SHD-2H", "SHD-2H", "SHD-2H", "LCT-1V" }, 50_000_000, &npc);
+    const site: types.Site = .{ .hq = mercCompanyBaseHq(&gs, id).? };
+    for (npc[0..3]) |uid| gs.unit(uid).?.armor_pct = 60;
+    gs.unit(npc[3]).?.markWrecked();
+    gs.unit(npc[3]).?.armor_pct = 10;
+    var line = try mercCompanyArmorDemand(&gs, id);
+    try std.testing.expectEqualStrings("armor", line.key);
+    try std.testing.expectEqual(@as(u32, 3), line.need);
+    try std.testing.expectEqual(@as(u32, 0), line.on_hand + line.coming);
+    try std.testing.expectEqual(@as(u32, 3), line.short);
+    const board_ton = try partListingForTest(&gs, site.hq, "armor", 10_000, 1, 0);
+    // The order's roll sources it or not; either way it is placed once.
+    try mercCompanyPartsPass(&gs, id);
+    try std.testing.expectEqual(@as(?usize, null), listingIndexForTest(&gs, board_ton));
+    try std.testing.expectEqual(@as(u32, 1), gs.stockCount(site, "armor"));
+    var ordered: usize = 0;
+    for (gs.part_orders.items) |o| if (std.mem.eql(u8, o.part_key, "armor")) {
+        try std.testing.expect(std.meta.eql(site, o.dest));
+        try std.testing.expectEqual(@as(u32, 2), o.quantity);
+        ordered += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), ordered);
+    if (gs.part_orders.items[gs.part_orders.items.len - 1].status == .in_transit) {
+        // On hand and coming cover the line: a second pass places nothing.
+        line = try mercCompanyArmorDemand(&gs, id);
+        try std.testing.expectEqual(@as(u32, 0), line.short);
+        const orders = gs.part_orders.items.len;
+        try mercCompanyPartsPass(&gs, id);
+        try std.testing.expectEqual(orders, gs.part_orders.items.len);
+    }
+    // Three tons on the shelf: the next weekly repairs patch each standing
+    // unit once, from its base's stock, and the wreck not at all.
+    try gs.addStock(site, "armor", 2);
+    try @import("maintenance.zig").runWeeklyService(&gs);
+    for (npc[0..3]) |uid| try std.testing.expectEqual(60 + tuning.maintenance.armor_patch_pct, gs.unit(uid).?.armor_pct);
+    // The wreck, kept or written off by the depot pass, is never patched.
+    if (gs.unit(npc[3])) |wreck| try std.testing.expectEqual(@as(u8, 10), wreck.armor_pct);
+
+    // A company away from its base wants none there: its units' field work
+    // is not its base's.
+    gs.force(mercCompanyForce(&gs, id).?).?.location_planet = "galatea";
+    const contract: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), contract, .{ .id = contract, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "galatea", .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .active, .assigned_company = mercCompanyForce(&gs, id).?, .start_day = gs.clock.day_index, .end_day = gs.clock.day_index + 60 });
+    try std.testing.expect(!posture.isCompanyHome(&gs, mercCompanyForce(&gs, id).?));
+    try std.testing.expectEqual(@as(u32, 0), (try mercCompanyArmorDemand(&gs, id)).need);
+}
+
+test "a merc company is whole with nothing to work, repairing while every part it needs is on hand or coming, and awaiting parts while one is neither" {
+    // docs/p5d-conflict-world-design.md §L9, R13-D8.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 9702 });
+    defer gs.deinit();
+    var npc: [1]types.UnitId = undefined;
+    const id = try depotCompanyForTest(&gs, "band_1_2", &.{"WHM-6R"}, 50_000_000, &npc);
+    const site: types.Site = .{ .hq = mercCompanyBaseHq(&gs, id).? };
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(RepairState.whole, try mercCompanyRepairState(a, &gs, id));
+    // A damaged slot is hours alone: repairing.
+    for (gs.unit(npc[0]).?.slots.items) |*s| if (std.mem.eql(u8, s.slot_key, "rt.mlas.1")) {
+        s.condition = .damaged;
+    };
+    try std.testing.expectEqual(RepairState.repairing, try mercCompanyRepairState(a, &gs, id));
+    // Shot away, with nothing listed, on hand or coming: awaiting parts.
+    _ = try destroySlotForTest(&gs, npc[0], "rt.mlas.1");
+    try std.testing.expectEqual(RepairState.awaiting_parts, try mercCompanyRepairState(a, &gs, id));
+    // Its spare coming: repairing again.
+    try gs.part_orders.append(gs.allocator(), .{ .dest = site, .part_key = "mlas", .quantity = 1, .ordered_day = gs.clock.day_index, .eta_day = gs.clock.day_index + 5, .cost = 0, .status = .in_transit });
+    try std.testing.expectEqual(RepairState.repairing, try mercCompanyRepairState(a, &gs, id));
+    // On the bench with nothing short: repairing; its armour down with no
+    // ton anywhere: awaiting parts.
+    _ = gs.part_orders.pop();
+    try gs.addStock(site, "mlas", 1);
+    gs.unit(npc[0]).?.status = .repairing;
+    try std.testing.expectEqual(RepairState.repairing, try mercCompanyRepairState(a, &gs, id));
+    gs.unit(npc[0]).?.armor_pct = 90;
+    try std.testing.expectEqual(RepairState.awaiting_parts, try mercCompanyRepairState(a, &gs, id));
 }

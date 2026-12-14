@@ -314,9 +314,22 @@ A package has one primary invariant or subsystem outcome.
   before; the runway, `understrength_since` and the commitment test are
   gone; schema v88 with a chained v71–v87 → v88 migration that drops
   `understrength_since`.
-- [ ] P5d R13 NPC policy growth: upgrades, the cash-pressure ladder, earned air
-  and promotion as policy calling the player's buy and sale owners; the
-  no-passive-decay recovery proof. Needs R12.
+- [x] P5d R13 NPC policy growth: every NPC hull buy keeps a merc
+  company's funds at or above its reserve (`npc_reserve_months` of its
+  monthly bill); each monthly pass, after the fold, a company below
+  zero and not on a contract sells through the player's sale owner,
+  quietly, its reserve assets, then its kept wrecks, then its cheapest
+  line units down to `npc_min_viable_lances`, until its cash is back at
+  zero, and drops a band if it sold its line; a whole company at its
+  line with money above its reserve and margin upgrades its weakest mek
+  by the player's buy and sale owners (`merc_growth`); air is earned by
+  band (`merc_bands.zon` `air_lances`; the automatic air reserve is
+  gone); a company rises a band after `npc_promotion_contracts`
+  contracts completed without breach in `npc_promotion_min_days`, with a
+  `[merc]` line; its weekly parts pass buys armour for its units; the
+  company sheet shows its band and repair state; a fixed-seed test
+  proves §L9 recovery and its no-supply twin; schema v89 with a chained
+  v71–v88 → v89 migration adding `band_since_day`.
 - [ ] P5d.1k present forces are the opposition: the NPC companies on a
   contract present on the battle day feed the opposition pool and the
   briefing; the counter-hire is deleted; late-arrival notice. Needs P5d.1f

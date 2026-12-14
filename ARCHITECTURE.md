@@ -378,7 +378,7 @@ cheap, copyable, and impossible to mix up.
   bonus, drawn on `.rivals`; their salaries are paid in the company's monthly
   bill at the full rate (R12-D1, §9.8 "Merc-company base and board"), and
   there is no signing bonus, turnover, training, rest, rank, share or award
-  for them (R13 and later). Enemy hits
+  for them. Enemy hits
   wound and kill them through the player's per-hit casualty code: a KIA
   vacates its seat on its own unit only, counts in no player statistic and is
   paid no severance (`personnel.depart`), and their wounds, returns to duty
@@ -1516,9 +1516,10 @@ units and base stock and its credit line (the player's `creditLimit` formula,
 with no loans) together are below zero. It is judged once a month, in step
 2 of `runMercLifecycle`, after that payday's bill and before any sale, every
 company judged before any is sold, so the proceeds never undo a fold. The
-player's insolvent middle state (cash below zero, still covered) has no NPC
-effect: the company never borrows, keeps operating, and its discretionary buys
-still refuse what its funds cannot cover. Its strength, its own contract and
+player's insolvent middle state (cash below zero, still covered) is where the
+NPC cash-pressure ladder acts (§9.8 "Merc-company growth and pressure"): the
+company never borrows, keeps operating, buys no hull below its reserve
+floor, and, once the fold is judged, sells its way back to zero. Its strength, its own contract and
 a rival naming it keep no company: `rivals.mercCompanyUnderstrength` (active
 meks under `merc_band.lineTarget`; vehicles and aerospace never count) is
 the mek purchase target and the OpFor readiness test only, and
@@ -1561,12 +1562,24 @@ after its logo, then rolls its band's line target in mek hulls on `.rosters`
 and starts with its band's capital; after every draw it gets its skeleton and
 one unit per hull, four to a lance (§5 "Ownership"). `rivals.mercCompanyNeedsHull` wants a mek
 below the band's line target, a vehicle only where the band lets vehicles fill
-the line, and aerospace below the unchanged air reserve;
+the line, and a fighter only once its line is full
+(`rivals.mercCompanyLineFull`), below the band's earned air
+(`merc_band.airTarget`: its `air_lances` column, 0 for `band_1_2` and
+`band_3`, one lance for `band_4` and `band_5`; D26, R13-D5); fighters a
+company holds beyond its band's air are kept, never wanted;
 `rivals.mercCompanyEligibleAsOpFor` requires the band's line target in active
 meks. A replacement company is founded at the first, lowest band
-(`merc_band.replacementBand`) with that band's capital. The company's
-`band_key` persists in the `merc_company` table from schema v68, and a save
-naming a band no row has is refused as `CorruptSave`.
+(`merc_band.replacementBand`) with that band's capital. A company changes
+band only by the growth rule (§9.8 "Merc-company growth and pressure"): one
+row up the table (`merc_band.promotionBand`) or down
+(`merc_band.demotionBand`), its base HQ kept as built (P3); every row shares
+one `base_tier`, which the build checks, so the loader's base-tier check
+holds whatever band a company reaches. The company's `band_key` persists in
+the `merc_company` table from schema v68, and a save naming a band no row
+has is refused as `CorruptSave`; the day it took its band,
+`band_since_day`, persists from schema v89: 0 for a seeded company, the
+founding day for a replacement, the day of its last band change after one,
+never before `founded_day` nor after the campaign day (`CorruptSave`).
 
 **Merc-company base and board (P5d.1h, R6b.1, R6b.2).** Every world merc
 company, dissolved ones included, owns exactly one HQ of its outfit, its
@@ -1631,7 +1644,10 @@ scope of the buying HQ's outfit (`contract_market.BuyScope`). NPC policy
 (`rivals.mercCompanyHullPick`) decides only what the player decides by
 hand: the wanted kind by `rivals.mercCompanyNeedsHull`, and the candidates
 the one HQ board rule gives its base HQ (`contract_market.listingOnHqBoard`,
-over `contract_market.hqBoard`) that its funds cover: its own HQ's listings,
+over `contract_market.hqBoard`) whose price leaves its funds at or above its
+reserve floor (`rivals.mercCompanyReserveFloor`: `npc_reserve_months` of its
+monthly bill; R13-D2), a fighter's also `npc_air_margin_cbills` above it
+(R13-D5): its own HQ's listings,
 meks included (R9-D1); a world-less listing (faction surplus, or a
 liquidation listing a v86 store saved before R10 may still hold) only at
 its outfit's seat, its base; a dispersed black-market listing only
@@ -1651,16 +1667,18 @@ the player's delivery from that board's world to the company's home HQ
 same world, so `contract_market.hullDeliveryDays` is 0 and the hull joins
 the company on the buy day, placed by `toe.placeUnitInCompany`; no hull is
 ever in transit to an NPC company and nothing records an arrival. The
-monthly pass (`merc_lifecycle.runMercLifecycle`) runs in four steps: on
+monthly pass (`merc_lifecycle.runMercLifecycle`) runs in six steps: on
 payday the bill (§9.8 "Merc-company base and board"), then the
 dissolutions and foundings (every active company's dissolution judged
 first, then each dissolving company's running contract breached and its
 units sold through the sale owner, §5 "Ownership", then the dissolutions
 and foundings in one commit; a sold
-hull reaches no later buyer's board), then every active company's buys
-in id order, a replacement's after every survivor's, then the crew pass in
-one commit; the daily tick's campaign backup restores the whole day on any
-error. Owned and fieldable strength
+hull reaches no later buyer's board), then every active company's
+cash-pressure ladder in id order, then every active company's buys and
+upgrades in id order, a replacement's after every survivor's, then the crew
+pass in one commit, then the band changes in one commit with their lines
+(§9.8 "Merc-company growth and pressure"); the daily tick's campaign
+backup restores the whole day on any error. Owned and fieldable strength
 differ by crew and by the bay: `rivals.mercCompanyHullCounts` is the owned
 count the procurement need reads, so a hull waiting for a crew, on the bench or kept as a wreck
 for its rebuild fills its slot and is not bought twice (R8-D4);
@@ -1697,7 +1715,11 @@ R9b, R9b-D1–D3). Each week, after its depot pass, every undissolved company
 in id order runs its parts pass (`rivals.mercCompanyPartsPass`): the short
 lines of its base's components ledger (`hq_ops.componentDemand`), then of its
 spares ledger (`hq_ops.spareDemand`, which lists the hulls of the site's own
-outfit, `GameState.siteOutfit`), each in ledger order. On hand and coming
+outfit, `GameState.siteOutfit`), each in ledger order, then its armour line
+(`rivals.mercCompanyArmorDemand`; R13-D7): one ton of `"armor"`, the weekly
+patch's, for each of its units at the base below full armour that is not a
+wreck, an NPC policy line beside the player's ledgers, whose rows do not
+change. On hand and coming
 count in-flight orders and fabrication jobs, so the depot pass's
 fabrication is bought around and a covered line places nothing. For each
 short line it takes the cheapest ordinary part listing of the key its base
@@ -1709,14 +1731,52 @@ catalogue (`sites.orderPart` to the base, clamped to the warehouse's room,
 difficulty's `purchase_bp` or the commander's multiplier
 (`sites.orderPrice`), sourced by its own base's logistics admins and world,
 the acquisition roll on `.rivals`. Every payment is one debit of the base's
-funds with no ledger row. A line its funds or room cannot cover, or an order
-whose roll finds no source, waits for the next pass; unit armour is not
-bought. Its orders land at the base under the player's landing rule
+funds with no ledger row; repairs, bay work and parts are recovery and spend
+within funds alone, below the reserve floor (R13-D2). A line its funds or
+room cannot cover, or an order whose roll finds no source, waits for the
+next pass. Its orders land at the base under the player's landing rule
 (`tick.runTravel`), with no line; an order in flight when its company
 dissolves lands at the inert base, whose released staff leave its warehouse
 no room, so the order is written off. No NPC order reaches a player view
 (`queries.inbound`, the field-stores pane, `queries.orders`), the P5a
 arrival stop or a keep-stocked line's wait (`hq_ops.stockLineState`).
+
+**Merc-company growth and pressure (P5d R13).** `src/sim/merc_growth.zig`
+owns the NPC growth and pressure policy (docs/p5d-conflict-world-design.md
+§L principle 5, §L7, §L8, §L9, R13-D1–D10), each a choice the player makes
+by hand, every effect through the player's buy and sale owners. The
+cash-pressure ladder (`merc_growth.ladderPick` / `runLadder`; R13-D3) runs
+in step 3 of the monthly pass, after the fold is judged: an undissolved
+company below zero and not out on its own contract (the sale owner refuses
+a deployed company's unit) sells, one unit at a time through
+`held_hulls.prepareSale` / `commitSale`, quietly, until its funds are back
+at zero: first its reserve assets (fighters, and vehicles where its band's
+line takes none), then its kept wrecks, then its line units while they
+exceed `npc_min_viable_lances` lances, the lowest sale value first within a
+step, ties in unit order, never a unit on the bench or with a bay job. A
+company at its limit stays below zero for the fold to judge at the next
+pass. An upgrade (`merc_growth.upgradePick` / `upgradeOnce` /
+`upgradeCompany`; R13-D4) follows each company's buys in step 4: a company at
+its line target by owned meks, `whole` and not on its own contract, whose
+funds cover a mek listing of strictly higher chassis BV than its weakest
+standing mek plus its reserve floor and `npc_upgrade_margin_cbills`, draws
+one candidate on `.market`, prepares the weakest's sale and reserves its
+placement, buys through `contract_market.buyHullFor` (a black-market
+fence's fraud loses the price and sells nothing), then commits the sale and
+seats the new mek by the TO&E rule in the freed seat; at most
+`npc_upgrades_per_month` a pass. The band rule (`merc_growth.bandChange`;
+R13-D6) runs in step 6: a company whose ladder sold a line unit that pass is
+demoted one band; otherwise one that has held its band
+`npc_promotion_min_days`, completed `npc_promotion_contracts` of its own
+contracts since with none breached, is not under strength and holds at
+least its reserve floor is promoted one band; the change sets `band_key`
+and `band_since_day` and writes one `[merc] <name> promoted: <label>` or
+`demoted` line (`merc_lifecycle.bandChangeLine`). A company's repair state
+(`rivals.mercCompanyRepairState`; §L9, R13-D8) is `whole` when nothing of
+its needs work, `awaiting_parts` when a line of its base's components,
+spares or armour ledger is short, else `repairing`; its upgrades wait for
+`whole`, and its sheet shows the state and its band, the waiting cause in
+attention markup. Sales, upgrades and fighter buys are quiet (R13-D9).
 
 **Hulls are priced by what they are.** A listed mek carries a rolled
 condition — armor, quality grade, damaged and destroyed slots, missing
@@ -2052,13 +2112,14 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86, v86 → v87 and v87 → v88; a v72 store the last sixteen; a
-v73 store the last fifteen; a v74 store the last fourteen; a v75 store the
-last thirteen; a v76 store the last twelve; a v77 store the last eleven; a
-v78 store the last ten; a v79 store the last nine; a v80 store the last
-eight; a v81 store the last seven; a v82 store the last six; a v83 store
-the last five; a v84 store the last four; a v85 store the last three; a v86
-store the last two; a v87 store only v87 → v88. The
+v85, v85 → v86, v86 → v87, v87 → v88 and v88 → v89; a v72 store the last
+seventeen; a v73 store the last sixteen; a v74 store the last fifteen; a
+v75 store the last fourteen; a v76 store the last thirteen; a v77 store
+the last twelve; a v78 store the last eleven; a v79 store the last ten; a
+v80 store the last nine; a v81 store the last eight; a v82 store the last
+seven; a v83 store the last six; a v84 store the last five; a v85 store the
+last four; a v86 store the last three; a v87 store the last two; a v88
+store only v88 → v89. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2093,9 +2154,10 @@ v81's plus `merc_company_hq` and its `cid` index, `ddl_v83` is v82's with
 `home_planet_key`; `ready_day` kept) and `index_ddl_v83` v82's unchanged,
 `ddl_v84` and `index_ddl_v84` are v83's without `merc_hull_arrival` and
 its index (v85's to v87's tables and indexes too, which change rows only),
-and the current `ddl` (`ddl_v88`) is v84's with `merc_company` in its v88
-definition (v83's without `understrength_since`) and the current
-`index_ddl` is v84's unchanged.
+`ddl_v88` is v84's with `merc_company` in its v88 definition (v83's
+without `understrength_since`), and the current `ddl` (`ddl_v89`) is v88's
+with `merc_company` in its v89 definition (v88's with `band_since_day`) and
+the current `index_ddl` is v84's unchanged.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -2290,9 +2352,23 @@ definition (v83's without `understrength_since`) and the current
   not after its campaign's day, as the v87 loader refused otherwise. It sets
   every campaign and the store to 88; no other value, id, counter or stream
   changes.
+- **v88 → v89** (`migrateV88ToV89`; docs/p5d-conflict-world-design.md R13,
+  decision R13-D6). `merc_company` is rebuilt create–copy–drop–rename with
+  `band_since_day` (`merc_company_v89_ddl`; the other tables are v88's and
+  every index v84's), rows in stored order, every v88 column copied as
+  stored and `band_since_day` set to the row's `founded_day`. No company
+  changed band before v89, so that is exactly the value a never-migrated
+  campaign holds: 0 for a seeded company, the founding day for a
+  replacement. The source check: every v88 table, column and index
+  (`ddl_v88`, `index_ddl_v84`), only v88 campaigns, and every `founded_day`
+  an integer in 0..`u32` not after its campaign's day, the only founding
+  days v88 producers write and the only ones the reconstruction carries
+  into a valid v89 row. It sets every campaign and the store to 89; it reads
+  no seed and draws nothing, and no other value, id, counter or stream
+  changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v88 — for a campaign with merc companies migrated from before v79, the
+at v89 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and

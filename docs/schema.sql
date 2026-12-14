@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 88, the current store and campaign format. Schema
+-- Matches schema_version 89, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86 or v87 store reaches 88 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87 or v88 store reaches 89 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -18,10 +18,11 @@
 -- changes no table and lets a `part_order` name a merc company's base HQ,
 -- v86 → v87 changes no table and lets a `contract` name a merc company's
 -- root company force, its hire, v87 → v88 rebuilds `merc_company` without
--- `understrength_since`; see each at its table). Older and newer
--- formats are refused before persistent mutation under
--- docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 88.
+-- `understrength_since`, v88 → v89 rebuilds `merc_company` with
+-- `band_since_day`, each company's its founding day; see each at its
+-- table). Older and newer formats are refused before persistent mutation
+-- under docs/engineering-contract.md rule 51; only empty stores initialize
+-- schema 89.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -1386,6 +1387,12 @@ CREATE INDEX IF NOT EXISTS ix_faction_roster_cid ON faction_roster(cid);
 -- value is its absence). The source check refuses an understrength_since
 -- that is not NULL or an integer day in 0..u32 not after its campaign's day
 -- as CorruptStore.
+-- Migration v88 → v89 (`migrateV88ToV89`; docs/p5d-conflict-world-design.md
+-- R13, decision R13-D6): the table is rebuilt create–copy–drop–rename in
+-- stored order with band_since_day, every v88 column copied as stored and
+-- band_since_day the row's founded_day: no company changed band before v89.
+-- The source check refuses a founded_day that is not an integer day in
+-- 0..u32 not after its campaign's day as CorruptStore.
 CREATE TABLE merc_company (
     cid              INTEGER NOT NULL,
     ord              INTEGER NOT NULL,                  -- stable insertion order for deterministic digest
@@ -1402,6 +1409,7 @@ CREATE TABLE merc_company (
     logo_key         TEXT    NOT NULL DEFAULT '',       -- logo basename; '' legacy
     band_key         TEXT    NOT NULL,                  -- -> data/tables/merc_bands.zon; unknown = CorruptSave (v68)
     ready_day        INTEGER NOT NULL CHECK (typeof(ready_day)='integer' AND ready_day BETWEEN 0 AND 4294967295), -- day_index it can first muster; >= founded_day (v76)
+    band_since_day   INTEGER NOT NULL CHECK (typeof(band_since_day)='integer' AND band_since_day BETWEEN 0 AND 4294967295), -- day_index it took its band; founded_day..campaign day, else CorruptSave (v89)
     PRIMARY KEY (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
 );
