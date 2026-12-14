@@ -352,11 +352,19 @@ A package has one primary invariant or subsystem outcome.
   effects omitted (`breachMercCompanyContract`), so the company leaves
   the forces present that day; a player holding the other side gets one
   `[opposition]` line; no schema step.
+- [x] P5d.5b the rival met: a battle report records the merc company
+  an engagement was fought against and the rival on the contract that
+  names it (`rivals.opposingRival`), each named in the AAR and the
+  after-action sheet; that rival's standing moves each engagement by
+  the operation scale through the battle's combat band
+  (`rivals.adjustRival`); the battle orders and active contract name
+  the rival beside its company; schema v90 with its v89 → v90
+  migration.
 - [ ] P5d.5 NPC contract and battle parity, minus the opposition route
-  met by P5d.1k and the unable-to-field rule met by P5d.5a: NPC
-  companies on a contract fight with their own units, choose
-  doctrine-based withdrawals; a rival met as opposing force is named in
-  the briefing and AAR and its standing moves. Needs P5d.5a.
+  met by P5d.1k, the unable-to-field rule met by P5d.5a and the rival
+  met by P5d.5b: NPC companies on a contract fight their own
+  engagements with their own units (NPC-vs-NPC) and choose
+  doctrine-based withdrawals. Needs P5d.5b.
 - [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
   and escalation hires as NPC company contracts, each with a cause. Needs
   P5d.1k.

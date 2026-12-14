@@ -2113,9 +2113,15 @@ matter until something does.
   quietly, and past the grace window breaches it by the player's recall rule
   with the player's own effects omitted, the company leaving the forces
   present that day and a player holding the other side told by one
-  `[opposition]` line; no schema step). Remaining: own-roster fighting of NPC
-  contracts and NPC-vs-NPC engagements, doctrine-based withdrawals, and the
-  rival met as opposing force named with its standing moving.
+  `[opposition]` line; no schema step), and P5d.5b the rival met (a battle
+  report records the merc company an engagement was fought against and the
+  rival on the contract that names it, a concession after the company was
+  drawn included; the AAR and the after-action sheet name both, the rival's
+  standing moving each engagement by the operation scale through the
+  battle's combat band; the battle orders and the active contract name the
+  rival beside its company; schema v90 with its v89 → v90 migration).
+  Remaining: own-roster fighting of NPC contracts and NPC-vs-NPC
+  engagements, and doctrine-based withdrawals.
 - P5d.6 Employer patience: breaches and refused integrated-command mandates
   lower a house's willingness to post to the outfit. A house can drop the
   outfit from its board for a period; the Contracts screen shows the reason

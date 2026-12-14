@@ -109,17 +109,21 @@ test "terminal artillery and mixed captured hull losses are truthful in narrativ
 pub fn render(alloc: std.mem.Allocator, r: *const BattleReport) ![]const []const u8 {
     var out: std.ArrayListUnmanaged([]const u8) = .empty;
     if (r.conceded) {
-        try out.append(alloc, try std.fmt.allocPrint(alloc, "[AAR] {s}: no combat-effective units — objective conceded", .{r.kind}));
+        try out.append(alloc, try std.fmt.allocPrint(alloc, "[AAR] {s}: no combat-effective units — objective conceded{s}{s}", .{
+            r.kind,
+            if (r.opposing_company != .none) " to " else "",
+            try opponentText(alloc, r),
+        }));
         try out.appendSlice(alloc, try artilleryLines(alloc, r));
         return out.toOwnedSlice(alloc);
     }
 
-    try out.append(alloc, try std.fmt.allocPrint(alloc, "[AAR] {s} vs {s} — {s} on {s}, {s}: {s} — power {d} vs {d} (recon {d}, fatigue {d}, morale {d}{s}{s}{s}){s}{s}{s}{s}", .{
-        r.kind,                                                       r.enemy_key,                                       r.scenario,
-        r.terrain,                                                    r.weather,                                         @tagName(r.outcome),
-        r.player_power,                                               r.enemy_power,                                     r.recon_quality,
-        r.avg_fatigue,                                                r.avg_morale,                                      if (r.conditions_mod != 0) try std.fmt.allocPrint(alloc, ", conditions {s}{d} to the roll", .{ if (r.conditions_mod > 0) "+" else "", r.conditions_mod }) else "",
-        if (r.close_terrain) ", close terrain caps the odds" else "", if (r.air_grounded) ", fighters grounded" else "",
+    try out.append(alloc, try std.fmt.allocPrint(alloc, "[AAR] {s} vs {s}{s} — {s} on {s}, {s}: {s} — power {d} vs {d} (recon {d}, fatigue {d}, morale {d}{s}{s}{s}){s}{s}{s}{s}", .{
+        r.kind,                                                                                                                                                            r.enemy_key,                                                  if (r.opposing_company != .none) try std.fmt.allocPrint(alloc, " ({s})", .{try opponentText(alloc, r)}) else "",
+        r.scenario,                                                                                                                                                        r.terrain,                                                    r.weather,
+        @tagName(r.outcome),                                                                                                                                               r.player_power,                                               r.enemy_power,
+        r.recon_quality,                                                                                                                                                   r.avg_fatigue,                                                r.avg_morale,
+        if (r.conditions_mod != 0) try std.fmt.allocPrint(alloc, ", conditions {s}{d} to the roll", .{ if (r.conditions_mod > 0) "+" else "", r.conditions_mod }) else "", if (r.close_terrain) ", close terrain caps the odds" else "", if (r.air_grounded) ", fighters grounded" else "",
         if (r.convoy_hit) " · the convoy was hit — support train damaged" else "",
         if (r.roe == .standard) "" else try std.fmt.allocPrint(alloc, " · ROE {s}{s}{s}", .{ @tagName(r.roe), if (r.roe_overridden) " (integrated command)" else "", if (r.withdrew) " — withdrew from a draw, field given up" else "" }),
         if (r.edge_spent_by.len > 0) try std.fmt.allocPrint(alloc, " · {s} spent Edge to re-roll a lost engagement", .{r.edge_spent_by}) else "",
@@ -197,6 +201,23 @@ pub fn render(alloc: std.mem.Allocator, r: *const BattleReport) ![]const []const
     }));
 
     return out.toOwnedSlice(alloc);
+}
+
+/// Who was met, in words, as the AAR headline, the concession line and the
+/// after-action sheet name it (ARCHITECTURE.md §7 "Who the enemy is"):
+/// "Hale's Lancers" for the merc company met, with ", rival Kerensky
+/// Raiders standing +3" when a rival on the contract names it, the
+/// standing change it took; "" when no company was met, so a report
+/// without one reads as it always has. Captured names, no markup.
+pub fn opponentText(alloc: std.mem.Allocator, r: *const BattleReport) ![]const u8 {
+    if (r.opposing_company == .none) return "";
+    if (r.rival == .none) return r.opposing_name;
+    return std.fmt.allocPrint(alloc, "{s}, rival {s} standing {s}{d}", .{
+        r.opposing_name,
+        r.rival_name,
+        if (r.rival_standing_delta > 0) "+" else "",
+        r.rival_standing_delta,
+    });
 }
 
 /// One fought phase in words: the phase, the order given at it, its margin
@@ -438,6 +459,54 @@ test "a conceded objective renders one line" {
     const lines = try render(arena.allocator(), &r);
     try std.testing.expectEqual(@as(usize, 1), lines.len);
     try std.testing.expect(std.mem.endsWith(u8, lines[0], "no combat-effective units — objective conceded"));
+}
+
+test "the AAR headline names the company met and the rival with its standing change, the company alone without a rival, and the concession line whom it conceded to" {
+    // ARCHITECTURE.md §7 "Who the enemy is"; a report that met nobody
+    // renders as it always has (the tests above).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const base: BattleReport = .{
+        .id = @enumFromInt(1),
+        .day = 1,
+        .contract = @enumFromInt(1),
+        .company = @enumFromInt(1),
+        .kind = "recon raid",
+        .enemy_key = "DC",
+        .scenario = "probe",
+        .terrain = "open",
+        .weather = "clear",
+        .outcome = .victory,
+    };
+    var met = base;
+    met.opposing_company = @enumFromInt(4);
+    met.opposing_name = "Hale's Lancers";
+    var rival = met;
+    rival.rival = @enumFromInt(2);
+    rival.rival_name = "Kell Raiders";
+    rival.rival_standing_delta = 3;
+    var lost = rival;
+    lost.rival_standing_delta = -6;
+    const plain = (try render(al, &base))[0];
+    try std.testing.expect(std.mem.startsWith(u8, plain, "[AAR] recon raid vs DC — probe on open"));
+    try std.testing.expect(std.mem.startsWith(u8, (try render(al, &met))[0], "[AAR] recon raid vs DC (Hale's Lancers) — probe on open"));
+    try std.testing.expect(std.mem.startsWith(u8, (try render(al, &rival))[0], "[AAR] recon raid vs DC (Hale's Lancers, rival Kell Raiders standing +3) — probe on open"));
+    try std.testing.expect(std.mem.indexOf(u8, (try render(al, &lost))[0], "rival Kell Raiders standing -6)") != null);
+    // Only the headline changes.
+    const plain_lines = try render(al, &base);
+    const rival_lines = try render(al, &rival);
+    try std.testing.expectEqual(plain_lines.len, rival_lines.len);
+    for (plain_lines[1..], rival_lines[1..]) |a, b| try std.testing.expectEqualStrings(a, b);
+
+    var conceded = rival;
+    conceded.conceded = true;
+    conceded.outcome = .defeat;
+    conceded.rival_standing_delta = -3;
+    try std.testing.expectEqualStrings("[AAR] recon raid: no combat-effective units — objective conceded to Hale's Lancers, rival Kell Raiders standing -3", (try render(al, &conceded))[0]);
+    var conceded_plain = base;
+    conceded_plain.conceded = true;
+    try std.testing.expectEqualStrings("[AAR] recon raid: no combat-effective units — objective conceded", (try render(al, &conceded_plain))[0]);
 }
 
 test "render: operation name appears in the AAR header when set" {

@@ -30,6 +30,8 @@ const posture = @import("posture.zig");
 const part_mod = @import("../domain/part.zig");
 const treasury = @import("treasury.zig");
 const merc_contracts = @import("merc_contracts.zig");
+const operations = @import("operations.zig");
+const autoresolve_mod = @import("../domain/autoresolve.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -789,6 +791,32 @@ pub fn finaleRivalStandingDelta(f: *const arc_mod.Finale) i16 {
     return 10; // TUNE
 }
 
+/// Named engagement→delta owner for the rival met
+/// (docs/p5d-conflict-world-design.md §D "Rival overlay", decision V2):
+/// the operation scale (`outcomeRivalStandingDelta`) through the battle's
+/// combat band (`operations.combatBand`), with the sign every standing
+/// mover uses: the company's success raises it. A concession is a defeat
+/// (decision V4). Pure.
+pub fn engagementRivalStandingDelta(outcome: autoresolve_mod.Outcome) i16 {
+    return outcomeRivalStandingDelta(operations.combatBand(outcome));
+}
+
+/// The rival met when contract `c`'s engagement is fought against merc
+/// company `company` (docs/p5d-conflict-world-design.md §D "Rival
+/// overlay", decision V1): the first rival in `c.rival_ids` order that is
+/// enemy-side and names `company`, the link `instantiateRivals` made (K1)
+/// read back; null for `.none`, a company no such rival names, and an
+/// employer-side rival's link a save holds (K2), which is no rival met. A
+/// rival of another contract is never returned. Pure.
+pub fn opposingRival(gs: *const GameState, c: *const contract_mod.Contract, company: types.MercCompanyId) ?types.RivalId {
+    if (company == .none) return null;
+    for (c.rival_ids.items) |id| {
+        const rv = gs.rivals.get(id) orelse continue;
+        if (rv.side == .enemy and rv.merc_company_id == company) return id;
+    }
+    return null;
+}
+
 /// The prepared standing change from `adjustRival`: all fallible work is done
 /// up front so the commit phase is infallible.
 pub const PreparedRivalAdjust = struct {
@@ -863,7 +891,8 @@ const max_rivals_per_arc: usize = 16;
 /// on station on the other side of `c`'s conflict today
 /// (`merc_contracts.forcesPresent`); every other rival, employer-side ones
 /// included, names none. The link is shown on the company sheet and the
-/// rival row; it routes no battle and commits no company. The `.rivals`
+/// rival row and read back as the rival met (`opposingRival`); it routes no
+/// battle and commits no company. The `.rivals`
 /// stream advances only by `generateRival`'s draws.
 /// id_start is the CURRENT next_rival_id from the caller's snapshot; this
 /// function assigns ids from id_start upward but does NOT advance the counter
@@ -1101,6 +1130,54 @@ test "priorRival: multi-prior returns the most-recently-introduced rival (highes
     try std.testing.expect(prior != null);
     try std.testing.expectEqual(@as(types.RivalId, @enumFromInt(3)), prior.?.id);
     try std.testing.expectEqual(@as(i16, 30), prior.?.standing);
+}
+
+test "the rival met is the first enemy-side rival on the contract naming the company met; an employer-side link, an unnamed company and another contract's rival are none" {
+    // docs/p5d-conflict-world-design.md §D "Rival overlay", decision V1.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 5 });
+    defer gs.deinit();
+    const company = struct {
+        fn id(n: u32) types.MercCompanyId {
+            return @enumFromInt(n);
+        }
+    }.id;
+    const rival = struct {
+        fn id(n: u32) types.RivalId {
+            return @enumFromInt(n);
+        }
+    }.id;
+    var c = contract_mod.Contract{ .id = @enumFromInt(1), .employer_key = "LC", .enemy_key = "DC", .planet_key = "galatea", .kind = .garrison_duty, .terms = .{ .length_months = 3, .base_pay_month = 100_000 } };
+    var other = contract_mod.Contract{ .id = @enumFromInt(2), .employer_key = "LC", .enemy_key = "DC", .planet_key = "galatea", .kind = .garrison_duty, .terms = .{ .length_months = 3, .base_pay_month = 100_000 } };
+    // On `c`: two enemy-side rivals naming companies 1 and 2, a second
+    // enemy-side one naming company 1 again, and an employer-side one
+    // naming company 3 (a K2 link). On `other`: an enemy-side rival naming
+    // company 4.
+    for ([_]struct { rival: u32, side: rival_mod.FactionSide, company: u32, on: *contract_mod.Contract }{
+        .{ .rival = 1, .side = .enemy, .company = 1, .on = &c },
+        .{ .rival = 2, .side = .enemy, .company = 2, .on = &c },
+        .{ .rival = 3, .side = .enemy, .company = 1, .on = &c },
+        .{ .rival = 4, .side = .employer, .company = 3, .on = &c },
+        .{ .rival = 5, .side = .enemy, .company = 4, .on = &other },
+    }) |row| {
+        try gs.rivals.put(gs.allocator(), rival(row.rival), .{ .id = rival(row.rival), .side = row.side, .merc_company_id = company(row.company), .contract = row.on.id });
+        try row.on.rival_ids.append(gs.allocator(), rival(row.rival));
+    }
+    try std.testing.expectEqual(@as(?types.RivalId, rival(1)), opposingRival(&gs, &c, company(1)));
+    try std.testing.expectEqual(@as(?types.RivalId, rival(2)), opposingRival(&gs, &c, company(2)));
+    try std.testing.expectEqual(@as(?types.RivalId, null), opposingRival(&gs, &c, company(3)));
+    try std.testing.expectEqual(@as(?types.RivalId, null), opposingRival(&gs, &c, company(4)));
+    try std.testing.expectEqual(@as(?types.RivalId, null), opposingRival(&gs, &c, company(5)));
+    try std.testing.expectEqual(@as(?types.RivalId, null), opposingRival(&gs, &c, .none));
+    try std.testing.expectEqual(@as(?types.RivalId, rival(5)), opposingRival(&gs, &other, company(4)));
+}
+
+test "an engagement moves the rival met by the operation scale through its combat band: your success raises it" {
+    // docs/p5d-conflict-world-design.md decision V2: no new number.
+    const Outcome = autoresolve_mod.Outcome;
+    for ([_]struct { Outcome, i16 }{ .{ .decisive_victory, 6 }, .{ .victory, 3 }, .{ .draw, 0 }, .{ .defeat, -3 }, .{ .rout, -6 } }) |case| {
+        try std.testing.expectEqual(case[1], engagementRivalStandingDelta(case[0]));
+        try std.testing.expectEqual(outcomeRivalStandingDelta(operations.combatBand(case[0])), engagementRivalStandingDelta(case[0]));
+    }
 }
 
 test "instantiateRivals: enemy-side archetype gets enemy_key as faction_key" {

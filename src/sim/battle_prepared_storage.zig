@@ -75,6 +75,8 @@ pub fn isolate(view: *GameState, source: *const GameState) !void {
     view.artillery_formations = try source.artillery_formations.clone(alloc);
     view.spare_parts = try source.spare_parts.clone(alloc);
     view.faction_standing = try source.faction_standing.clone(alloc);
+    // The rival met's standing moves inside the engagement.
+    view.rivals = try source.rivals.clone(alloc);
     view.event_memory = try source.event_memory.clone(alloc);
     view.event_queue.pending = try copiedList(alloc, source.event_queue.pending);
     view.battle_reports.kept = try copiedList(alloc, source.battle_reports.kept);
@@ -139,6 +141,8 @@ fn promotedReport(alloc: std.mem.Allocator, value: report.BattleReport) !report.
     result.scenario = try ownedText(alloc, value.scenario);
     result.terrain = try ownedText(alloc, value.terrain);
     result.weather = try ownedText(alloc, value.weather);
+    result.opposing_name = try ownedText(alloc, value.opposing_name);
+    result.rival_name = try ownedText(alloc, value.rival_name);
     result.edge_spent_by = try ownedText(alloc, value.edge_spent_by);
     result.phases = try alloc.dupe(battle_phase.PhaseRecord, value.phases);
     result.levers = try alloc.dupe(report.BattleLever, value.levers);
@@ -304,6 +308,14 @@ pub const Publication = struct {
             const original = live.refitPlanFor(plan.unit) orelse return error.CorruptSave;
             plan.ops = original.ops;
         }
+        // An engagement creates no rival; a moved one's new cause is the
+        // only text it gains.
+        values.rivals = try staged.rivals.clone(scratch);
+        for (values.rivals.values()) |*rv| {
+            const old = live.rivals.get(rv.id) orelse return error.CorruptSave;
+            if (rv.last_cause.ptr != old.last_cause.ptr or rv.last_cause.len != old.last_cause.len) rv.last_cause = try ownedText(alloc, rv.last_cause);
+        }
+        try live.rivals.ensureTotalCapacity(alloc, staged.rivals.count());
         try live.artillery_formations.ensureTotalCapacity(alloc, staged.artillery_formations.count());
         try live.spare_parts.ensureTotalCapacity(alloc, staged.spare_parts.count());
         try live.faction_standing.ensureTotalCapacity(alloc, staged.faction_standing.count());
@@ -363,6 +375,7 @@ pub const Publication = struct {
         publishMap(&live.artillery_formations, self.values.artillery_formations);
         publishMap(&live.spare_parts, self.values.spare_parts);
         publishMap(&live.faction_standing, self.values.faction_standing);
+        publishMap(&live.rivals, self.values.rivals);
         publishMap(&live.event_memory, self.values.event_memory);
         publishList(&live.event_queue.pending, self.values.event_queue.pending);
         publishList(&live.battle_reports.kept, self.values.battle_reports.kept);
@@ -389,7 +402,7 @@ pub const Publication = struct {
     }
 };
 
-test "engagement isolation owns nested skills injuries slots stocks and roster lists" {
+test "engagement isolation owns nested skills injuries slots stocks roster lists and rivals" {
     const types = @import("../domain/types.zig");
     const digest = @import("digest.zig");
     var live = GameState.init(std.testing.allocator, .{});
@@ -401,6 +414,8 @@ test "engagement isolation owns nested skills injuries slots stocks and roster l
     const pool = try live.faction_rosters.getOrPut(live.allocator(), "DC");
     pool.value_ptr.* = .empty;
     try pool.value_ptr.append(live.allocator(), @enumFromInt(1));
+    const rival: types.RivalId = @enumFromInt(1);
+    try live.rivals.put(live.allocator(), rival, .{ .id = rival, .unit_name = "Kell Raiders" });
     const before = digest.stateHash(&live);
     var view = live;
     view.arena = std.heap.ArenaAllocator.init(live.scratch());
@@ -411,16 +426,22 @@ test "engagement isolation owns nested skills injuries slots stocks and roster l
     view.unit(uid).?.slots.items[0].condition = .destroyed;
     view.forces.getPtr(force).?.stock.getPtr("armor").?.* = 0;
     try view.faction_rosters.getPtr("DC").?.append(view.allocator(), @as(types.HullInstanceId, @enumFromInt(2)));
+    view.rival(rival).?.standing = 6;
+    view.rival(rival).?.last_cause = "moved in the view";
     try std.testing.expectEqual(before, digest.stateHash(&live));
 }
 
-test "publication retains new person and report payloads after scratch destruction" {
+test "publication retains new person, report and rival payloads after scratch destruction" {
     const preparation = @import("battle_preparation.zig");
     var live = GameState.init(std.testing.allocator, .{});
     defer live.deinit();
     const pid = try live.hirePerson("Local", "Crew", .vehicle_crew);
+    const rival: @import("../domain/types.zig").RivalId = @enumFromInt(1);
+    try live.rivals.put(live.allocator(), rival, .{ .id = rival, .unit_name = "Kell Raiders" });
     var work = try preparation.Engagement.init(&live, live.scratch());
     const staged = &work.view;
+    staged.rival(rival).?.standing = -3;
+    staged.rival(rival).?.last_cause = try staged.allocator().dupe(u8, "retained cause");
     const prisoner = try staged.hirePerson("Captured", "Crew", .vehicle_crew);
     const captured_unit = try staged.addUnit("SCP-1N");
     try staged.person(pid).?.injuries.append(staged.allocator(), .{ .location = .head, .severity = 2, .incurred_day = 0 });
@@ -435,10 +456,19 @@ test "publication retains new person and report payloads after scratch destructi
         .terrain = "",
         .weather = "",
         .outcome = .victory,
+        .opposing_company = @enumFromInt(1),
+        .opposing_name = try staged.allocator().dupe(u8, "retained company"),
+        .rival = rival,
+        .rival_name = try staged.allocator().dupe(u8, "retained rival"),
+        .rival_standing_delta = -3,
     });
     var publication = try work.prepare(&live);
     publication.commit(&live, staged);
     work.deinit();
+    try std.testing.expectEqual(@as(i16, -3), live.rival(rival).?.standing);
+    try std.testing.expectEqualStrings("retained cause", live.rival(rival).?.last_cause);
+    try std.testing.expectEqualStrings("retained company", live.battle_reports.kept.items[0].opposing_name);
+    try std.testing.expectEqualStrings("retained rival", live.battle_reports.kept.items[0].rival_name);
     try std.testing.expectEqualStrings("Captured", live.person(prisoner).?.first_name);
     try std.testing.expectEqualStrings("SCP-1N", live.unit(captured_unit).?.chassis_key);
     try std.testing.expect(live.unit(captured_unit).?.slots.items[0].slot_key.len > 0);

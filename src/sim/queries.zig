@@ -1107,9 +1107,13 @@ pub fn causeLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) 
 /// contract's conflict (docs/p5d-conflict-world-design.md §A "Briefing
 /// honesty", §F "Timing"; `merc_contracts.forcesKnown`): each by name,
 /// escaped (rule 41), with its employer, "on station" or arriving on its
-/// expected day (`clock_mod.etaText`), in that owner's order; "no merc
-/// company on the other side" when there is none, as for an offer or
-/// contract with no backer. `CorruptSave` for a company no record holds.
+/// expected day (`clock_mod.etaText`), in that owner's order, and when a
+/// rival on `c` names the company (`rivals.opposingRival`) that rival's
+/// name, escaped, and status (`rivals.statusFor`;
+/// docs/p5d-conflict-world-design.md decision V3), with no forecast of
+/// which company the next engagement meets; "no merc company on the other
+/// side" when there is none, as for an offer or contract with no backer.
+/// `CorruptSave` for a company no record holds.
 pub fn opposingForcesLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) ![]const u8 {
     const day = gs.clock.day_index;
     const known = try merc_contracts.forcesKnown(gs, alloc, c.conflict_id, c.side.other(), day);
@@ -1123,6 +1127,10 @@ pub fn opposingForcesLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.C
         if (k.arrives) |arrives| {
             try out.print(alloc, "{{a}}arrives {s}{{/}}", .{try clock_mod.etaText(alloc, arrives, day)});
         } else try out.appendSlice(alloc, "{c}on station{/}");
+        if (rivals_m.opposingRival(gs, c, k.company)) |id| {
+            const rv = gs.rival(id).?; // opposingRival read it
+            try out.print(alloc, " {{a}}rival{{/}} {s} ({s})", .{ try table.plain(alloc, rv.unit_name), rivals_m.statusFor(rv.standing).label() });
+        }
     }
     return out.toOwnedSlice(alloc);
 }
@@ -5940,6 +5948,57 @@ test "the battle orders, the active contract and the offer name the merc compani
     try std.testing.expectEqualStrings("{d}no merc company on the other side{/}", try opposingForcesLine(a, &gs, &offer));
 }
 
+test "the against line names, beside a known company, the rival on the contract naming it and its status, escaped; nothing beside a company no enemy-side rival names; and an offer's brief names none" {
+    // docs/p5d-conflict-world-design.md decision V3 (`rivals.opposingRival`,
+    // `rivals.statusFor`); rule 41.
+    const battle = @import("battle.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1209 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const cid = (try battle.seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
+    const conflict_id = gs.contracts.get(cid).?.conflict_id;
+    gs.clock.day_index = gs.conflicts.get(conflict_id).?.discovery_day + 20;
+    const present = (try merc_contracts.forcesPresent(&gs, a, conflict_id, gs.contracts.get(cid).?.side.other(), gs.clock.day_index))[0].company;
+    // A second company on station on the same side, which only an
+    // employer-side rival names (a link a save may hold; decision K2).
+    const second: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), second, .{ .id = second, .unit_name = "Second Co", .faction_key = "DC", .band_key = "band_3" });
+    try rivals_m.giveMercCompanyHullsForTest(&gs, second, &.{});
+    _ = try merc_contracts.onStationForTest(&gs, second, conflict_id, .aggressor);
+    const c = gs.contracts.getPtr(cid).?;
+    for ([_]struct { company: types.MercCompanyId, side: @import("../domain/rival.zig").FactionSide, name: []const u8, standing: i16 }{
+        .{ .company = present, .side = .enemy, .name = "Kell {c}Raiders", .standing = -50 },
+        .{ .company = second, .side = .employer, .name = "Ward Lancers", .standing = 50 },
+    }) |row| {
+        const id: types.RivalId = @enumFromInt(gs.next_rival_id);
+        gs.next_rival_id += 1;
+        try gs.rivals.put(gs.allocator(), id, .{ .id = id, .unit_name = row.name, .side = row.side, .contract = c.id, .merc_company_id = row.company, .standing = row.standing });
+        try c.rival_ids.append(gs.allocator(), id);
+    }
+    const line = try opposingForcesLine(a, &gs, c);
+    try std.testing.expect(std.mem.indexOf(u8, line, "{c}on station{/} {a}rival{/} Kell {{c}Raiders (hostile)") != null);
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, line, "rival{/}"));
+    try std.testing.expect(std.mem.indexOf(u8, line, "Ward Lancers") == null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "Second Co") != null);
+    // An offer holds no rival, so its brief names none.
+    var offer = c.*;
+    offer.id = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    offer.status = .offer;
+    offer.assigned_company = .none;
+    offer.rival_ids = .empty;
+    try gs.contract_offers.append(gs.allocator(), offer);
+    const brief = (try offerBrief(a, &gs, offer.id)).?;
+    try std.testing.expect(std.mem.indexOf(u8, brief, "Pool Raiders") != null);
+    try std.testing.expect(std.mem.indexOf(u8, brief, "rival") == null);
+}
+
 test "the contact line an advance stops for is the checklist's contact warning" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 1210 });
     defer gs.deinit();
@@ -8084,6 +8143,8 @@ pub fn afterAction(alloc: Alloc, gs: *GameState, id: types.BattleId) !?AfterActi
         try fight.append(alloc, try std.fmt.allocPrint(alloc, "{s}{s}{{/}} · {{c}}field lost{{/}}", .{ mk, @tagName(r.outcome) }));
         try fight.append(alloc, "");
     } else try fight.append(alloc, try std.fmt.allocPrint(alloc, "{s} · {s}", .{ r.scenario, r.terrain }));
+    // The company met and the rival that names it (`after_action.opponentText`).
+    if (r.opposing_company != .none) try fight.append(alloc, try std.fmt.allocPrint(alloc, "against {s}", .{try table.plain(alloc, try @import("after_action.zig").opponentText(alloc, r))}));
     if (!r.conceded) {
         try fight.append(alloc, try std.fmt.allocPrint(alloc, "{s}{s}{{/}} · {s}", .{
             mk, @tagName(r.outcome), if (r.held_field) "{g}field held{/}" else "{c}field lost{/}",
@@ -8181,7 +8242,13 @@ pub fn afterAction(alloc: Alloc, gs: *GameState, id: types.BattleId) !?AfterActi
     }));
 
     return .{
-        .title = try std.fmt.allocPrint(alloc, "AFTER ACTION · {s} · {s} vs {s}, day {d}", .{ try forceName(alloc, gs, r.company), r.kind, r.enemy_key, r.day }),
+        .title = try std.fmt.allocPrint(alloc, "AFTER ACTION · {s} · {s} vs {s}{s}, day {d}", .{
+            try forceName(alloc, gs, r.company),
+            r.kind,
+            r.enemy_key,
+            if (r.opposing_company != .none) try std.fmt.allocPrint(alloc, " ({s})", .{try table.plain(alloc, try @import("after_action.zig").opponentText(alloc, r))}) else "",
+            r.day,
+        }),
         .right_title = "[Tab] pane · [Esc] close",
         .fight = fight.items,
         .field = .{ .cols = after_action_cols, .rows = field.items },
@@ -8256,6 +8323,42 @@ test "the after-action panes read from the record" {
 
     // An unknown report ID is a miss, not a wrong report.
     try std.testing.expect((try afterAction(al, &gs, @enumFromInt(9999))) == null);
+}
+
+test "the after-action sheet's title and fight pane name the company met and the rival as plain text, and name nobody for a report that met nobody" {
+    // ARCHITECTURE.md §7 "Who the enemy is"; rule 41: captured names cross
+    // as plain text, so markup in one is drawn, never read.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{});
+    defer gs.deinit();
+    const base: @import("../domain/battle_report.zig").BattleReport = .{ .id = @enumFromInt(1), .day = 3, .contract = @enumFromInt(1), .company = .none, .kind = "recon raid", .enemy_key = "DC", .scenario = "probe", .terrain = "open", .weather = "clear", .outcome = .victory };
+    var met = base;
+    met.id = @enumFromInt(2);
+    met.opposing_company = @enumFromInt(4);
+    met.opposing_name = "Hale's {c}Lancers";
+    met.rival = @enumFromInt(2);
+    met.rival_name = "Kell Raiders";
+    met.rival_standing_delta = 3;
+    var conceded = met;
+    conceded.id = @enumFromInt(3);
+    conceded.conceded = true;
+    conceded.outcome = .defeat;
+    conceded.rival_standing_delta = -3;
+    for ([_]@TypeOf(base){ base, met, conceded }) |r| try gs.battle_reports.record(gs.allocator(), r);
+
+    const none = (try afterAction(al, &gs, base.id)).?;
+    try std.testing.expect(std.mem.endsWith(u8, none.title, "recon raid vs DC, day 3"));
+    for (none.fight) |line| try std.testing.expect(std.mem.indexOf(u8, line, "against") == null);
+    for ([_]struct { id: types.BattleId, standing: []const u8 }{ .{ .id = met.id, .standing = "+3" }, .{ .id = conceded.id, .standing = "-3" } }) |case| {
+        const view = (try afterAction(al, &gs, case.id)).?;
+        const named = try std.fmt.allocPrint(al, "Hale's {{c}}Lancers, rival Kell Raiders standing {s}", .{case.standing});
+        try std.testing.expect(std.mem.indexOf(u8, try table.plainText(al, view.title), try std.fmt.allocPrint(al, "vs DC ({s}), day 3", .{named})) != null);
+        var against = false;
+        for (view.fight) |line| against = against or std.mem.eql(u8, try table.plainText(al, line), try std.fmt.allocPrint(al, "against {s}", .{named}));
+        try std.testing.expect(against);
+    }
 }
 
 /// Break a long comma-joined manifest into lines a narrow pane can show.

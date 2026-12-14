@@ -631,7 +631,9 @@ cheap, copyable, and impossible to mix up.
   loader a save holding both.
 - **Rival** — a persistent opposing or allied mercenary company introduced by a
   contract arc. Each rival carries a single standing dimension (−100…100) that
-  shifts on operation outcomes and the finale. Rivals are keyed by `RivalId`.
+  shifts on operation outcomes, the finale, and each engagement fought
+  against the merc company it names (§7 "Who the enemy is"). Rivals are
+  keyed by `RivalId`.
   Recurring rivals (same archetype key + faction key, already closed contract)
   carry their standing into the new contract. Doctrine shapes future narrative
   hooks. Owned by `sim/rivals.zig` (P4i).
@@ -937,9 +939,25 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   battle orders, the active contract and the offer each carry an `against`
   line naming the companies known on the other side today, on station or en
   route with their expected arrival once the hire is public
-  (`merc_contracts.forcesKnown`, `queries.opposingForcesLine`), and a
-  company reaching the world while the player holds the other side is
-  announced by a campaign-log notice (§5 "Ownership"); it stops nothing.
+  (`merc_contracts.forcesKnown`, `queries.opposingForcesLine`), each with
+  the rival on the contract that names it and that rival's status
+  (`rivals.statusFor`) when there is one, and no forecast of which company
+  the next engagement meets; a company reaching the world while the player
+  holds the other side is announced by a campaign-log notice (§5
+  "Ownership"); it stops nothing. The company an engagement routed to is
+  the company met: the battle report records its id and its name captured
+  at resolution, a concession after it was drawn included, and the rival
+  met, the first enemy-side rival in the contract's order that names it
+  (`rivals.opposingRival`), with its name and the standing change the
+  engagement applied to it: the operation scale through the battle's combat
+  band (`rivals.engagementRivalStandingDelta`; decisive victory +6, victory
+  +3, draw 0, defeat and a concession −3, rout −6), through the one
+  standing owner (`rivals.adjustRival`) and its `[rival]` line, published
+  with the engagement. A faction, PER or abstraction opposition and a
+  forfeit meet no company. The AAR headline, the concession line and the
+  after-action sheet name the company and the rival with that change
+  (`after_action.opponentText`; docs/p5d-conflict-world-design.md decisions
+  V1–V4).
 - **The enemy line.** On a contract met by a merc company the drawn units
   take hits from the same verdicts read from the enemy's side
   (`Final.enemy_hits`): the contact band mirrored (`ContactBand.mirror`: a
@@ -1553,8 +1571,11 @@ contract: `instantiateRivals` links its k-th enemy-side rival to the k-th
 company on station on the other side of the contract's conflict on the
 acceptance day and every other rival to none, drawing only the rivals'
 names (§D "Rival overlay", decision K1). The link is shown and routes no
-battle; who fights is §7 "Who the enemy is". A link an older save holds is
-kept and shown (K2). Each founding (campaign creation or
+battle; who fights is §7 "Who the enemy is". When an engagement meets the
+company an enemy-side rival names, that rival is the rival met: the report
+names it and its standing moves by the engagement's result (§7). A link an
+older save holds is kept and shown (K2); an employer-side link is no rival
+met. Each founding (campaign creation or
 replacement spawn) and each dissolution, with its cause, writes one `[merc]`
 line to the campaign log under the market category, committed with the
 lifecycle change it records.
@@ -2172,14 +2193,14 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86, v86 → v87, v87 → v88 and v88 → v89; a v72 store the last
-seventeen; a v73 store the last sixteen; a v74 store the last fifteen; a
-v75 store the last fourteen; a v76 store the last thirteen; a v77 store
-the last twelve; a v78 store the last eleven; a v79 store the last ten; a
-v80 store the last nine; a v81 store the last eight; a v82 store the last
-seven; a v83 store the last six; a v84 store the last five; a v85 store the
-last four; a v86 store the last three; a v87 store the last two; a v88
-store only v88 → v89. The
+v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89 and v89 → v90; a v72
+store the last eighteen; a v73 store the last seventeen; a v74 store the
+last sixteen; a v75 store the last fifteen; a v76 store the last fourteen;
+a v77 store the last thirteen; a v78 store the last twelve; a v79 store the
+last eleven; a v80 store the last ten; a v81 store the last nine; a v82
+store the last eight; a v83 store the last seven; a v84 store the last six;
+a v85 store the last five; a v86 store the last four; a v87 store the last
+three; a v88 store the last two; a v89 store only v89 → v90. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2215,9 +2236,10 @@ v81's plus `merc_company_hq` and its `cid` index, `ddl_v83` is v82's with
 `ddl_v84` and `index_ddl_v84` are v83's without `merc_hull_arrival` and
 its index (v85's to v87's tables and indexes too, which change rows only),
 `ddl_v88` is v84's with `merc_company` in its v88 definition (v83's
-without `understrength_since`), and the current `ddl` (`ddl_v89`) is v88's
-with `merc_company` in its v89 definition (v88's with `band_since_day`) and
-the current `index_ddl` is v84's unchanged.
+without `understrength_since`), `ddl_v89` is v88's with `merc_company` in
+its v89 definition (v88's with `band_since_day`), and the current `ddl`
+(`ddl_v90`) is v89's with `battle_report` in its v90 definition (v89's with
+the company and rival met) and the current `index_ddl` is v84's unchanged.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -2426,9 +2448,31 @@ the current `index_ddl` is v84's unchanged.
   into a valid v89 row. It sets every campaign and the store to 89; it reads
   no seed and draws nothing, and no other value, id, counter or stream
   changes.
+- **v89 → v90** (`migrateV89ToV90`; §7 "Who the enemy is";
+  docs/p5d-conflict-world-design.md decisions V1–V4). `battle_report` gains
+  the merc company an engagement met and its captured name, the rival met
+  and its captured name, and the standing change the engagement applied to
+  it (`battle_report_v90_met_columns`), each added in place by `ALTER TABLE
+  … ADD COLUMN` with its no-meeting default, so every row keeps its `ord`,
+  which the report's child tables reference, and the migrated table is the
+  table a new store creates. A v89 report recorded no opposing company, so
+  every report takes the documented compatibility value — no company, no
+  rival, empty names and a change of 0 — exactly what a v89 campaign knows;
+  the company is not reconstructed from the hull records, which do not name
+  it once a hull changes hands. Reports and `[AAR]` log lines written
+  before v90 therefore name no company. The source check: every v89 table,
+  column and index (`ddl_v89`, `index_ddl_v84`), none of the v90 columns
+  already on `battle_report`, and only v89 campaigns. It sets every
+  campaign and the store to 90; it reads no seed and draws nothing, and no
+  other value, id, counter or stream changes. The loader refuses, as
+  `CorruptSave`, a new value not stored as its column's type, an id outside
+  0..`u32` or a change outside `i16`, a company or rival naming no record,
+  a captured name set without its id or an id without its name, a rival
+  with no company, a change with no rival, and a name that is not
+  markup-safe (`validateReportMet`); the schema checks the same relations.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v89 — for a campaign with merc companies migrated from before v79, the
+at v90 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and

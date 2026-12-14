@@ -301,6 +301,28 @@ pub const BattleReport = struct {
     tasks: []const TaskedLance = &.{},
     /// No combat-effective units: the objective was conceded without a shot.
     conceded: bool = false,
+
+    // Who was met (ARCHITECTURE.md §7 "Who the enemy is").
+    /// The merc company the engagement was fought against: the company the
+    /// opposition routed to (`battle.opforPool`), a concession after it was
+    /// drawn included (docs/p5d-conflict-world-design.md decision V4).
+    /// `.none` for a faction, PER or abstraction opposition and a forfeit,
+    /// and in every report a format before schema v90 kept.
+    opposing_company: types.MercCompanyId = .none,
+    /// `opposing_company`'s name, captured at resolution; "" exactly when
+    /// it is `.none`.
+    opposing_name: []const u8 = "",
+    /// The rival on the contract that names `opposing_company`
+    /// (`rivals.opposingRival`), the rival met; `.none` when no rival names
+    /// it, and always when no company was met.
+    rival: types.RivalId = .none,
+    /// `rival`'s unit name, captured at resolution; "" exactly when it is
+    /// `.none`.
+    rival_name: []const u8 = "",
+    /// The standing change the engagement applied to `rival`
+    /// (`rivals.engagementRivalStandingDelta`), before the clamp
+    /// `rivals.commitAdjustRival` applies; 0 when no rival was met.
+    rival_standing_delta: i16 = 0,
     /// The commander has read it. An unread report holds the turn:
     /// a battle disposes of hulls and people permanently, so it is not
     /// something a week-long advance may resolve past unseen (ARCH §6).

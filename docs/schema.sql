@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 89, the current store and campaign format. Schema
+-- Matches schema_version 90, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87 or v88 store reaches 89 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88 or v89 store reaches 90 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -19,10 +19,11 @@
 -- v86 → v87 changes no table and lets a `contract` name a merc company's
 -- root company force, its hire, v87 → v88 rebuilds `merc_company` without
 -- `understrength_since`, v88 → v89 rebuilds `merc_company` with
--- `band_since_day`, each company's its founding day; see each at its
--- table). Older and newer formats are refused before persistent mutation
--- under docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 89.
+-- `band_since_day`, each company's its founding day, v89 → v90 adds the
+-- company and rival met to `battle_report`, each report meeting none; see
+-- each at its table). Older and newer formats are refused before persistent
+-- mutation under docs/engineering-contract.md rule 51; only empty stores
+-- initialize schema 90.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -91,7 +92,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 88 (a v71–v87 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 90 (a v71–v89 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -822,6 +823,12 @@ CREATE TABLE event_memory (
 
 -- Resolved engagements as complete structured records for the campaign
 -- lifetime. The after-action screens render these fields directly.
+-- Migration v89 → v90 (`migrateV89ToV90`; ARCHITECTURE.md §7 "Who the enemy
+-- is"; docs/p5d-conflict-world-design.md decisions V1–V4): the five
+-- columns from opposing_company on are added in place (ALTER TABLE … ADD
+-- COLUMN), every row keeping its ord, each report taking the no-meeting
+-- value: a v89 report recorded no opposing company. The source check
+-- refuses a store already holding one of them as CorruptStore.
 CREATE TABLE battle_report (
     cid             INTEGER NOT NULL,
     ord             INTEGER NOT NULL,
@@ -884,6 +891,11 @@ CREATE TABLE battle_report (
     artillery_present INTEGER NOT NULL CHECK(typeof(artillery_present)='integer' AND artillery_present IN (0,1)), -- required result-presence marker, never inferred from child rows
     phase_count     INTEGER NOT NULL CHECK (typeof(phase_count)='integer' AND phase_count BETWEEN 0 AND 3), -- exact battle_report_phase row count (0: a concession or a forfeit); completeness check, not state
     lever_count     INTEGER NOT NULL CHECK (typeof(lever_count)='integer' AND lever_count BETWEEN 0 AND 5), -- exact battle_report_lever row count (0 for a concession or a forfeit); completeness check, not state
+    opposing_company INTEGER NOT NULL DEFAULT 0 CHECK (typeof(opposing_company)='integer' AND opposing_company BETWEEN 0 AND 4294967295), -- -> merc_company.id met (opforPool's company, a concession after it was drawn included); 0 = none (faction, PER, abstraction, forfeit) (v90)
+    opposing_name   TEXT NOT NULL DEFAULT '' CHECK (typeof(opposing_name)='text' AND (opposing_name = '') = (opposing_company = 0)), -- the company's name captured at resolution; markup-safe (v90)
+    rival           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rival)='integer' AND rival BETWEEN 0 AND 4294967295 AND (rival = 0 OR opposing_company <> 0)), -- -> rival.id met (rivals.opposingRival); 0 = none (v90)
+    rival_name      TEXT NOT NULL DEFAULT '' CHECK (typeof(rival_name)='text' AND (rival_name = '') = (rival = 0)), -- the rival's unit name captured at resolution; markup-safe (v90)
+    rival_standing_delta INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rival_standing_delta)='integer' AND rival_standing_delta BETWEEN -32768 AND 32767 AND (rival_standing_delta = 0 OR rival <> 0)), -- standing change applied to the rival (rivals.engagementRivalStandingDelta), before the clamp (v90)
     UNIQUE (cid, ord),
     UNIQUE (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED

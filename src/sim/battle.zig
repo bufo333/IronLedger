@@ -629,8 +629,10 @@ const PoolResolution = union(enum) {
 /// company that fields none passed over (decision K3); then, when none is
 /// present or none fields, the PER roster for pirate work, else the enemy
 /// faction's roster (the house or local force), as before any company was
-/// present. A contract with no backing conflict meets no company. Reads
-/// only; allocates the presence list from `alloc`; draws nothing.
+/// present. A contract with no backing conflict meets no company. The
+/// company routed to is the company met, recorded on the report with the
+/// rival that names it (`metCompany`, `meet`). Reads only; allocates the
+/// presence list from `alloc`; draws nothing.
 fn opforPool(gs: *GameState, c: *const contract_mod.Contract, alloc: std.mem.Allocator) error{ OutOfMemory, CorruptSave }!PoolResolution {
     // If no campaign-start seeding has happened (no faction roster and no
     // merc company), every contract takes the abstraction path unchanged —
@@ -708,6 +710,63 @@ fn dispersalFaction(resolution: PoolResolution) ?[]const u8 {
         .pool => |pool| if (pool.roster != null) pool.owner.faction else null,
         else => null,
     };
+}
+
+/// The merc company an engagement is fought against: a merc company pool's
+/// owner (`opforPool`); `.none` for a faction or PER pool, the abstraction
+/// and a forfeit (ARCHITECTURE.md §7 "Who the enemy is").
+fn metCompany(resolution: PoolResolution) types.MercCompanyId {
+    return switch (resolution) {
+        .pool => |pool| if (pool.roster == null) pool.owner.merc_company else .none,
+        else => .none,
+    };
+}
+
+/// The company an engagement met and the rival on its contract that names
+/// it, as the report records them (`battle_report.BattleReport`).
+const Met = struct {
+    company: types.MercCompanyId = .none,
+    name: []const u8 = "",
+    rival: types.RivalId = .none,
+    rival_name: []const u8 = "",
+    rival_standing_delta: i16 = 0,
+};
+
+/// What contract `c`'s engagement against merc company `company` ending in
+/// `outcome` records (docs/p5d-conflict-world-design.md §D "Rival
+/// overlay", decisions V1, V2): the company and its name, and the rival
+/// met (`rivals.opposingRival`) with its name and the standing change the
+/// engagement applies to it (`rivals.engagementRivalStandingDelta`).
+/// Nothing for `.none`. The names are borrowed from campaign storage,
+/// which never rewrites them. Reads only; draws nothing. `CorruptSave` for
+/// a company no record holds.
+fn meet(gs: *GameState, c: *const contract_mod.Contract, company: types.MercCompanyId, outcome: autoresolve.Outcome) error{CorruptSave}!Met {
+    if (company == .none) return .{};
+    const record = gs.merc_companies.getPtr(company) orelse return error.CorruptSave;
+    var met: Met = .{ .company = company, .name = record.unit_name };
+    if (rivals.opposingRival(gs, c, company)) |id| {
+        met.rival = id;
+        met.rival_name = gs.rival(id).?.unit_name; // opposingRival read it
+        met.rival_standing_delta = rivals.engagementRivalStandingDelta(outcome);
+    }
+    return met;
+}
+
+/// Moves the rival `report` met by the change it records, through the one
+/// standing owner (`rivals.adjustRival`, which writes its `[rival]` line),
+/// with a cause naming the engagement's result. Nothing when no rival was
+/// met. Runs on the staged engagement after the report is recorded, so a
+/// failed or discarded engagement moves no rival.
+fn moveMetRival(gs: *GameState, report: *const battle_report.BattleReport) !void {
+    if (report.rival == .none) return;
+    const cause = try std.fmt.allocPrint(gs.scratch(), "{s} {s}{s} against {s}", .{
+        report.kind,
+        @tagName(report.outcome),
+        if (report.conceded) ", objective conceded" else "",
+        report.opposing_name,
+    });
+    defer gs.scratch().free(cause);
+    rivals.commitAdjustRival(gs, try rivals.adjustRival(gs, report.rival, report.rival_standing_delta, cause));
 }
 
 /// Fisher-Yates partial draw of n hulls from the filtered candidate list.
@@ -1641,7 +1700,9 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 7045199436961174010) else @as(u64, 14151940714236478887), digest.nonArtilleryReferenceHash(&gs));
+        // The report holds the company and rival met: none on either path.
+        try std.testing.expectEqual(types.MercCompanyId.none, gs.battle_reports.kept.items[0].opposing_company);
+        try std.testing.expectEqual(if (real_pool) @as(u64, 4001913156890344261) else @as(u64, 3395461917873542867), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -1749,7 +1810,7 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
         // judged with flight permitted: a fit fighter fields. Nobody fit
         // concedes, so nothing fielded on either side is never a victory.
         populatePlayerSide(gs, c, .{}, &player);
-        if (player.engaged.items.len == 0) try concede(gs, c) else try forfeit(gs, c);
+        if (player.engaged.items.len == 0) try concede(gs, c, .none) else try forfeit(gs, c);
         return .finished;
     };
 
@@ -1762,7 +1823,8 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     };
     populatePlayerSide(gs, c, env, &player);
     if (player.engaged.items.len == 0) {
-        try concede(gs, c);
+        // The company drawn takes the objective: it is met (decision V4).
+        try concede(gs, c, metCompany(opposition.resolution));
         return .finished;
     }
 
@@ -2087,6 +2149,7 @@ fn concludeEngagement(
     // Everything this engagement did, as fields. The AAR is
     // rendered from it, so the record and the narrative cannot drift.
     const report = try assembleReport(gs, c, player, env, setup, final, .{
+        .met = try meet(gs, c, metCompany(opposition.resolution), outcome),
         .artillery = artillery_result,
         .convoy_hit = convoy_hit,
         .edge_used_by = edge_used_by,
@@ -2318,6 +2381,7 @@ fn claimSpoils(
 
 /// The consequence figures a report records (`assembleReport`).
 const Consequences = struct {
+    met: Met,
     artillery: ?battle_report.ArtilleryResult,
     convoy_hit: bool,
     edge_used_by: types.PersonId,
@@ -2340,9 +2404,10 @@ const Consequences = struct {
 };
 
 /// The finished engagement as one record: the fight, its phases and the
-/// order given at each, the costs, the spoils, the ammunition and the
-/// tasked lances' results. Allocates every payload in the campaign arena
-/// and takes the next battle ID; mutates nothing else.
+/// order given at each, the company and rival met (`meet`), the costs, the
+/// spoils, the ammunition and the tasked lances' results. Allocates every
+/// payload in the campaign arena and takes the next battle ID; mutates
+/// nothing else.
 fn assembleReport(
     gs: *GameState,
     c: *const contract_mod.Contract,
@@ -2405,6 +2470,11 @@ fn assembleReport(
         .scenario = setup.scenario.name,
         .terrain = terrain_mod.terrainRow(env.terrain).name,
         .weather = terrain_mod.weatherRow(env.weather).name,
+        .opposing_company = k.met.company,
+        .opposing_name = k.met.name,
+        .rival = k.met.rival,
+        .rival_name = k.met.rival_name,
+        .rival_standing_delta = k.met.rival_standing_delta,
         .outcome = final.outcome,
         .held_field = final.held_field,
         .withdrew = final.withdrew,
@@ -2474,7 +2544,8 @@ const Aftertrail = struct {
 };
 
 /// Records the finished engagement and what follows from it, in order: the
-/// rendered AAR on the campaign log, the report, hulls left to the enemy,
+/// rendered AAR on the campaign log, the report, the rival met's standing
+/// (`moveMetRival`), hulls left to the enemy,
 /// the contract's objectives, the committed operation's contact-pause
 /// levers and its resolution, the decisions the fight raises, a merc
 /// opponent's repair push, the hull combat records, the carrier's history
@@ -2510,6 +2581,7 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
     // The structured report is the permanent account; the log carries its
     // rendered campaign narrative.
     gs.battle_reports.recordAssumeCapacity(report);
+    try moveMetRival(gs, &report);
     // Hulls left on the field pass into enemy hands — off
     // our books once the AAR has named them, but held, not struck off:
     // a recovery raid has something to win back.
@@ -2708,8 +2780,13 @@ fn forfeit(gs: *GameState, c: *contract_mod.Contract) !void {
 /// turn, a lost battle in the stats, and `tuning.battle.score.concede` on
 /// the contract, with victory points at the usual rate. A committed combat
 /// operation is resolved as failure (rule 7: a failed engagement resolves it).
-fn concede(gs: *GameState, c: *contract_mod.Contract) !void {
+/// `company` is the merc company drawn before the line was found empty, or
+/// `.none` (the enemy forfeit too): the report names it and the rival that
+/// names it, whose standing moves by a defeat (`meet`, `moveMetRival`;
+/// docs/p5d-conflict-world-design.md decision V4).
+fn concede(gs: *GameState, c: *contract_mod.Contract, company: types.MercCompanyId) !void {
     const score_delta = tuning.battle.score.concede;
+    const met = try meet(gs, c, company, .defeat);
 
     // If a combat op was committed, resolve it as failure on the concede path.
     // Reserve the log slot before any mutation (failure-atomic, rule 17).
@@ -2788,6 +2865,11 @@ fn concede(gs: *GameState, c: *contract_mod.Contract) !void {
         .scenario = "",
         .terrain = "",
         .weather = "",
+        .opposing_company = met.company,
+        .opposing_name = met.name,
+        .rival = met.rival,
+        .rival_name = met.rival_name,
+        .rival_standing_delta = met.rival_standing_delta,
         .outcome = .defeat,
         .roe = effectiveRoe(gs, c, c.assigned_company),
         .roe_overridden = c.terms.command_rights.overridesRoe(),
@@ -2801,6 +2883,7 @@ fn concede(gs: *GameState, c: *contract_mod.Contract) !void {
     const ctx: @import("state.zig").LogCtx = .{ .company = c.assigned_company, .contract = c.id };
     for (try after_action.render(gs.allocator(), &report)) |line| try gs.log(.battle, ctx, "{s}", .{line});
     gs.battle_reports.recordAssumeCapacity(report);
+    try moveMetRival(gs, &report);
     try @import("contract_control.zig").recordBattle(gs, c, 0, score_delta);
 }
 
@@ -5416,7 +5499,8 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // complete campaign (draws, outcomes, records, rosters, reports) fixed.
     const digest = @import("digest.zig");
     const Case = struct { enemy: []const u8, pinned: u64 };
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 5062584899483976299 }, .{ .enemy = "PER", .pinned = 14251280809471665502 } };
+    // Each report also holds the company and rival met: none here.
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 12817046380431688774 }, .{ .enemy = "PER", .pinned = 7829146617241132959 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();
@@ -6898,6 +6982,283 @@ test "the companies on station against a contract take turns by battle in arriva
         c.battles_fought = fought;
         try testing.expectEqualStrings(c.enemy_key, (try routedOwnerForTest(&gs, c)).faction);
     }
+}
+
+/// What `rivalMetFixtureForTest` builds: the contract, the merc company on
+/// station against it, the rival naming that company and the rival naming
+/// a company on station nowhere.
+const RivalMetForTest = struct { contract: types.ContractId, company: types.MercCompanyId, met: types.RivalId, unmet: types.RivalId };
+
+/// An enemy-side rival on contract `c`, standing 0, named `name` and linked
+/// to merc company `company`, as `rivals.instantiateRivals` links one.
+/// Tests only.
+fn linkRivalForTest(gs: *GameState, c: *contract_mod.Contract, company: types.MercCompanyId, name: []const u8) !types.RivalId {
+    const id: types.RivalId = @enumFromInt(gs.next_rival_id);
+    gs.next_rival_id += 1;
+    try gs.rivals.put(gs.allocator(), id, .{ .id = id, .archetype_key = "enemy_raiders", .unit_name = name, .faction_key = c.enemy_key, .side = .enemy, .contract = c.id, .merc_company_id = company, .encounters = 1 });
+    try c.rival_ids.append(gs.allocator(), id);
+    return id;
+}
+
+/// `poolDrawFixture`'s merc contract, its engagement due today, with two
+/// enemy-side rivals on it: "Kell Raiders" naming the company on station
+/// against it ("Pool Raiders"), and "Ward Lancers" naming a second company
+/// on station nowhere. Tests only.
+fn rivalMetFixtureForTest(gs: *GameState) !RivalMetForTest {
+    const id = try poolDrawFixture(gs, true);
+    const company = try mercCompanyOfContractForTest(gs, gs.contracts.getPtr(id).?);
+    const absent = try mercPoolCompanyForTest(gs, 2);
+    const c = gs.contracts.getPtr(id).?;
+    c.next_battle_day = gs.clock.day_index;
+    const met = try linkRivalForTest(gs, c, company, "Kell Raiders");
+    const unmet = try linkRivalForTest(gs, c, absent, "Ward Lancers");
+    return .{ .contract = id, .company = company, .met = met, .unmet = unmet };
+}
+
+/// The first seed from `from` whose rival-met engagement ends in neither a
+/// draw nor a concession, so the rival met moves. Tests only.
+fn rivalMovingSeedForTest(from: u64) !u64 {
+    for (from..from + 64) |seed| {
+        var probe = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer probe.deinit();
+        const f = try rivalMetFixtureForTest(&probe);
+        try resolveEngagement(&probe, probe.contracts.getPtr(f.contract).?);
+        const r = probe.battle_reports.kept.items[probe.battle_reports.kept.items.len - 1];
+        if (!r.conceded and r.rival_standing_delta != 0) return seed;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "an engagement against a merc company names it and the rival on the contract naming it, moves only that rival once by the engagement's delta, and fights the battle it fights with no rival on the contract" {
+    // ARCHITECTURE.md §7 "Who the enemy is"; docs/p5d-conflict-world-design.md
+    // decisions V1, V2.
+    const testing = std.testing;
+    const digest = @import("digest.zig");
+    const seed = try rivalMovingSeedForTest(3008);
+    var gs = GameState.init(testing.allocator, .{ .seed = seed });
+    defer gs.deinit();
+    const f = try rivalMetFixtureForTest(&gs);
+    // The twin holds both rivals but neither on the contract.
+    var twin = GameState.init(testing.allocator, .{ .seed = seed });
+    defer twin.deinit();
+    _ = try rivalMetFixtureForTest(&twin);
+    twin.contracts.getPtr(f.contract).?.rival_ids.clearRetainingCapacity();
+    const unmet_before = gs.rival(f.unmet).?.*;
+    const log_before = gs.event_log.items.len;
+    try resolveEngagement(&gs, gs.contracts.getPtr(f.contract).?);
+    try resolveEngagement(&twin, twin.contracts.getPtr(f.contract).?);
+
+    const report = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+    const delta = rivals.engagementRivalStandingDelta(report.outcome);
+    try testing.expect(delta != 0);
+    try testing.expectEqual(f.company, report.opposing_company);
+    try testing.expectEqualStrings("Pool Raiders", report.opposing_name);
+    try testing.expectEqual(f.met, report.rival);
+    try testing.expectEqualStrings("Kell Raiders", report.rival_name);
+    try testing.expectEqual(delta, report.rival_standing_delta);
+    // The rival met moved from 0 by the delta, its cause the engagement's.
+    const met = gs.rival(f.met).?;
+    try testing.expectEqual(delta, met.standing);
+    try testing.expectEqual(gs.clock.day_index, met.last_cause_day);
+    try testing.expect(std.mem.indexOf(u8, met.last_cause, @tagName(report.outcome)) != null);
+    try testing.expect(std.mem.indexOf(u8, met.last_cause, "Pool Raiders") != null);
+    // Exactly one `[rival]` line, the standing owner's.
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const want = try std.fmt.allocPrint(arena.allocator(), "[rival] Kell Raiders: standing {d} — ", .{delta});
+    var rival_lines: usize = 0;
+    for (gs.event_log.items[log_before..]) |e| if (std.mem.indexOf(u8, e.text, "[rival]") != null) {
+        try testing.expect(std.mem.indexOf(u8, e.text, want) != null);
+        rival_lines += 1;
+    };
+    try testing.expectEqual(@as(usize, 1), rival_lines);
+    // The rival naming a company not drawn is untouched.
+    try testing.expectEqual(unmet_before.standing, gs.rival(f.unmet).?.standing);
+    try testing.expectEqualStrings(unmet_before.last_cause, gs.rival(f.unmet).?.last_cause);
+    // The twin met the same company and no rival; every other field of
+    // the report, and every random stream, is the same: the fight is
+    // unchanged.
+    const twin_report = twin.battle_reports.kept.items[twin.battle_reports.kept.items.len - 1];
+    try testing.expectEqual(f.company, twin_report.opposing_company);
+    try testing.expectEqual(types.RivalId.none, twin_report.rival);
+    try testing.expectEqual(@as(i16, 0), twin.rival(f.met).?.standing);
+    var bare = report;
+    bare.rival = .none;
+    bare.rival_name = "";
+    bare.rival_standing_delta = 0;
+    var mine = std.hash.Wyhash.init(0);
+    digest.update(&mine, bare);
+    var theirs = std.hash.Wyhash.init(0);
+    digest.update(&theirs, twin_report);
+    try testing.expectEqual(theirs.final(), mine.final());
+    try testing.expect(std.meta.eql(twin.rng, gs.rng));
+}
+
+test "an engagement against a faction roster, the pirates or a forfeit records no company and no rival and moves no rival on the contract" {
+    // ARCHITECTURE.md §7 "Who the enemy is": only a merc company is met.
+    const testing = std.testing;
+    const Case = enum { faction, pirates, forfeit };
+    for ([_]Case{ .faction, .pirates, .forfeit }) |case| {
+        errdefer std.debug.print("no-company case: {s}\n", .{@tagName(case)});
+        var gs = GameState.init(testing.allocator, .{ .seed = 3011 });
+        defer gs.deinit();
+        const id = switch (case) {
+            .faction, .forfeit => try poolDrawFixture(&gs, false),
+            .pirates => try engagementFixture(&gs, false),
+        };
+        if (case == .forfeit) gs.faction_rosters.getPtr("DC").?.clearRetainingCapacity();
+        // A rival on the contract naming a company on station nowhere.
+        const absent = try mercPoolCompanyForTest(&gs, 2);
+        const rival = try linkRivalForTest(&gs, gs.contracts.getPtr(id).?, absent, "Ward Lancers");
+        try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
+        const r = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+        if (case == .forfeit) try testing.expect(r.phases.len == 0 and !r.conceded and r.outcome == .victory);
+        try testing.expectEqual(types.MercCompanyId.none, r.opposing_company);
+        try testing.expectEqualStrings("", r.opposing_name);
+        try testing.expectEqual(types.RivalId.none, r.rival);
+        try testing.expectEqualStrings("", r.rival_name);
+        try testing.expectEqual(@as(i16, 0), r.rival_standing_delta);
+        try testing.expectEqual(@as(i16, 0), gs.rival(rival).?.standing);
+        try testing.expectEqualStrings("", gs.rival(rival).?.last_cause);
+        for (gs.event_log.items) |e| try testing.expect(std.mem.indexOf(u8, e.text, "[rival]") == null);
+    }
+}
+
+test "an engagement conceded after a merc company is drawn names the company and moves the rival naming it by a defeat" {
+    // docs/p5d-conflict-world-design.md decision V4: the company drawn takes
+    // the objective, so it is met.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 3012 });
+    defer gs.deinit();
+    const f = try rivalMetFixtureForTest(&gs);
+    // Nobody of the player's is fit to field.
+    for (gs.units.values()) |*u| if (u.outfit == .player) {
+        u.pilot = .none;
+    };
+    try resolveEngagement(&gs, gs.contracts.getPtr(f.contract).?);
+    const r = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+    try testing.expect(r.conceded);
+    try testing.expectEqual(f.company, r.opposing_company);
+    try testing.expectEqualStrings("Pool Raiders", r.opposing_name);
+    try testing.expectEqual(f.met, r.rival);
+    try testing.expectEqual(rivals.engagementRivalStandingDelta(.defeat), r.rival_standing_delta);
+    try testing.expectEqual(@as(i16, -3), gs.rival(f.met).?.standing);
+    try testing.expectEqual(@as(i16, 0), gs.rival(f.unmet).?.standing);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    try testing.expect(std.mem.endsWith(u8, (try after_action.render(arena.allocator(), &r))[0], "objective conceded to Pool Raiders, rival Kell Raiders standing -3"));
+}
+
+test "on two worlds each with its own company and rival, an engagement names and moves only its own" {
+    // Rule 71: two conflicts on two worlds, unequal companies (four hulls
+    // against two), each player contract with its own rival.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4063 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co_a = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const co_b = try @import("starter_company.zig").generateInto(&gs, "Bravo");
+    const company_a = try mercPoolCompanyForTest(&gs, 4);
+    const company_b = try mercPoolCompanyForTest(&gs, 2);
+    gs.merc_companies.getPtr(company_b).?.unit_name = "Skye Raiders";
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const skye = try conflictOnForTest(&gs, "skye");
+    _ = try merc_contracts.onStationForTest(&gs, company_a, galatea, .aggressor);
+    _ = try merc_contracts.onStationForTest(&gs, company_b, skye, .aggressor);
+    const terms: contract_mod.Terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 };
+    const a = (try defendingContractForTest(&gs, co_a, galatea, terms)).id;
+    const b = (try defendingContractForTest(&gs, co_b, skye, terms)).id;
+    const rival_a = try linkRivalForTest(&gs, gs.contracts.getPtr(a).?, company_a, "Kell Raiders");
+    const rival_b = try linkRivalForTest(&gs, gs.contracts.getPtr(b).?, company_b, "Ward Lancers");
+
+    try resolveEngagement(&gs, gs.contracts.getPtr(a).?);
+    const ra = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+    try testing.expectEqual(a, ra.contract);
+    try testing.expectEqual(company_a, ra.opposing_company);
+    try testing.expectEqual(rival_a, ra.rival);
+    try testing.expectEqual(ra.rival_standing_delta, gs.rival(rival_a).?.standing);
+    try testing.expectEqual(@as(i16, 0), gs.rival(rival_b).?.standing);
+    try testing.expectEqualStrings("", gs.rival(rival_b).?.last_cause);
+    for (gs.battle_reports.kept.items) |r| try testing.expect(r.contract != b);
+
+    const a_after = gs.rival(rival_a).?.*;
+    try resolveEngagement(&gs, gs.contracts.getPtr(b).?);
+    const rb = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+    try testing.expectEqual(b, rb.contract);
+    try testing.expectEqual(company_b, rb.opposing_company);
+    try testing.expectEqualStrings("Skye Raiders", rb.opposing_name);
+    try testing.expectEqual(rival_b, rb.rival);
+    try testing.expectEqual(rb.rival_standing_delta, gs.rival(rival_b).?.standing);
+    try testing.expectEqual(a_after.standing, gs.rival(rival_a).?.standing);
+    try testing.expectEqualStrings(a_after.last_cause, gs.rival(rival_a).?.last_cause);
+}
+
+test "a paused rival-met engagement and a refused order move no rival and write no rival line" {
+    // Rule 69: the standing change lands only with the published engagement.
+    const testing = std.testing;
+    const digest = @import("digest.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 3008 });
+    defer gs.deinit();
+    const f = try rivalMetFixtureForTest(&gs);
+    const before = digest.stateHash(&gs);
+    // An order not legal before contact is refused and changes nothing.
+    try testing.expectError(error.OrderNotLegal, orderForTest(&gs, f.contract, .press_on));
+    try testing.expectEqual(before, digest.stateHash(&gs));
+    // Contact pauses: everything but the battle record stands.
+    const beside = digestBesideBattleForTest(&gs);
+    const r = try orderForTest(&gs, f.contract, .engage);
+    try testing.expectEqual(@as(?battle_phase.Pause, .contact), r.battle_pause);
+    try testing.expectEqual(beside, digestBesideBattleForTest(&gs));
+    for ([_]types.RivalId{ f.met, f.unmet }) |id| {
+        try testing.expectEqual(@as(i16, 0), gs.rival(id).?.standing);
+        try testing.expectEqualStrings("", gs.rival(id).?.last_cause);
+    }
+    for (gs.event_log.items) |e| try testing.expect(std.mem.indexOf(u8, e.text, "[rival]") == null);
+    // The rest of the battle publishes the move.
+    while (battle_phases.inProgress(&gs) != null) try @import("tick.zig").fightDueEngagement(&gs);
+    const report = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+    try testing.expectEqual(f.met, report.rival);
+    try testing.expectEqual(report.rival_standing_delta, gs.rival(f.met).?.standing);
+}
+
+test "a rival-met engagement failing at every allocation leaves the complete campaign unchanged, and a retry moves the rival as the uninterrupted engagement does" {
+    // Rule 69: the standing change and its `[rival]` line, published with
+    // the engagement, are the compound pattern swept here.
+    const digest = @import("digest.zig");
+    const seed = try rivalMovingSeedForTest(3008);
+    var reference = GameState.init(std.testing.allocator, .{ .seed = seed });
+    defer reference.deinit();
+    const f = try rivalMetFixtureForTest(&reference);
+    try resolveEngagement(&reference, reference.contracts.getPtr(f.contract).?);
+    try std.testing.expect(reference.rival(f.met).?.standing != 0);
+    const expected = digest.stateHash(&reference);
+    var index: usize = 0;
+    var failed: usize = 0;
+    while (true) : (index += 1) {
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+        _ = try rivalMetFixtureForTest(&gs);
+        const before = digest.stateHash(&gs);
+        var failure = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.state = .{};
+        gs.arena.child_allocator = failure.allocator();
+        defer gs.deinit();
+        if (resolveEngagementWithResolutionScratch(&gs, gs.contracts.getPtr(f.contract).?, failure.allocator())) |_| {
+            try std.testing.expectEqual(expected, digest.stateHash(&gs));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+            try std.testing.expectEqual(@as(i16, 0), gs.rival(f.met).?.standing);
+            failed += 1;
+            gs.arena.child_allocator = outer.allocator();
+            try resolveEngagement(&gs, gs.contracts.getPtr(f.contract).?);
+            try std.testing.expectEqual(expected, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(failed > 0);
 }
 
 test "pool-path salvage decision holds the turn until resolved" {

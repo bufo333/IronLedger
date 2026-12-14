@@ -642,6 +642,31 @@ reads no player input. `mercCompanyEligibleAsOpFor` and
 strength test. A link an earlier save holds is kept as the record of which
 company the rival was, shown as before, with no schema step (K2).
 
+*Landed in P5d.5b:* the rival met (V1–V4). The company an engagement routes
+to (`battle.opforPool`) is the company met, a concession after it was drawn
+included (V4); a faction, PER or abstraction opposition and a forfeit meet
+none. The rival met is the K1 link read back: the first rival in the
+contract's `rival_ids` order that is enemy-side and names that company
+(`rivals.opposingRival`); an employer-side link a save holds (K2) is no
+rival met. The battle report records the company's id and name and the
+rival's id, name and standing change, captured at resolution. That change
+is the operation scale through the battle's combat band
+(`rivals.engagementRivalStandingDelta` =
+`outcomeRivalStandingDelta(operations.combatBand(outcome))`: decisive
+victory +6, victory +3, draw 0, defeat −3, rout −6; a concession is a
+defeat), applied by the one standing owner (`rivals.adjustRival`, clamped,
+with its `[rival]` line) after the report is recorded (V2). The staged
+engagement isolates and publishes the rivals, so a paused, refused or
+failed engagement moves none. The AAR headline and concession line and the
+after-action sheet name the company and the rival with its change
+(`after_action.opponentText`), and the briefing's `against` line names,
+beside a known company a rival on the contract names, that rival and its
+status (`rivals.statusFor`), forecasting no next opponent (V3). The link
+still routes no battle and commits no company; only the rival's standing
+moves. Schema v90 adds the report's columns; a v89 report met nobody, the
+documented compatibility value (`migrateV89ToV90`). Withdrawal and
+NPC-vs-NPC engagements remain P5d.5.
+
 ## §E Garrison and cadre: the threat that chooses to come (D3)
 
 - A garrison or cadre offer belongs to a `stability` conflict. The defender is
@@ -1235,8 +1260,8 @@ notes change, except where marked.
 - **P5d.5 parity** moves after P5d.1k (present forces are the opposition).
   Its "committed companies fight their real roster" is met for the opposition
   route by P5d.1k; concession and breach when unable to field are met by
-  P5d.5a (U1–U3); it remains for withdrawal, the rival met as opposing force
-  named with its standing moving, and NPC-vs-NPC.
+  P5d.5a (U1–U3); the rival met as opposing force named with its standing
+  moving is met by P5d.5b (V1–V4); it remains for withdrawal and NPC-vs-NPC.
 - **P5d.6–P5d.7** have no dependency and keep their place.
 - **P5f.2** (rival bids set the clock) depends on P5d.1o.
 - **P5g.2** (field-HQ charter from the local house): the charter's grantor is
@@ -1311,7 +1336,8 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
 | **P5d.5a** unable to field (landed) | An engagement in which the player fields nobody is conceded even when the enemy forfeits (U1); the player's combat-ineffectiveness clock runs for every NPC contract on station and past the grace window breaches it by `breachMercCompanyContract` (U2), with one `[opposition]` line to a player holding the other side (U3); no schema step | 1k, U1–U3 | regression first (nothing fielded on either side was a victory); asymmetric two-world locality (rule 71); breach and notice failure atomicity (rule 69) |
-| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k and the unable-to-field rule met by 5a: an NPC company on a contract fights with its own units, doctrine-based withdrawal, and a rival met as opposing force named with its standing moving | 5a | as its entry |
+| **P5d.5b** the rival met (landed) | A battle report records the merc company an engagement met and the rival on the contract that names it (`rivals.opposingRival`, V1), a concession after the company was drawn included (V4); the rival's standing moves by the operation scale through the battle's combat band (V2); the AAR, the after-action sheet and the `against` line name them (V3); schema v90 with its v89 → v90 migration | 5a, V1–V4 | asymmetric two-world locality (rule 71); staged-rival isolation and publication, failure atomicity (rule 69); v89 fixture, per-step failure and refusal tests (rule 51) |
+| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k, the unable-to-field rule met by 5a and the rival met by 5b: an NPC company on a contract fights its own engagements with its own units (NPC-vs-NPC), and doctrine-based withdrawal | 5b | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
 
 No increment needs another increment's unlanded state beyond its listed
@@ -1362,6 +1388,7 @@ removed.
 | P5d.1 — readiness | §D | R5b (the player's crewed readiness); R11 (readiness test for a hire) |
 | P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5 (doctrine-based battle withdrawal) |
 | P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5a (landed: concede or breach when unable to field, U1–U3) |
+| P5d.5 — added rule: a rival met as opposing force is named in the briefing and the after-action report, and its standing moves | §D "Rival overlay" | P5d.5b (landed: V1–V4) |
 | P5d.1 — completion | §D "Release", §C resolution | R11 |
 | P5d.1 — NPC companies bid on the offers the player sees | §G | 1o |
 | P5d.1 — the board says who took it and at what price | §G | 1o |
@@ -2111,6 +2138,32 @@ whose design depends on a different choice is re-planned.
     K4. *Alternatives:* quiet (the briefing's `against` line simply drops
     the company); a notice to every player position in the conflict, same
     side included.
+- **V1 to V4 — the rival met. John's choices (the P5d.5b plan's
+  recommendations):**
+  - *V1 — what "a rival met as opposing force" and "its standing" are.*
+    The merc company an engagement draws is the force met; it is named in
+    every such report, and the rival overlay on the contract that links it
+    (K1) is the rival met, named beside it, whose standing moves.
+    *Alternatives:* name the company only when a rival links it; name the
+    company and move no standing (the overlay stays operation- and
+    finale-driven).
+  - *V2 — how much the standing moves per engagement, and which way.* The
+    existing operation table through the battle's combat band (decisive
+    victory +6, victory +3, draw 0, defeat −3, rout −6), the sign every
+    existing mover uses (the company's success raises it); no new number. A
+    combat operation resolved by the battle moves no rival, so nothing is
+    counted twice. *Alternatives:* the inverse sign; smaller per-battle
+    values as new `// TUNE` numbers; a move only on decisive results.
+  - *V3 — what the briefing says.* The rival's name and status beside the
+    company it links in the existing `against` line; no prediction of the
+    next opponent, because the rotation is decided on the battle day and can
+    change before it (§A "Briefing honesty"). *Alternative:* also a "next
+    engagement" line read from `opforPool` today, marked as a forecast.
+  - *V4 — is a concession "meeting" the company.* Yes: the company was
+    drawn and took the objective, so the report names it and a linked
+    rival's standing moves at the defeat band (−3), one rule for every
+    engagement routed to a company. *Alternatives:* the concession names
+    the company but moves no standing; or names nothing.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

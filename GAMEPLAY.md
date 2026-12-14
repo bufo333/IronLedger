@@ -370,7 +370,13 @@ the Contracts screen and the offer on the board each name the companies on
 the other side that you know of: those on the world, and those on their way
 with the day they are due once their hire is known. When a company arrives
 on the world while you hold the other side of its war, the campaign log
-says who arrived, for whom and why; it does not stop the clock. A hired
+says who arrived, for whom and why; it does not stop the clock. A company
+that a rival on your contract names shows that rival and whether it is
+hostile, active or allied beside it; nothing says which company the next
+battle will meet, since that is settled on the day. After the battle, the
+after-action report and its sheet name the company you fought, and the
+rival that names it with how far its standing moved — a company you gave
+the objective to without a fight included. A hired
 company is held to the same half-strength rule as yours: below half the
 strength it brought for two weeks, it is in breach and walks out on its
 contract, paying back its share of the advance, and leaves the world. Its
@@ -622,7 +628,10 @@ Some arcs introduce a named mercenary company that the outfit will encounter
 repeatedly over the course of a contract. Each rival carries a single standing
 dimension (−100…100). Standing starts at 0, then shifts each time a relevant
 operation resolves: +6 decisive, +3 success, 0 partial, −3 setback, −6 failure;
-the contract finale applies a larger swing (+10 held / −12 collapse). A rival
+the contract finale applies a larger swing (+10 held / −12 collapse). Each
+battle you fight against the company a rival names moves it on the same
+scale by the battle's result: +6 decisive victory, +3 victory, 0 draw, −3
+defeat (an objective given up included), −6 rout. A rival
 with standing ≤ −40 is **hostile**; ≥ +40 is **allied**; between is **active**.
 
 When a new contract is accepted, any rival whose archetype key and faction key
@@ -633,7 +642,8 @@ this increment — rivals are read-only display, groundwork for future narrative
 and negotiation hooks. An enemy-side rival names one of the merc companies on
 the world against you when you accept, if any is there (the first rival the
 first to arrive, and so on), and its row shows whether that company is under
-strength; it never decides who you fight.
+strength; it never decides who you fight, but when you do fight that
+company, it is the rival you met.
 
 ## Officer arcs (P4i)
 

@@ -90,7 +90,10 @@ command line   `:` prompt (opens on `:`), hints on the right
   its own layout: the fight, the field, the spoils and the trucks in four
   panes, falling back to the wrapped AAR text below
   `layout.modal.after_action_stack_cols`. A conceded engagement's sheet
-  says the objective was given up with nothing to field.
+  says the objective was given up with nothing to field. When the
+  engagement met a merc company, the title and the fight pane name it and
+  the rival on the contract that names it, with that rival's standing
+  change, as plain text.
 - **Size.** The client measures the terminal at startup and on SIGWINCH
   and lays every screen out from the width and height it has: panes split
   the body by ratio, side panes drop below 120 columns (`narrow()`), the

@@ -29,15 +29,20 @@ pub const Engagement = struct {
     }
 };
 
-test "discarded engagement preserves live scalars streams and identities" {
+test "discarded engagement preserves live scalars streams identities and rival standing" {
     const digest = @import("digest.zig");
     var live = GameState.init(std.testing.allocator, .{});
     defer live.deinit();
+    const rival: @import("../domain/types.zig").RivalId = @enumFromInt(1);
+    try live.rivals.put(live.allocator(), rival, .{ .id = rival, .unit_name = "Kell Raiders" });
     const before = digest.stateHash(&live);
     var work = try Engagement.init(&live, live.scratch());
     _ = work.view.rng.roll2d6(.battle);
     work.view.funds = 0;
     _ = try work.view.hirePerson("Discarded", "Crew", .vehicle_crew);
+    // A rival's standing change made in the workspace is discarded with it.
+    const moved = try @import("rivals.zig").adjustRival(&work.view, rival, 6, "discarded");
+    @import("rivals.zig").commitAdjustRival(&work.view, moved);
     work.deinit();
     try std.testing.expectEqual(before, digest.stateHash(&live));
 }
