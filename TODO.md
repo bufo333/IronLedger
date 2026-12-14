@@ -330,10 +330,19 @@ A package has one primary invariant or subsystem outcome.
   company sheet shows its band and repair state; a fixed-seed test
   proves §L9 recovery and its no-supply twin; schema v89 with a chained
   v71–v88 → v89 migration adding `band_since_day`.
-- [ ] P5d.1k present forces are the opposition: the NPC companies on a
-  contract present on the battle day feed the opposition pool and the
-  briefing; the counter-hire is deleted; late-arrival notice. Needs P5d.1f
-  and R11b.
+- [x] P5d.1k present forces are the opposition: on a player contract
+  the opposition is the NPC companies on station on its conflict's
+  other side on the battle day (`merc_contracts.forcesPresent`), in
+  arrival order and taking turns by battle, each fighting with its own
+  units, the house or local force when none can field; a company in
+  transit does not fight; acceptance draws no merc company (the
+  counter-hire and `mercCompanyEligibleAsOpFor` are gone) and the rival
+  overlay links only present opposing companies, committing none; the
+  briefing, active contract and offer name the opposing companies on
+  station or en route; a company reaching the world while you hold the
+  other side is announced by a campaign-log notice naming who, for whom
+  and why; conflict resolution counts the present companies' strength
+  (R11b-D10); no schema step.
 - [ ] P5d.5 NPC contract and battle parity, minus the opposition route met by
   P5d.1k: NPC companies on a contract fight with their own units, choose
   doctrine-based withdrawals, concede or breach when unable to field, and

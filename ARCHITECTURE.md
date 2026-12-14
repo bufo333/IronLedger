@@ -344,9 +344,15 @@ cheap, copyable, and impossible to mix up.
   (`rivals.creditMercCompanyFunds`). Neither writes a ledger row or line, and
   an NPC contract reaches no player walk; the company's sheet shows it. A
   company out on its own contract is committed
-  (`rivals.mercCompanyCommitted`, which also reads the rival overlay until
-  P5d.1k removes it) and is never drawn as an OpFor rival
-  (`rivals.mercCompanyEligibleAsOpFor`). The loader admits a contract on a
+  (`rivals.mercCompanyOnContract`, the hire's one commitment test; no rival
+  commits a company). The companies on station for a side of a conflict
+  are its forces present (`merc_contracts.forcesPresent`): the player's
+  opposition on the other side of that conflict (§7 "The enemy line") and
+  a term of its resolution sum (§5 "Conflict"). The one line an NPC
+  contract writes is the late-arrival notice: arriving while the player
+  holds the other side of its conflict, it logs one `.contract` line per
+  such player position naming who, for whom and why
+  (`merc_contracts.runArrivals`). The loader admits a contract on a
   merc company's root company force only in its hire's shape (no board,
   arc, operation, actor, rival, officer arc or situation, a backing
   conflict, an undissolved company while it runs), never an offer, at most
@@ -457,8 +463,9 @@ cheap, copyable, and impossible to mix up.
   (`Unit.inShop`) and a wreck the company keeps (R8-D4), so a hull is never
   bought twice for want of a pilot or while it comes back from the bay.
   Fighting strength
-  (`mercCompanyFieldableCounts`, `mercCompanyFieldableBv`, OpFor eligibility
-  and the battle draw) counts only a unit operational by the player's crewed
+  (`mercCompanyFieldableCounts`, `mercCompanyFieldableBv`, the strength
+  test, the resolution sum and the battle draw) counts only a unit
+  operational by the player's crewed
   test (`readiness.unitOperational`: in the line, its pilot fit today).
 - **Contract** — type (one of the 12 AtB types below), employer, enemy,
   planet, dates, financial terms, assigned company, required force size,
@@ -558,7 +565,10 @@ cheap, copyable, and impossible to mix up.
   `onStationBy` (the strike day), `sideFaction` and `opposition` (an
   aggressor's position faces the `local_force`, a defender's the
   `strike_force`, a standing need's no named threat; decision F4). The pure rules are `domain/conflict.zig`: `aggressorWinChanceBp`
-  (strike BV over both forces' BV; decision E4), `discoveryDay` (the earlier
+  (the aggressor's side over both sides, each side its force's BV plus the
+  fieldable BV of the merc companies on station for it on the resolution
+  day, `merc_contracts.presentFieldableBv`; decision E4, R11b-D10),
+  `discoveryDay` (the earlier
   of the intelligence day, `opened + lag − chief cut`, and the detection
   day, `strike − detection_lead_days`; D12, E6) and `localForceLances`
   (rolled lances plus one per `local_force_security_per_lance` of world
@@ -780,7 +790,9 @@ part of the spec:
    political world moves (`politics.advanceWorld`; docs/p5d-conflict-world-design.md
    §K steps 2–3): first today's due conflict days by (day, `ConflictId`) —
    discovery, the strike, and at `expires_day` the resolution: one
-   `.politics` draw against `aggressorWinChanceBp` resolves the conflict and
+   `.politics` draw against `aggressorWinChanceBp`, the merc companies on
+   station for each side counted (`merc_contracts.presentFieldableBv`),
+   resolves the conflict and
    moves its world by `world_state.conflictWorldDelta`, which writes its
    `[world]` line at any distance. A due day that a presence hears
    (`news.newsReach`: an HQ or a company within `news_reach_ly`, at the
@@ -797,7 +809,9 @@ part of the spec:
    News never stops time. Then the merc companies' contracts run
    (`merc_contracts.runDaily`, §K step 1): their returns, arrivals,
    releases and, on payday, their monthly net, then the preparing
-   conflicts' aggressor hires (§5 "Ownership"), all quiet. Then the
+   conflicts' aggressor hires (§5 "Ownership"), all quiet but an arrival's
+   late-arrival notice to a player holding the other side of its conflict.
+   Then the
    contract board posts the day's positions from the conflicts and retires
    the closed ones (§9.2).
 5. **Maintenance** *(weekly per unit)* — tech rolls vs. target number
@@ -904,7 +918,25 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   field given up (`withdrew`), only the contact hits land,
   `loss.roe.withdrawal_score` applies and the wrecks roll under cautious
   recovery.
-- **The enemy line.** On a contract against a merc company the drawn units
+- **Who the enemy is.** On a player contract with a backing conflict the
+  opposition is the merc companies on station on the other side of that
+  conflict on the battle day (`merc_contracts.forcesPresent`;
+  docs/p5d-conflict-world-design.md §A "Battle routing"), in arrival order,
+  ties by `MercCompanyId`, taking turns by battle: the rotation starts at
+  the contract's `battles_fought` mod their number and takes the first that
+  has a unit operational by the player's crewed test, its units the drawn
+  line. A company that fields none is passed over; with none present or
+  none fielding, the PER roster fights pirate work and the enemy faction's
+  roster (the house or local force) the rest (`battle.opforPool`). A
+  company in transit never fights. The posted opposition, the attrition
+  pool and the odds are the offer's (decision F4) whoever is drawn. The
+  battle orders, the active contract and the offer each carry an `against`
+  line naming the companies known on the other side today, on station or en
+  route with their expected arrival once the hire is public
+  (`merc_contracts.forcesKnown`, `queries.opposingForcesLine`), and a
+  company reaching the world while the player holds the other side is
+  announced by a campaign-log notice (§5 "Ownership"); it stops nothing.
+- **The enemy line.** On a contract met by a merc company the drawn units
   take hits from the same verdicts read from the enemy's side
   (`Final.enemy_hits`): the contact band mirrored (`ContactBand.mirror`: a
   contact the player won is one the enemy lost), the larger of that and the
@@ -1485,24 +1517,28 @@ COLUMN NOT NULL DEFAULT` migrations (docs/p3f-faction-loop-design.md §2.3, §3)
 Those historical upgrades do not establish supported save formats; support is
 governed by [contract rule 51](docs/engineering-contract.md#51-save-format-support-is-explicit).
 
-**Merc-company OpFor eligibility (P5d R5b).** A world merc company may be
-selected as the OpFor for a new arc contract only while it is active and not
-under strength: the crewed meks it can field today — units operational by
-the player's crewed test (below) — reach
-its band's line (`rivals.mercCompanyBelowLine`, the strength half of
-`mercCompanyEligibleAsOpFor`; docs/p5d-conflict-world-design.md §L1, §L8,
-R5b). The predicate is derived, not persisted, and re-evaluated on each
-read. It is not permanent: a wounded crew member heals, the monthly crew pass
-replaces the dead and crews new hulls, and the lifecycle buy adds hulls
-the company still needs. It gates OpFor selection
-only; it never dissolves a company. Every merc company, active or dissolved,
-holds its company force from its creation on, and a skeleton with no units is
-a real, durable state, so a company with no hulls — including a replacement
-that bought nothing — is under strength and ineligible until it buys back. The
-filter is enforced in `instantiateRivals` and shown read-only as `(under
-strength)` on the leaderboard (an amber name), the company sheet, and the
-Operations rivals block via `RivalRow.under_strength`
-(docs/p3c-economy-design.md §4, §8.G). Each founding (campaign creation or
+**Merc-company strength and the rival overlay (P5d R5b, P5d.1k).** A world
+merc company is under strength while the crewed meks it can field today —
+units operational by the player's crewed test (below) — fall short of its
+band's line (`rivals.mercCompanyBelowLine`; docs/p5d-conflict-world-design.md
+§L1, §L8, R5b). The predicate is derived, not persisted, and re-evaluated on
+each read. It is not permanent: a wounded crew member heals, the monthly
+crew pass replaces the dead and crews new hulls, and the lifecycle buy adds
+hulls the company still needs. It is the hire's strength test
+(`merc_contracts.hireCandidate`); it decides no battle and never dissolves
+a company. Every merc company, active or dissolved, holds its company force
+from its creation on, and a skeleton with no units is a real, durable
+state, so a company with no hulls — including a replacement that bought
+nothing — is under strength until it buys back. It is shown read-only as
+`(under strength)` on the leaderboard (an amber name), the company sheet,
+and the Operations rivals block via `RivalRow.under_strength`
+(docs/p3c-economy-design.md §4, §8.G). No merc company is drawn for an arc
+contract: `instantiateRivals` links its k-th enemy-side rival to the k-th
+company on station on the other side of the contract's conflict on the
+acceptance day and every other rival to none, drawing only the rivals'
+names (§D "Rival overlay", decision K1). The link is shown and routes no
+battle; who fights is §7 "Who the enemy is". A link an older save holds is
+kept and shown (K2). Each founding (campaign creation or
 replacement spawn) and each dissolution, with its cause, writes one `[merc]`
 line to the campaign log under the market category, committed with the
 lifecycle change it records.
@@ -1522,9 +1558,9 @@ company never borrows, keeps operating, buys no hull below its reserve
 floor, and, once the fold is judged, sells its way back to zero. Its strength, its own contract and
 a rival naming it keep no company: `rivals.mercCompanyUnderstrength` (active
 meks under `merc_band.lineTarget`; vehicles and aerospace never count) is
-the mek purchase target and the OpFor readiness test only, and
-`rivals.mercCompanyCommitted` (its own contract running or a rival naming it
-on a running contract; R11b-D8) is the hire's eligibility only (R12-D5). A
+the mek purchase target and the strength test only, and
+`rivals.mercCompanyOnContract` (its own contract running; R11b-D8) is the
+hire's eligibility only (R12-D5); a rival naming it commits nothing. A
 folding company walks out on its running contract by the player's recall
 rule with the player's own effects omitted
 (`contract_control.breachMercCompanyContract`; §D "Release", R11b-D7,
@@ -1535,9 +1571,10 @@ is aborted with no clawback; either way the company starts home by the recall
 travel rule and the NPC return step brings its empty skeleton home. No ledger
 row, morale, reputation, cooling, standing or line is written, and the
 breached contract still counts toward its side's hires (R11b-D3), so the
-side hires no one in its place. A player engagement against a rival whose
-company folded meets no merc unit and takes the existing `.forfeit` (a
-bloodless win) until P5d.1k replaces the overlay. The breach and the sales
+side hires no one in its place. A breached contract is not on station, so
+the folded company leaves the conflict's forces present that day and the
+player's next engagement there meets the next company present or the house
+force (§7 "Who the enemy is"). The breach and the sales
 commit before the staged dissolution in both `commitDissolutions` and the
 direct `liquidateMercCompany`. A dissolution liquidates and spawns one
 replacement as before, and its line reads `dissolved: bankrupt`; the direct
@@ -1567,8 +1604,8 @@ the line, and a fighter only once its line is full
 (`merc_band.airTarget`: its `air_lances` column, 0 for `band_1_2` and
 `band_3`, one lance for `band_4` and `band_5`; D26, R13-D5); fighters a
 company holds beyond its band's air are kept, never wanted;
-`rivals.mercCompanyEligibleAsOpFor` requires the band's line target in active
-meks. A replacement company is founded at the first, lowest band
+`rivals.mercCompanyBelowLine` (the hire's strength test) requires the
+band's line target in active meks. A replacement company is founded at the first, lowest band
 (`merc_band.replacementBand`) with that band's capital. A company changes
 band only by the growth rule (§9.8 "Merc-company growth and pressure"): one
 row up the table (`merc_band.promotionBand`) or down
@@ -1683,7 +1720,7 @@ differ by crew and by the bay: `rivals.mercCompanyHullCounts` is the owned
 count the procurement need reads, so a hull waiting for a crew, on the bench or kept as a wreck
 for its rebuild fills its slot and is not bought twice (R8-D4);
 `rivals.mercCompanyFieldableCounts`, `mercCompanyFieldableBv`,
-`mercCompanyEligibleAsOpFor` and the battle draw (`battle.drawOpposition`)
+`mercCompanyBelowLine` and the battle draw (`battle.drawOpposition`)
 admit only units `rivals.countsTowardStrength` admits, crewed and fit (§5
 "Ownership"). A dissolved company has no board: its liquidation strikes
 every listing on its base HQ's board in the same staged commit, and the

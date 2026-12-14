@@ -1534,6 +1534,7 @@ test "another outfit holding one side of a conflict leaves the player's acceptan
     held.id = @enumFromInt(gs.next_contract_id);
     gs.next_contract_id += 1;
     held.status = .active;
+    held.start_day = gs.clock.day_index;
     held.assigned_company = npc_force;
     try gs.contracts.put(gs.allocator(), held.id, held);
     try std.testing.expectEqual(types.Outfit{ .merc_company = company }, gs.contractOutfit(gs.contracts.getPtr(held.id).?));

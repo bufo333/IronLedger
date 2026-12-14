@@ -20,6 +20,7 @@ const finance = @import("../econ/finance.zig");
 const checklist = @import("checklist.zig");
 const contract_events = @import("contract_events.zig");
 const contract_control = @import("contract_control.zig");
+const merc_contracts = @import("merc_contracts.zig");
 const state_mod = @import("state.zig");
 const posture = @import("posture.zig");
 const treasury = @import("treasury.zig");
@@ -439,6 +440,7 @@ pub fn battleOrders(alloc: Alloc, gs: *GameState, id: types.ContractId) !?Battle
     try situation.append(alloc, try std.fmt.allocPrint(alloc, "{{a}}contact in {d} day{s}{{/}} on {s} · {s} for {s} against {s}", .{
         days, if (days == 1) "" else "s", planetName(c.planet_key), c.kind.label(), c.employer_key, c.enemy_key,
     }));
+    try situation.append(alloc, try std.fmt.allocPrint(alloc, "against {s}", .{try opposingForcesLine(alloc, gs, c)}));
     if (try rateOffer(alloc, gs, c, company)) |rt| {
         try situation.append(alloc, try std.fmt.allocPrint(alloc, "{s} · wins {d}% of fights, loses the field {d}%{s}", .{
             try ratingLine(alloc, gs, rt), rt.win_pct, rt.lose_field_pct,
@@ -1101,17 +1103,44 @@ pub fn causeLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) 
     return table.plain(alloc, try politics.causeText(alloc, gs, backer));
 }
 
+/// The merc companies known today on the other side of an offer's or
+/// contract's conflict (docs/p5d-conflict-world-design.md §A "Briefing
+/// honesty", §F "Timing"; `merc_contracts.forcesKnown`): each by name,
+/// escaped (rule 41), with its employer, "on station" or arriving on its
+/// expected day (`clock_mod.etaText`), in that owner's order; "no merc
+/// company on the other side" when there is none, as for an offer or
+/// contract with no backer. `CorruptSave` for a company no record holds.
+pub fn opposingForcesLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) ![]const u8 {
+    const day = gs.clock.day_index;
+    const known = try merc_contracts.forcesKnown(gs, alloc, c.conflict_id, c.side.other(), day);
+    if (known.len == 0) return "{d}no merc company on the other side{/}";
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    for (known, 0..) |k, i| {
+        const company = gs.merc_companies.get(k.company) orelse return error.CorruptSave;
+        const held = gs.contracts.getPtr(k.contract) orelse return error.CorruptSave;
+        if (i > 0) try out.appendSlice(alloc, " · ");
+        try out.print(alloc, "{s} for {s} ", .{ try table.plain(alloc, company.unit_name), held.employer_key });
+        if (k.arrives) |arrives| {
+            try out.print(alloc, "{{a}}arrives {s}{{/}}", .{try clock_mod.etaText(alloc, arrives, day)});
+        } else try out.appendSlice(alloc, "{c}on station{/}");
+    }
+    return out.toOwnedSlice(alloc);
+}
+
 /// The board's brief for one offer (docs/p5d-conflict-world-design.md §F
 /// "Timing"): its cause, the side it serves, the day it wants the company
-/// on the world and the day it closes. Null past the board.
+/// on the world, the day it closes, and the merc companies known on the
+/// other side today (`opposingForcesLine`, read live each day the offer is
+/// on the board; decision K5). Null past the board.
 pub fn offerBrief(alloc: Alloc, gs: *GameState, offer_id: types.ContractId) !?[]const u8 {
     const c = findOfferPtr(gs, offer_id) orelse return null;
     const day = gs.clock.day_index;
-    return try std.fmt.allocPrint(alloc, "{{a}}why{{/}} {s}  ·  {s} side  ·  on station {s}  ·  closes {s}", .{
+    return try std.fmt.allocPrint(alloc, "{{a}}why{{/}} {s}  ·  {s} side  ·  on station {s}  ·  closes {s}  ·  {{a}}against{{/}} {s}", .{
         try causeLine(alloc, gs, c),
         sideText(c),
         try onStationText(alloc, c, day),
         try closesText(alloc, c, day),
+        try opposingForcesLine(alloc, gs, c),
     });
 }
 
@@ -1340,6 +1369,7 @@ pub fn contracts(alloc: Alloc, gs: *GameState, board_hq_id: types.HqId) !Contrac
             try lines.append(alloc, try std.fmt.allocPrint(alloc, "    duration    {{d}}{s}{{/}}  day {d} of {d} · {d} days left", .{ table.bar(&bar_buf, done, total), @max(0, done), @max(0, total), @max(0, total - done) }));
         }
         try lines.append(alloc, try std.fmt.allocPrint(alloc, "    why         {s}  ·  {s} side", .{ try causeLine(alloc, gs, c), sideText(c) }));
+        try lines.append(alloc, try std.fmt.allocPrint(alloc, "    against     {s}", .{try opposingForcesLine(alloc, gs, c)}));
         try lines.append(alloc, try std.fmt.allocPrint(alloc, "    rights      {s}", .{c.terms.command_rights.describe()}));
         {
             // Rules of engagement: the company's order, or the employer's.
@@ -5827,6 +5857,89 @@ test "the battle orders show the levers and the resupply the command would buy" 
     try std.testing.expect((try battleOrders(a, &gs, c.id)).?.confirmed);
 }
 
+test "the battle orders, the active contract and the offer name the merc companies known on the other side, on station or arriving, and no other" {
+    // docs/p5d-conflict-world-design.md §A "Briefing honesty", "Who knows
+    // what", §F "Timing"; decision K5; rule 41.
+    const battle = @import("battle.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1214 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const cid = (try battle.seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
+    const conflict_id = gs.contracts.get(cid).?.conflict_id;
+    const k = gs.conflicts.get(conflict_id).?;
+    // The defender has learnt of the conflict.
+    gs.clock.day_index = k.discovery_day + 20;
+    const today = gs.clock.day_index;
+    const present = gs.merc_companies.keys()[0];
+    // A hostile name crosses as plain text.
+    gs.merc_companies.getPtr(present).?.unit_name = "{c}Red\x1b[31m Lances";
+    // Four more companies: one en route whose hire is public, one en route
+    // that has not yet departed, one on the player's own side and one on
+    // another conflict's other side.
+    const skye = try politics.openConflictForTest(&gs, "skye", "border_grab");
+    var extra: [4]types.MercCompanyId = undefined;
+    for (&extra, 0..) |*id, i| {
+        id.* = @enumFromInt(gs.next_merc_company_id);
+        gs.next_merc_company_id += 1;
+        try gs.merc_companies.put(gs.allocator(), id.*, .{ .id = id.*, .unit_name = ([_][]const u8{ "Public Co", "Secret Co", "Friendly Co", "Elsewhere Co" })[i], .faction_key = "DC", .band_key = "band_3" });
+        try rivals_m.giveMercCompanyHullsForTest(&gs, id.*, &.{});
+    }
+    const public = try merc_contracts.onStationForTest(&gs, extra[0], conflict_id, .aggressor);
+    const secret = try merc_contracts.onStationForTest(&gs, extra[1], conflict_id, .aggressor);
+    for ([_]types.ContractId{ public, secret }, [_]u32{ 30, 10 }) |id, transit| {
+        const t = gs.contracts.getPtr(id).?;
+        t.status = .transit;
+        t.start_day = null;
+        t.end_day = null;
+        t.arrive_day = today + 20;
+        t.transit_days = transit;
+    }
+    _ = try merc_contracts.onStationForTest(&gs, extra[2], conflict_id, .defender);
+    _ = try merc_contracts.onStationForTest(&gs, extra[3], skye, .aggressor);
+    const c = gs.contracts.getPtr(cid).?;
+
+    const line = try opposingForcesLine(a, &gs, c);
+    try std.testing.expect(std.mem.indexOfScalar(u8, line, 0x1b) == null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "{{c}Red") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, "Lances for ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, try std.fmt.allocPrint(a, "for {s} {{c}}on station{{/}}", .{k.aggressor.?.faction_key})) != null);
+    try std.testing.expect(std.mem.indexOf(u8, line, try std.fmt.allocPrint(a, "Public Co for {s} {{a}}arrives {s}{{/}}", .{ k.aggressor.?.faction_key, try clock_mod.etaText(a, today + 20, today) })) != null);
+    // On station first, then the arrivals.
+    try std.testing.expect(std.mem.indexOf(u8, line, "Lances").? < std.mem.indexOf(u8, line, "Public Co").?);
+    for ([_][]const u8{ "Secret Co", "Friendly Co", "Elsewhere Co" }) |name| try std.testing.expect(std.mem.indexOf(u8, line, name) == null);
+    // The same line in the battle orders, the active contract and the offer.
+    c.next_battle_day = today;
+    const shown = (try battleOrders(a, &gs, c.id)).?;
+    var in_orders = false;
+    for (shown.situation) |s| in_orders = in_orders or std.mem.indexOf(u8, s, line) != null;
+    try std.testing.expect(in_orders);
+    const view = try contracts(a, &gs, gs.seat());
+    var in_active = false;
+    for (view.active) |row| if (row.id == c.id) for (row.lines) |l| {
+        in_active = in_active or std.mem.indexOf(u8, l, line) != null;
+    };
+    try std.testing.expect(in_active);
+    var offer = c.*;
+    offer.id = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    offer.status = .offer;
+    offer.assigned_company = .none;
+    try gs.contract_offers.append(gs.allocator(), offer);
+    try std.testing.expect(std.mem.indexOf(u8, (try offerBrief(a, &gs, offer.id)).?, line) != null);
+    // With none known, the line says so; an offer with no backer meets none.
+    for (gs.contracts.values()) |*held| if (!gs.contractOwnedByPlayer(held)) {
+        held.status = .completed;
+    };
+    try std.testing.expectEqualStrings("{d}no merc company on the other side{/}", try opposingForcesLine(a, &gs, c));
+    offer.conflict_id = .none;
+    try std.testing.expectEqualStrings("{d}no merc company on the other side{/}", try opposingForcesLine(a, &gs, &offer));
+}
+
 test "the contact line an advance stops for is the checklist's contact warning" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 1210 });
     defer gs.deinit();
@@ -7468,7 +7581,6 @@ test "mercCompanyDetail shows its base HQ's world and cash, location and ready d
 
 test "a merc company's sheet stands it at its destination en route, the contract's world on station and its base on the road home and at home, with a contract line only while one runs, and changes no other sheet or leaderboard column" {
     // docs/p5d-conflict-world-design.md §L10; decisions R11b-D9, P5.
-    const merc_contracts = @import("merc_contracts.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87201 });
     defer gs.deinit();
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
@@ -9561,8 +9673,8 @@ pub const RivalRow = struct {
     /// True when this rival recurs from a prior contract.
     recurring: bool,
     /// True when the linked world merc company is under strength
-    /// (`rivals.mercCompanyBelowLine`, the strength half of OpFor
-    /// eligibility); read-only. False when no merc company is linked.
+    /// (`rivals.mercCompanyBelowLine`, its crewed strength test);
+    /// read-only. False when no merc company is linked.
     under_strength: bool,
 };
 
@@ -10447,7 +10559,7 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     try std.testing.expect(!rr.under_strength);
 
     // A rival linked to a company below its line reports under_strength,
-    // the strength half of OpFor eligibility.
+    // the company's crewed strength test (`rivals.mercCompanyBelowLine`).
     const cid3: types.ContractId = @enumFromInt(3);
     const rid3: types.RivalId = @enumFromInt(3);
     const mc_ins: types.MercCompanyId = @enumFromInt(1);
@@ -10488,8 +10600,8 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     const ops3 = try contractOperations(arena.allocator(), &gs, cid3);
     try std.testing.expectEqual(@as(usize, 1), ops3.rivals.len);
     try std.testing.expect(ops3.rivals[0].under_strength);
-    try std.testing.expect(!rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
-    // Its line filled with crewed meks: at strength, and eligible.
+    try std.testing.expect(rivals_m.mercCompanyBelowLine(&gs, mc_ins));
+    // Its line filled with crewed meks: at strength.
     const line = @import("../domain/merc_band.zig").lineTarget(@import("../domain/merc_band.zig").find("band_3").?);
     for (1..line) |i| {
         const hid: types.HullInstanceId = @enumFromInt(50 + i);
@@ -10498,7 +10610,7 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     }
     const ops4 = try contractOperations(arena.allocator(), &gs, cid3);
     try std.testing.expect(!ops4.rivals[0].under_strength);
-    try std.testing.expect(rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
+    try std.testing.expect(!rivals_m.mercCompanyBelowLine(&gs, mc_ins));
     // A wounded crew member puts it back under strength.
     for (gs.units.values()) |u| if (rivals_m.ownedByMercCompany(u.outfit, mc_ins)) {
         gs.person(u.pilot).?.status = .wounded;
@@ -10506,7 +10618,7 @@ test "contractOperations: RivalRow populated for arc contract with an attached r
     };
     const ops5 = try contractOperations(arena.allocator(), &gs, cid3);
     try std.testing.expect(ops5.rivals[0].under_strength);
-    try std.testing.expect(!rivals_m.mercCompanyEligibleAsOpFor(&gs, mc_ins));
+    try std.testing.expect(rivals_m.mercCompanyBelowLine(&gs, mc_ins));
 }
 
 test "contractOperations: OfficerRow populated for arc contract with an attached officer arc (P4i)" {

@@ -2236,8 +2236,9 @@ fn fundsAtSolvencyLineForTest(gs: *GameState, id: types.MercCompanyId, margin: t
     return try rivals.mercCompanyMonthlyBill(gs, id) - cover + margin;
 }
 
-/// A rival on a running player contract naming `company_id`, so the rival
-/// overlay commits it (`rivals.mercCompanyCommitted`).
+/// A rival on a running player contract naming `company_id`: the rival
+/// overlay's link, which commits no company (`rivals.mercCompanyOnContract`
+/// stays false).
 fn commitLifecycleCompany(gs: *GameState, company_id: types.MercCompanyId) !void {
     const alloc = gs.allocator();
     const contract_id: types.ContractId = @enumFromInt(1);
@@ -2325,7 +2326,7 @@ test "runMercLifecycle folds a company exactly when, after its bill, the player'
         const id = try putLifecycleCompany(&gs, 1, "Edge Co", case.meks, 0);
         if (case.overlay) {
             try commitLifecycleCompany(&gs, id);
-            try std.testing.expect(rivals.mercCompanyCommitted(&gs, id));
+            try std.testing.expect(!rivals.mercCompanyOnContract(&gs, id));
         }
         (try rivals.mercCompanyBase(&gs, id)).funds = try fundsAtSolvencyLineForTest(&gs, id, case.margin);
         const log_before = gs.event_log.items.len;
@@ -2813,7 +2814,7 @@ test "liquidateMercCompany logs its dissolution as bankrupt when the solvency ru
     }
 }
 
-test "a replacement that bought nothing is under strength and no OpFor, unbilled on its founding day, and pays its first bill and survives the next month" {
+test "a replacement that bought nothing is under strength, unbilled on its founding day, and pays its first bill and survives the next month" {
     // Decision R12-D1: a replacement founded in a pass is first billed the
     // next payday.
     const a = std.testing.allocator;
@@ -2830,7 +2831,6 @@ test "a replacement that bought nothing is under strength and no OpFor, unbilled
     try std.testing.expectEqual(capital, try rivals.mercCompanyFunds(&gs, replacement));
     try std.testing.expectEqual(@as(usize, 0), (try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), replacement)).len);
     try std.testing.expect(rivals.mercCompanyBelowLine(&gs, replacement));
-    try std.testing.expect(!rivals.mercCompanyEligibleAsOpFor(&gs, replacement));
 
     advancePaydays(&gs, 1);
     const bill = try rivals.mercCompanyMonthlyBill(&gs, replacement);
@@ -3641,7 +3641,7 @@ test "two companies on unequal bases each buy only their own board's listings an
     try std.testing.expectEqual(hull_instance_mod.HullOwner.market, gs.hull_instances.get(player_mek).?.owner);
 }
 
-test "a merc company's buy joins its line as a ready unit on the buy day and counts toward its fieldable strength and OpFor readiness that day, the player's zero-day delivery to its home HQ, its base" {
+test "a merc company's buy joins its line as a ready unit on the buy day and counts toward its fieldable strength and its line that day, the player's zero-day delivery to its home HQ, its base" {
     // docs/p5d-conflict-world-design.md R6b-D3.
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 7622 });
@@ -3654,7 +3654,7 @@ test "a merc company's buy joins its line as a ready unit on the buy day and cou
     const board = try baseBoardForTest(&gs, id);
     const hull = try listMekOnBoardForTest(&gs, board, 1);
     const target = testLineTarget();
-    try std.testing.expect(!rivals.mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(rivals.mercCompanyBelowLine(&gs, id));
 
     // Its home HQ is its base: the player's delivery from its board there
     // takes no day. A player force's home HQ is the player's seat.
@@ -3677,7 +3677,7 @@ test "a merc company's buy joins its line as a ready unit on the buy day and cou
     try std.testing.expect(rivals.countsTowardStrength(&gs, bought));
     try std.testing.expectEqual(target, rivals.mercCompanyFieldableCounts(&gs, id).meks);
     try std.testing.expectEqual(@as(i64, @intCast(target)) * @as(i64, chassis_mod.find("LCT-1V").?.bv), rivals.mercCompanyFieldableBv(&gs, id));
-    try std.testing.expect(rivals.mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(!rivals.mercCompanyBelowLine(&gs, id));
     // No player transfer row carries it: nothing of an NPC is in transit.
     for (gs.unit_transfers.items) |t| try std.testing.expect(t.unit != bought.id);
 }
@@ -4038,14 +4038,14 @@ test "every seeded merc company is crewed: each unit in its line by a fit crew o
     var gs = GameState.init(std.testing.allocator, .{ .seed = 5101 });
     defer gs.deinit();
     _ = try commands.execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
-    var eligible: usize = 0;
+    var at_line: usize = 0;
     var astechs: usize = 0;
     for (gs.merc_companies.keys()) |id| {
         try expectCrewedForTest(&gs, id);
-        eligible += @intFromBool(rivals.mercCompanyEligibleAsOpFor(&gs, id));
+        at_line += @intFromBool(!rivals.mercCompanyBelowLine(&gs, id));
         astechs += personnel.manningHave(&gs, rivals.mercCompanyForce(&gs, id).?, .astech);
     }
-    try std.testing.expect(eligible > 0);
+    try std.testing.expect(at_line > 0);
     try std.testing.expect(astechs > 0);
     // A full astech team gives every NPC tech their whole week.
     for (gs.people.values()) |*p| if (!p.ownedByPlayer() and p.role.isTech()) {

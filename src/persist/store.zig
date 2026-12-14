@@ -8443,8 +8443,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 496426756232761304), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 17467051847413983914), hash_before);
+    try std.testing.expectEqual(@as(u64, 17745172731860564079), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 9843524611899699101), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -8877,16 +8877,20 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // conflicts hire merc companies as contracts, drawing on `.politics`,
     // which then travel, are paid, complete and go home (R11b). The year's
     // first hire is on day 31, the first month start (conflict 235 hires
-    // merc company 1 as contract 10), and the year makes twelve. Each payday
+    // merc company 1 as contract 10), and the year makes nine. Each payday
     // from day 31 bills every undissolved merc company by the player's
     // owners (R12-D1, R12-D2), and a company the player's solvency rule finds
     // bankrupt folds (P6). Each merc company's hull buys keep its reserve,
     // it earns fighters by its band, sells down its cash-pressure ladder
     // below zero, upgrades and changes band by the growth policy, and its
     // weekly parts pass buys armour (R13-D2 to R13-D7); the digest holds each
-    // company's band day.
-    try std.testing.expectEqual(@as(u64, 496426756232761304), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 17467051847413983914), digest.stateHash(&gs));
+    // company's band day. The year's one arc contract draws its rivals'
+    // names alone on `.rivals` and links no company, none being on station
+    // against it, and each resolution counts the fieldable BV of the merc
+    // companies then on station for each side (§D "Rival overlay",
+    // R11b-D10).
+    try std.testing.expectEqual(@as(u64, 17745172731860564079), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 9843524611899699101), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -11906,12 +11910,10 @@ test "a merc company's battle damage survives save and load, and the campaign fi
     c.enemy_lances = 2;
     const contract = c.id;
     // A saved company names its band (the fixture's skeleton is the
-    // replacement band's), and a saved rival its archetype and the contract
-    // it is linked to, from which the load rebuilds `rival_ids`.
+    // replacement band's). The company fights as the one on station on the
+    // other side of the contract's conflict, so the load must admit its
+    // contract and that conflict.
     gs.merc_companies.getPtr(@enumFromInt(1)).?.band_key = merc_band.replacementBand().key;
-    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
-    rival.archetype_key = gs.merc_companies.get(@enumFromInt(1)).?.archetype_key;
-    rival.contract = c.id;
     const fight = struct {
         fn once(g: *GameState, id: types.ContractId) !void {
             try battle.resolveEngagement(g, g.contracts.getPtr(id).?);
@@ -11959,9 +11961,6 @@ test "a merc company's kept wreck survives save and load, and the campaign fight
     c.enemy_lances = 2;
     const contract = c.id;
     gs.merc_companies.getPtr(@enumFromInt(1)).?.band_key = merc_band.replacementBand().key;
-    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
-    rival.archetype_key = gs.merc_companies.get(@enumFromInt(1)).?.archetype_key;
-    rival.contract = c.id;
     // Under cautious orders a draw gives up the field, so the company keeps
     // what it wrecks there. Fight until it holds a wreck.
     gs.force(co).?.roe = .cautious;

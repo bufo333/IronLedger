@@ -158,7 +158,7 @@ the player's owner.
 | Unpaid acquisition (defect candidate) | Observed | `runNpcBlackMarketDraw` gives active merc companies up to `npc_black_market_draws_per_month` (2, `tuning.zon` 137) unit listings per month (`black_market.zig` 315–382) and `black_market.zig` contains no `cbills` reference, so this owner does not debit the buyer and does not check a roster target. Whether another owner charges it is unverified; P5d.4a proves it with a regression first. **Fixed by P5d.4a:** its regression confirmed the draw left cash unchanged; merc draws now pay the listing price and take only hulls the company needs and can afford. **Changed by P5d R9a:** the merc draw path is gone; a merc company's black-market buy is a lifecycle buy through the player's dispersed buy (R9-D3), and the draw is the pirates' alone. | R9a (landed) |
 | Roster composition at seed | Present (flat) | 12 companies (`merc_company_count`, `tuning.zon` 505), each 8 hulls rolled from the faction pool on `.rosters` (`seedMercCompanies`, `roster_seed.zig` 175–283; `roster_gen.rollFactionPoolOne` returns a mek chassis per its test, `src/gen/roster_gen.zig` 116). Archetypes (11 rows, `data/tables/rival_archetypes.zon`) carry key, name, doctrine, faction side, unit noun and arcs — no size, quality or skull band. **Changed by P5d.4b:** every company has a `band_key`; the 12 companies are seeded in the band table's fixed mix (3/4/3/2), each with 16 hulls (`seedMercCompanies`). **Changed by P5d R2:** each seeded company gets its root company force with four line lances (the last the Recon Lance) and its 16 hulls as `.ready` mek units, four to a lance, the seed composition unchanged. | R2 (units), §L8 (bands kept) |
 | Roster progression | **Absent** | No band, experience, quality or growth field on `MercCompany`; strength changes only by the fill-to-target buy, battle loss/recovery and dissolution. **Changed by P5d R13:** a company is promoted one band after `npc_promotion_min_days` in its band with `npc_promotion_contracts` own contracts completed and none breached, at strength and at its reserve floor, and demoted one band when its ladder sold a line unit; the day it took its band persists as `band_since_day` (schema v89), and each change writes a `[merc]` line, its base HQ unchanged (`merc_growth.bandChange`; R13-D6). Upgrades replace a weaker mek with a stronger one (R13-D4). | R13 (landed) |
-| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. **Changed by P5d R5b:** the meks counted are units operational by the player's crewed test (`readiness.unitOperational`: in the line, pilot fit today); eligibility is active and not under strength (`rivals.mercCompanyBelowLine`), and the solvency half is gone; procurement need still counts hulls. | R2, R5b |
+| Readiness to fight | Present | `mercCompanyEligibleAsOpFor` (`rivals.zig` 111–124): active, solvent, active meks ≥ `merc_company_hulls_each`. **Changed by P5d.4b:** active meks ≥ the band's `merc_band.lineTarget` (16). **Changed by P5d R2:** the meks counted are the company's units that stand in the line (`Unit.standsInLine`): hull only, no crew, until R5b. **Changed by P5d R5b:** the meks counted are units operational by the player's crewed test (`readiness.unitOperational`: in the line, pilot fit today); eligibility is active and not under strength (`rivals.mercCompanyBelowLine`), and the solvency half is gone; procurement need still counts hulls. **Changed by P5d.1k:** no eligibility to be drawn remains: `mercCompanyEligibleAsOpFor` is gone, and a company fights the player when it is on station on the other side of the player's conflict (`merc_contracts.forcesPresent`), passed over when it fields no unit; `mercCompanyBelowLine` is the hire's strength test. | R2, R5b, 1k |
 | Air | Partial | A reserve of `merc_company_air_reserve_lances` (1) × `force.lance_size` (4, `src/domain/force.zig` 191) aerospace hulls is bought automatically once the line is full (`merc_lifecycle.zig` 392–393). Not earned; whether NPC aerospace takes part in battles is unverified. **Changed by P5d R13:** air is earned: the automatic reserve and `merc_company_air_reserve_lances` are gone; a band row's `air_lances` (0 / 0 / 1 / 1) gives its air, bought only once the line is full and the funds cover the price, the reserve floor and `npc_air_margin_cbills`; fighters held beyond the band's air are kept (`rivals.mercCompanyNeedsHull`; D26, R13-D5). Whether NPC aerospace takes part in battles is still unverified. | R13 (landed) |
 | Artillery | **Absent and refused** | Loading refuses any artillery-catalogue hull in a merc-company roster (`src/sim/artillery.zig` 345–347, 381). **Changed by P5d R2:** the refusal covers a merc company's units through the unit walk. | P5d.4l (D29) |
 | Design intent vs code | Mismatch noted | `docs/p2-conventional-combat-design.md` §NPC Policy (95–109) says NPC "combat, loss, repair, salvage, and persistence call the same P2 rule owners as the player" and assigns the 16-mek target to the later NPC economy increment. The code above has no NPC repair owner. **Changed by P5d R7:** NPC field repair calls the player's maintenance and repair owners; mechbay repair waits for R8. **Changed by P5d R8:** NPC structural repair, rebuild and fabrication call the player's bay owners (`hq_ops`) at the company's base HQ. ROADMAP P5d.4 records the owner-approved target: 12 companies, 16 active mechs, 50M C-bills. | R1–R13 |
@@ -299,6 +299,36 @@ not in `forcesPresent`, so there is no rival-routing fallback while it travels.
 `arrive_day` is known at hire, because travel is deterministic, so a
 commitment's `end_day = arrive_day + term days` is fixed at hire by one rule
 for every kind.
+
+*Landed in P5d.1k:* the owner is `merc_contracts.forcesPresent(gs,
+alloc, conflict, side, day)` in the NPC contract module (no
+`world_contracts` module is created): every contract not the player's that
+the conflict backs on that side, on station (`.active`) since `day` or
+before, in (`start_day`, `MercCompanyId`) order. A contract in transit,
+completed or breached is never present. `battle.opforPool` reads it on the
+battle day for a player contract with a backer, on the other side of its
+position: the rotation starts at its `battles_fought` mod the number
+present and takes the first company with a unit operational by the
+player's crewed test, that company's units its pool on the merc route
+(per-hit damage, wreck custody, its own repair push, salvage); a company
+that fields none is passed over (K3); with none present or none fielding,
+routing falls to the PER roster for pirate work, else the enemy faction's
+roster, as before. A contract with no backer meets no company. The posted
+opposition (F4), the attrition pool and the odds are unchanged. Briefing:
+the battle orders, the active contract and the offer brief each carry an
+`against` line naming the companies known on the other side today
+(`merc_contracts.forcesKnown`, shown by `queries.opposingForcesLine`): each
+on station with its employer, then each en route whose hire is public
+(from the later of `discovery_day` and its depart day, `arrive_day −
+transit_days`) with its expected arrival, names as plain text; "no merc
+company on the other side" when there is none. The offer reads it live
+each day it is on the board, with no snapshot (K5). Late arrival: when an
+NPC contract comes on station (`merc_contracts.runArrivals`), each player
+contract holding a position on the other side of that conflict gets one
+`.contract` log line, tagged with that contract and its company,
+`[opposition] <company> reaches <world> for <employer>: <cause>`, prepared
+before the first arrival commits. It stops no advance (K4) and makes no news
+item; an arrival opposing no player position stays quiet (R11b-D9).
 
 ## §B Powers and personages (D6, D7)
 
@@ -496,6 +526,14 @@ for every kind.
   (`positions_posted`); payday no longer names a board refresh. The
   opposition gap between 1f and 1k stands: forces present and opposition
   routing are 1k's, and the old counter-hire still runs until 1k deletes it.
+- **Landed in P5d.1k.** Resolution counts the commitments (E4's commitment
+  term, R11b-D10): on `expires_day` the aggressor wins with chance `(strike
+  BV + Σ aggressor present fieldable BV) / (that + local BV + Σ defender
+  present fieldable BV)`, each company's BV by `rivals.mercCompanyFieldableBv`
+  over `merc_contracts.forcesPresent` for that side on that day
+  (`merc_contracts.presentFieldableBv`), still one `.politics` draw in the
+  same place (`conflict.aggressorWinChanceBp`, sums in i128). With none
+  present the chance is the two forces' alone. No faction weight is added.
 
 ## §D NPC hires are contracts (P5, D13, D14)
 
@@ -551,10 +589,10 @@ advance and signing bonus less the outbound freight, and each payday's
 monthly net, move quietly into its base HQ's funds. It completes at its end
 day with no player effect and travels home by the recall rule (R11b-D6). A
 company on its own contract is committed and never drawn by the rival
-overlay (R11b-D8). Not landed: defender and late hiring (P5d.1l, P5d.1m),
-release at the conflict's resolution (R11b-D6), the overlay's replacement by
-`forcesPresent` (P5d.1k), and commitments in the resolution sum (R11b-D10,
-with P5d.1k).
+overlay (R11b-D8). Not landed: defender and late hiring (P5d.1l, P5d.1m) and
+release at the conflict's resolution (R11b-D6). The overlay's replacement by
+`forcesPresent` and commitments in the resolution sum (R11b-D10) landed in
+P5d.1k.
 
 *Landed in R12:* the dissolving company's breach (R11b-D7, R12-D4). A
 company that folds (§L7) walks out on its running contract by the player's
@@ -566,8 +604,23 @@ quietly from its base HQ's funds and its tour finished; in transit it is
 aborted with no clawback; then its empty skeleton travels home by the
 recall rule. No ledger row, line, morale, reputation, cooling or standing.
 The breached contract still counts toward its side's hires (R11b-D3), so
-the side hires no one in its place. `forcesPresent` (P5d.1k) is not built,
-so nothing yet drops it from a conflict's sum.
+the side hires no one in its place. A breached contract is not on station,
+so from its breach day `forcesPresent` (P5d.1k) drops it from the
+conflict's battles and resolution sum.
+
+*Landed in P5d.1k:* the counter-hire is deleted (direction 4).
+`rivals.instantiateRivals` draws no company: the k-th enemy-side rival, in
+archetype table order, links the k-th company of `forcesPresent` on the
+other side of the contract's conflict on the acceptance day; the other
+enemy-side rivals and every employer-side rival link none (K1). The
+`.rivals` stream advances only by the rivals' names. The link is shown on
+the company sheet and the rival row and routes no battle and commits no
+company: a company's one commitment is its own running contract
+(`rivals.mercCompanyOnContract`), which is all the hire reads, so the hire
+reads no player input. `mercCompanyEligibleAsOpFor` and
+`mercCompanyCommitted` are gone; `mercCompanyBelowLine` stays the hire's
+strength test. A link an earlier save holds is kept as the record of which
+company the rival was, shown as before, with no schema step (K2).
 
 ## §E Garrison and cadre: the threat that chooses to come (D3)
 
@@ -1226,7 +1279,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **R11b** NPC hires, travel, pay and release (replaces 1i/1j) (landed) | Conflicts' aggressor (and later defender) positions are taken by NPC company forces as `Contract`s under the player's acceptance, travel, pay and release rules | R11a | `arrive_day` equals the player rule for the same route; late candidate refused |
 | **R12** operating costs and solvency (landed) | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 (R12-D1–D6; schema v88) | R11b, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth (landed) | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof; NPC armour bought by the parts pass; the reserve floor on every NPC hull buy; schema v89 (`band_since_day`) (R13-D1–D10) | R12 | §L9 recovery and its no-supply twin |
-| **P5d.1k** present forces are the opposition | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
+| **P5d.1k** present forces are the opposition (landed) | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
 | **P5d.1l** defender reaction and late hiring | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause | 1k | hire only if it can arrive; escalation independent of the player |
 | **P5d.1m** quiet-contract threats | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
@@ -1380,6 +1433,8 @@ whose design depends on a different choice is re-planned.
   - *E4 — NPC-only resolution.* The aggressor wins with chance `strike BV /
     (strike BV + local BV)` in basis points, decided by one `.politics`
     draw; commitments join the sum in 1j, and no faction weight is added.
+    (The commitment term landed with P5d.1k: R11b-D10, §C "Landed in
+    P5d.1k".)
   - *E5 — consequences of resolution.* Resolution writes `outcome` and moves
     the target world's `world_states` through the existing owner; personage
     consequences go to 1n.
@@ -1980,6 +2035,36 @@ whose design depends on a different choice is re-planned.
     `npc_promotion_contracts` 2, `npc_promotion_min_days` 180;
     `merc_bands.zon` `air_lances` 0/0/1/1 (≤ `force.max_lances_per_company`).
     *Alternative:* any other values.
+- **K1 to K5 — present forces are the opposition. John's choices (the
+  P5d.1k plan's recommendations):**
+  - *K1 — how the rival overlay links a company.* At acceptance, the k-th
+    enemy-side rival (archetype table order) links to the k-th company of
+    `forcesPresent` on the opposing side that day; extra rivals and every
+    employer-side rival stay `.none`; no draw; the link is display only (the
+    company sheet's `rival` line and the rival row's `under_strength`),
+    never routing or commitment. *Alternatives:* every enemy-side rival to
+    the first present company; link at each engagement to the company drawn
+    (a battle-time mutation); no link until P5d.5 names rivals met in the
+    AAR.
+  - *K2 — existing saves' counter-hire links.* No schema step; a v89
+    campaign's links, employer-side ones included, are kept as the record of
+    which company each rival was, shown as before; they route and commit
+    nothing. *Alternative:* a v89 → v90 migration clearing every link (or
+    every link on a running contract).
+  - *K3 — a present company that fields no unit.* Passed over in the
+    rotation; when no present company fields, the house or local force
+    (the faction roster) fights, as when none is present. *Alternative:*
+    keep `.forfeit` for the rotated company until P5d.5.
+  - *K4 — the late-arrival notice and the advance.* A campaign-log notice
+    that reaches the P5a digest and stops nothing, as D11 keeps news
+    non-blocking and only decisions stop; the contact window already stops
+    before the next engagement. *Alternative:* a new P5a stop reason on the
+    arrival day.
+  - *K5 — the offer's known opposition.* The offer brief shows the live
+    known opposing companies each day the offer is on the board, with no
+    persisted snapshot; the posted F4 force, the board's opposition cell and
+    the odds are unchanged. *Alternatives:* persist a posting-day snapshot
+    on the offer (schema step); name no company on the offer at all.
 
 ## Implementation choices (planner-owned; not decisions for John)
 
@@ -2011,9 +2096,11 @@ Each increment plan may refine these under the contract:
 - **Simulation cost.** Open conflicts and movements are capped
   (`tuning.politics.max_open_conflicts`, `// TUNE`). Due-movement and due-beat
   iteration is ordered and bounded.
-- **Opposition gap between 1f and 1k.** From 1f until 1k, the opposition is
-  local and house forces only, and the old counter-hire still runs. 1k deletes
-  it. The 1f plan states this, and no increment re-adds it.
+- **Opposition gap between 1f and 1k (closed by 1k).** From 1f until 1k, the
+  opposition was local and house forces only, and the old counter-hire still
+  ran. 1k deleted it and routes the companies present; no increment re-adds
+  it. Until 1l only aggressor sides hire, so a player defender meets a
+  company mainly from the strike day and a player aggressor meets none.
 - **Canon drift.** Canon personages can meet non-canon fates after 3025 (D7).
   No label marks them as canon.
 - **Licensing.** GFDL text is not copied into the GPLv3 tree (D8). The

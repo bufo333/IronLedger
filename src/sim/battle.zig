@@ -33,6 +33,7 @@ const operation_mod = @import("../domain/operation.zig");
 const readiness_m = @import("readiness.zig");
 const black_market = @import("black_market.zig");
 const rivals = @import("rivals.zig");
+const merc_contracts = @import("merc_contracts.zig");
 const hull_instance_for_pool = @import("../domain/hull_instance.zig");
 const battle_preparation = @import("battle_preparation.zig");
 const battle_casualties = @import("battle_casualties.zig");
@@ -605,7 +606,9 @@ pub fn engagementEnemyBv(c: *const contract_mod.Contract, player_bv: i64, varian
 /// Maps a contract to a decision about how to resolve the OpFor:
 /// .pool (real hull draw), .forfeit (would-be pool is absent/empty → bloodless win),
 /// or .abstraction (no would-be pool → existing RAT/BV behaviour unchanged).
-/// Single owner of this routing rule (rule 20, docs/p3c-economy-design.md §8.E).
+/// `opforPool` is the single owner of this routing rule (rule 20,
+/// docs/p3c-economy-design.md §8.E, docs/p5d-conflict-world-design.md §A
+/// "Battle routing").
 const PoolResolution = union(enum) {
     pool: struct {
         /// A faction's roster; null for a merc company, whose pool is its
@@ -617,7 +620,18 @@ const PoolResolution = union(enum) {
     abstraction, // no would-be pool
 };
 
-fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
+/// The pool player contract `c`'s engagement today draws from, in order:
+/// the abstraction when nothing is seeded; then the NPC companies on
+/// station on the other side of `c`'s conflict
+/// (`merc_contracts.forcesPresent`), each fighting with its own units, the
+/// rotation starting at the `battles_fought mod n`-th in arrival order and
+/// taking the first with a unit in its pool (`mercCompanyFields`), a
+/// company that fields none passed over (decision K3); then, when none is
+/// present or none fields, the PER roster for pirate work, else the enemy
+/// faction's roster (the house or local force), as before any company was
+/// present. A contract with no backing conflict meets no company. Reads
+/// only; allocates the presence list from `alloc`; draws nothing.
+fn opforPool(gs: *GameState, c: *const contract_mod.Contract, alloc: std.mem.Allocator) error{ OutOfMemory, CorruptSave }!PoolResolution {
     // If no campaign-start seeding has happened (no faction roster and no
     // merc company), every contract takes the abstraction path unchanged —
     // this preserves existing test behaviour for tests that do not call
@@ -625,6 +639,14 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
     // In a real campaign, execCreateCommander seeds all would-be factions
     // before the first engagement, so this branch never fires in production.
     if (gs.faction_rosters.count() == 0 and gs.merc_companies.count() == 0) return .abstraction;
+    if (c.conflict_id != .none) {
+        const present = try merc_contracts.forcesPresent(gs, alloc, c.conflict_id, c.side.other(), gs.clock.day_index);
+        defer alloc.free(present);
+        for (0..present.len) |i| {
+            const company = present[(c.battles_fought + i) % present.len].company;
+            if (mercCompanyFields(gs, company)) return .{ .pool = .{ .roster = null, .owner = .{ .merc_company = company } } };
+        }
+    }
     // PER / pirate_hunting → target gs.faction_rosters["PER"]; would-be iff pirate_pool_hulls > 0.
     const is_pirate = std.mem.eql(u8, c.enemy_key, "PER") or c.kind == .pirate_hunting;
     if (is_pirate) {
@@ -632,17 +654,6 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
         if (!would_be) return .abstraction;
         if (gs.faction_rosters.getPtr("PER")) |roster| {
             if (roster.items.len > 0) return .{ .pool = .{ .roster = roster, .owner = .{ .faction = "PER" } } };
-        }
-        return .forfeit;
-    }
-    // Rival contract: first enemy-side rival with a linked merc_company_id.
-    for (c.rival_ids.items) |rid| {
-        const rv = gs.rivals.getPtr(rid) orelse continue;
-        if (rv.side != .enemy) continue;
-        if (rv.merc_company_id == .none) continue;
-        // A seeded merc company is always a would-be pool: its units.
-        for (gs.units.values()) |u| {
-            if (rivals.ownedByMercCompany(u.outfit, rv.merc_company_id)) return .{ .pool = .{ .roster = null, .owner = .{ .merc_company = rv.merc_company_id } } };
         }
         return .forfeit;
     }
@@ -655,17 +666,30 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract) PoolResolution {
     return .forfeit;
 }
 
-/// A merc company's pool: the hulls of its units operational by the
-/// player's crewed test (`readiness.unitOperational`: in the line, its pilot
-/// available today; docs/p5d-conflict-world-design.md R5b), in campaign unit
-/// order, into `alloc`. `drawOpposition` drops the hulls still travelling
-/// to the base.
+/// Unit `u` is in merc company `company`'s pool: its own and operational by
+/// the player's crewed test (`readiness.unitOperational`: in the line, its
+/// pilot available today; docs/p5d-conflict-world-design.md R5b). The one
+/// membership test of `mercPoolHulls` and `mercCompanyFields`.
+fn inMercPool(gs: *GameState, u: *const unit_mod.Unit, company: types.MercCompanyId) bool {
+    return rivals.ownedByMercCompany(u.outfit, company) and readiness_m.unitOperational(gs, u);
+}
+
+/// A merc company's pool: the hulls of its units in it (`inMercPool`), in
+/// campaign unit order, into `alloc`.
 fn mercPoolHulls(gs: *GameState, alloc: std.mem.Allocator, company: types.MercCompanyId) ![]types.HullInstanceId {
     var hulls: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
     for (gs.units.values()) |*u| {
-        if (rivals.ownedByMercCompany(u.outfit, company) and readiness_m.unitOperational(gs, u)) try hulls.append(alloc, u.hull_instance_id);
+        if (inMercPool(gs, u, company)) try hulls.append(alloc, u.hull_instance_id);
     }
     return hulls.items;
+}
+
+/// Merc company `company` has a unit to field today: its pool
+/// (`mercPoolHulls`) is not empty. A present company that fields none is
+/// passed over in the routing (`opforPool`; decision K3). Pure.
+fn mercCompanyFields(gs: *GameState, company: types.MercCompanyId) bool {
+    for (gs.units.values()) |*u| if (inMercPool(gs, u, company)) return true;
+    return false;
 }
 
 /// The hulls of a pool, in draw order: a faction's roster, or a merc
@@ -1823,16 +1847,17 @@ fn mercUnitOfHull(gs: *GameState, company: types.MercCompanyId, hull: types.Hull
     return null;
 }
 
-/// Routes the opposition (docs/p3c-economy-design.md §8.E; single owner:
+/// Routes the opposition (docs/p3c-economy-design.md §8.E,
+/// docs/p5d-conflict-world-design.md §A "Battle routing"; single owner:
 /// `opforPool`) and, on the pool path, reserves a faction or PER pool's
 /// lost-field dispersal and draws the fielded hulls into `resolution_alloc`,
 /// all before weather.
-/// Null when the enemy forfeits: its pool is absent or empty, or every
-/// remaining hull of a faction or PER pool was combat-ineffective earlier
-/// on this contract. A merc company's damaged unit is drawn again, as a
+/// Null when the enemy forfeits: its faction or PER pool is absent or
+/// empty, or every remaining hull of it was combat-ineffective earlier on
+/// this contract. A merc company's damaged unit is drawn again, as a
 /// damaged player hull still fights.
 fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator) !?Opposition {
-    const resolution = opforPool(gs, c);
+    const resolution = try opforPool(gs, c, resolution_alloc);
     var draw_candidates: []const types.HullInstanceId = &.{};
     var filtered_candidates: ?[]types.HullInstanceId = null;
     defer if (filtered_candidates) |buf| gs.scratch().free(buf);
@@ -5576,7 +5601,7 @@ fn poolDrawFixture(gs: *GameState, merc: bool) !types.ContractId {
     if (merc) {
         const c = try seedMercPoolContractForTest(gs, co, 8, terms);
         c.enemy_lances = 2;
-        try mercTechsForTest(gs, mercCompanyOfContractForTest(gs, c), 40);
+        try mercTechsForTest(gs, try mercCompanyOfContractForTest(gs, c), 40);
         return c.id;
     }
     _ = try seedOpforHulls(gs, "DC", 4);
@@ -5642,11 +5667,11 @@ test "pool draw allocation failure preserves the complete engagement state" {
         defer reference.deinit();
         const id = try fixture.of(&reference, pool);
         try resolveEngagement(&reference, reference.contracts.getPtr(id).?);
-        // The merc company's push worked its damage from its base's armour,
-        // so the sweep crosses it too.
+        // The merc company's push worked its damage from its field stores'
+        // armour, so the sweep crosses it too.
         if (pool != .faction) {
-            const company = mercCompanyOfContractForTest(&reference, reference.contracts.getPtr(id).?);
-            try std.testing.expect(reference.stockCount(.{ .hq = rivals.mercCompanyBaseHq(&reference, company).? }, "armor") < 40);
+            const company = try mercCompanyOfContractForTest(&reference, reference.contracts.getPtr(id).?);
+            try std.testing.expect(reference.stockCount(mercSupplySiteForTest(&reference, company), "armor") < 40);
         }
         const expected = digest.stateHash(&reference);
         var index: usize = 0;
@@ -5913,10 +5938,30 @@ test "pool-path takeSalvage: chosen hull transfers, unchosen is finalized" {
     }
 }
 
-/// A merc company owning `n` LCT-1V hulls as its units, an enemy rival
-/// linked to it, and an active contract against that rival under `terms`, so
-/// `opforPool` draws from the company's units.
+/// A merc company owning `n` LCT-1V hulls as its units, on station for the
+/// aggressor of an offensive conflict on Galatea
+/// (`politics.openConflictForTest`, `merc_contracts.onStationForTest`), and
+/// the player company `co`'s active contract defending it under `terms`,
+/// so `opforPool` draws from the company's units. Seats the personages
+/// first when the campaign has none.
 pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, terms: contract_mod.Terms) !*contract_mod.Contract {
+    const company_id = try mercPoolCompanyForTest(gs, n);
+    const conflict_id = try conflictOnForTest(gs, "galatea");
+    _ = try merc_contracts.onStationForTest(gs, company_id, conflict_id, .aggressor);
+    return defendingContractForTest(gs, co, conflict_id, terms);
+}
+
+/// An offensive conflict opened today on `world` (`politics.openConflictForTest`,
+/// a `border_grab`). Seats the personages first when the campaign has none.
+/// Tests only.
+fn conflictOnForTest(gs: *GameState, world: []const u8) !types.ConflictId {
+    if (gs.personages.count() == 0) try @import("personages.zig").seedForTest(gs);
+    return @import("politics.zig").openConflictForTest(gs, world, "border_grab");
+}
+
+/// A DC merc company based on Luthien owning `n` LCT-1V hulls as its
+/// crewed units. Returns its id. Tests only.
+fn mercPoolCompanyForTest(gs: *GameState, n: usize) !types.MercCompanyId {
     const a = gs.allocator();
     const company_id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
     gs.next_merc_company_id += 1;
@@ -5936,38 +5981,57 @@ pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, 
         try gs.hull_ownership_history.append(a, .{ .hull_instance_id = hid, .acquisition_type = .initial, .prior_owner_key = "DC" });
         try rivals.giveMercCompanyHullsForTest(gs, company_id, &.{hid});
     }
-    const rival_id: types.RivalId = @enumFromInt(gs.next_rival_id);
-    gs.next_rival_id += 1;
-    try gs.rivals.put(a, rival_id, .{ .id = rival_id, .unit_name = "Pool Raiders", .faction_key = "DC", .side = .enemy, .merc_company_id = company_id });
+    return company_id;
+}
+
+/// Player company `co`'s active contract defending conflict `conflict_id`
+/// under `terms`, its field stores holding armour and ammunition. Tests
+/// only.
+fn defendingContractForTest(gs: *GameState, co: types.ForceId, conflict_id: types.ConflictId, terms: contract_mod.Terms) !*contract_mod.Contract {
+    const a = gs.allocator();
+    const backer = gs.conflicts.get(conflict_id).?;
     const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
     gs.next_contract_id += 1;
-    var contract: contract_mod.Contract = .{
+    try gs.contracts.put(a, cid, .{
         .id = cid,
         .kind = .recon_raid,
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
+        .employer_key = backer.defender.faction_key,
+        .enemy_key = backer.aggressor.?.faction_key,
+        .planet_key = backer.planet_key,
         .terms = terms,
         .status = .active,
         .assigned_company = co,
         .monthly_net = 300_000,
         .enemy_lances = 1,
-    };
-    try contract.rival_ids.append(a, rival_id);
-    try gs.contracts.put(a, cid, contract);
+        .conflict_id = conflict_id,
+        .side = .defender,
+        .on_station_by = backer.strike_day,
+        .close_day = backer.strike_day,
+    });
     const site: types.Site = .{ .company = co };
     try gs.addStock(site, "armor", 60);
     for (part_mod.munition_keys) |key| try gs.addStock(site, key, 40);
     return gs.contracts.getPtr(cid).?;
 }
 
-/// The merc company `c` is fought against (its first rival's company).
-fn mercCompanyOfContractForTest(gs: *GameState, c: *const contract_mod.Contract) types.MercCompanyId {
-    return gs.rivals.get(c.rival_ids.items[0]).?.merc_company_id;
+/// The merc company `c` is fought against: the first on station on the
+/// other side of its conflict (`merc_contracts.forcesPresent`).
+fn mercCompanyOfContractForTest(gs: *GameState, c: *const contract_mod.Contract) !types.MercCompanyId {
+    const present = try merc_contracts.forcesPresent(gs, std.testing.allocator, c.conflict_id, c.side.other(), gs.clock.day_index);
+    defer std.testing.allocator.free(present);
+    if (present.len == 0) return error.TestUnexpectedResult;
+    return present[0].company;
+}
+
+/// Where merc company `id`'s repair push takes its parts today
+/// (`sites.siteForForce` of its company force): its field stores on station.
+fn mercSupplySiteForTest(gs: *GameState, id: types.MercCompanyId) types.Site {
+    return sites.siteForForce(gs, rivals.mercCompanyForce(gs, id).?);
 }
 
 /// Give each unit of merc company `id` a regular tech of its own, seated as
-/// its tech, and put `armor_tons` of armour at its base HQ. For tests.
+/// its tech, and put `armor_tons` of armour where its push takes its parts
+/// (`mercSupplySiteForTest`). For tests.
 fn mercTechsForTest(gs: *GameState, id: types.MercCompanyId, armor_tons: u32) !void {
     const company = rivals.mercCompanyForce(gs, id).?;
     var units: std.ArrayListUnmanaged(types.UnitId) = .empty;
@@ -5980,7 +6044,7 @@ fn mercTechsForTest(gs: *GameState, id: types.MercCompanyId, armor_tons: u32) !v
         gs.person(tech).?.assigned_force = company;
         gs.unit(uid).?.tech = tech;
     }
-    try gs.addStock(.{ .hq = rivals.mercCompanyBaseHq(gs, id).? }, "armor", armor_tons);
+    try gs.addStock(mercSupplySiteForTest(gs, id), "armor", armor_tons);
 }
 
 /// Resolves the contract's engagement as `resolveEngagement` does, under
@@ -6098,7 +6162,7 @@ test "a held field with no salvage claim strikes the merc company's destroyed hu
     try testing.expect(held_wrecks > 0);
 }
 
-test "a merc-contract fight is followed the same night by the drawn company's own push in its doctrine's order, from its base's stock and funds, with no decision, ledger row or log line" {
+test "a merc-contract fight is followed the same night by the drawn company's own push in its doctrine's order, from its field stores and its base's funds, with no decision, ledger row or log line" {
     // Twin A's merc techs are fit; twin B's have no hour to give, so B's
     // company does no work that night. Everything the player sees agrees,
     // and B's company, given its hours back and pushed heaviest-first (the
@@ -6113,7 +6177,7 @@ test "a merc-contract fight is followed the same night by the drawn company's ow
         _ = try founding.createCommander(g, "T", .LC, .line_officer);
         const co = try @import("starter_company.zig").generateInto(g, "Alpha");
         const c = try seedMercPoolContractForTest(g, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 0, .battle_loss_pct = 30 });
-        id.* = mercCompanyOfContractForTest(g, c);
+        id.* = try mercCompanyOfContractForTest(g, c);
         g.merc_companies.getPtr(id.*).?.doctrine = .aggressive;
         (try rivals.mercCompanyBase(g, id.*)).funds = 1_000_000;
         try mercTechsForTest(g, id.*, 40);
@@ -6143,8 +6207,8 @@ test "a merc-contract fight is followed the same night by the drawn company's ow
     const plan = try @import("maintenance.zig").repairPush(b, arena.allocator(), rivals.mercCompanyForce(b, ids[1]).?, .heaviest_first);
     try testing.expect(plan.hours > 0);
     try testing.expectEqual(funds, try rivals.mercCompanyFunds(b, ids[1]));
-    const site_a: types.Site = .{ .hq = rivals.mercCompanyBaseHq(a, ids[0]).? };
-    const site_b: types.Site = .{ .hq = rivals.mercCompanyBaseHq(b, ids[1]).? };
+    const site_a = mercSupplySiteForTest(a, ids[0]);
+    const site_b = mercSupplySiteForTest(b, ids[1]);
     try testing.expect(a.stockCount(site_a, "armor") < 40);
     try testing.expectEqual(b.stockCount(site_b, "armor"), a.stockCount(site_a, "armor"));
     for (a.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, ids[0])) {
@@ -6517,11 +6581,14 @@ test "enemy hits wound and kill a merc company's crews through the player's per-
     try testing.expect(proven);
 }
 
-test "a merc company's kept wreck is out of play: never drawn, not counted, and a company with no crewed unit standing forfeits" {
+test "a merc company's kept wreck is out of play: never drawn, not counted, and a company with no crewed unit standing is passed over for a house force that, rosterless here, forfeits" {
     // docs/p5d-conflict-world-design.md R4: `Unit.standsInLine` keeps a
     // wreck out of the pool and out of every strength count, so the
     // lifecycle buy treats its seat as empty. R5b: only a standing unit
     // whose crew is fit fields; the rest still count as owned hulls.
+    // Decision K3: a present company that fields none is passed over, and
+    // the enemy faction's roster, which this campaign never seeded, gives
+    // the forfeit.
     const testing = std.testing;
     var gs = GameState.init(testing.allocator, .{ .seed = 4032 });
     defer gs.deinit();
@@ -6569,10 +6636,10 @@ test "a merc company's kept wreck is out of play: never drawn, not counted, and 
     try testing.expectEqual(@as(usize, 4), (try rivals.mercCompanyHullsForTest(&gs, a, company)).len);
 }
 
-test "an overlay rival whose merc company has folded and holds no unit gives the enemy's forfeit" {
-    // docs/p5d-conflict-world-design.md decision R12-D5: the rival overlay
-    // keeps no company from folding; the player's engagement then meets no
-    // merc unit, a bloodless win.
+test "a present merc company that folds walks out on its contract and leaves the forces present, and the house force fights" {
+    // docs/p5d-conflict-world-design.md §A "Battle routing", decisions
+    // R12-D4, R12-D5, K3: a fold breaches its own contract, so the player's
+    // next engagement meets the enemy faction's roster.
     const testing = std.testing;
     var gs = GameState.init(testing.allocator, .{ .seed = 4033 });
     defer gs.deinit();
@@ -6580,25 +6647,204 @@ test "an overlay rival whose merc company has folded and holds no unit gives the
     _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
     const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
     const c = try seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
-    // The overlay rival sits on the player's running contract, so it
-    // commits its company.
-    const rival = gs.rivals.getPtr(c.rival_ids.items[0]).?;
-    rival.contract = c.id;
-    const company = rival.merc_company_id;
-    try testing.expect(rivals.mercCompanyCommitted(&gs, company));
+    const house = try seedOpforHulls(&gs, c.enemy_key, 4);
+    const company = try mercCompanyOfContractForTest(&gs, c);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    {
+        var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer staged.deinit();
+        const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = company }), drawn.resolution.pool.owner);
+    }
     (try rivals.mercCompanyBase(&gs, company)).funds = -1_000_000_000;
     try @import("merc_lifecycle.zig").liquidateMercCompany(&gs, gs.allocator(), company);
     try testing.expect(gs.merc_companies.get(company).?.dissolved_day != 0);
-    for (gs.units.values()) |u| try testing.expect(!rivals.ownedByMercCompany(u.outfit, company));
+    const present = try merc_contracts.forcesPresent(&gs, arena.allocator(), c.conflict_id, .aggressor, gs.clock.day_index);
+    try testing.expectEqual(@as(usize, 0), present.len);
 
-    var arena = std.heap.ArenaAllocator.init(testing.allocator);
-    defer arena.deinit();
     var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
     defer staged.deinit();
-    try testing.expect(try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator()) == null);
-    const score = c.score;
-    try resolveEngagement(&gs, c);
-    try testing.expectEqual(score + tuning.battle.score.forfeit, c.score);
+    const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+    try testing.expectEqualStrings(c.enemy_key, drawn.resolution.pool.owner.faction);
+    for (drawn.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, house, hid) != null);
+    try testing.expect(drawn.drawn.len > 0);
+}
+
+/// The pool player contract `c`'s engagement routes to today, by its owner
+/// (`opforPool`). Tests only.
+fn routedOwnerForTest(gs: *GameState, c: *const contract_mod.Contract) !hull_instance_for_pool.HullOwner {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    return switch (try opforPool(gs, c, arena.allocator())) {
+        .pool => |pool| pool.owner,
+        else => error.TestUnexpectedResult,
+    };
+}
+
+/// Clear every seat of merc company `id`'s units, so it fields nothing.
+fn unseatMercCompanyForTest(gs: *GameState, id: types.MercCompanyId) void {
+    for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, id)) {
+        u.pilot = .none;
+    };
+}
+
+test "only the world a merc company is on station on meets it: the other world's defender meets its house force exactly as with the company on station nowhere, and that fight leaves the company's units untouched" {
+    // Rule 71; docs/p5d-conflict-world-design.md §A "Battle routing". Two
+    // conflicts on two worlds, one company on station for Galatea's
+    // aggressor. Its twin keeps the same records with that contract closed.
+    const testing = std.testing;
+    const terms: contract_mod.Terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 };
+    const Fixture = struct { a: types.ContractId, b: types.ContractId, company: types.MercCompanyId };
+    const fixture = struct {
+        fn of(g: *GameState, present: bool) !Fixture {
+            g.clock.day_index = 1;
+            _ = try founding.createCommander(g, "T", .LC, .line_officer);
+            const co_a = try @import("starter_company.zig").generateInto(g, "Alpha");
+            const co_b = try @import("starter_company.zig").generateInto(g, "Bravo");
+            const company = try mercPoolCompanyForTest(g, 4);
+            const galatea = try conflictOnForTest(g, "galatea");
+            const skye = try conflictOnForTest(g, "skye");
+            const npc = try merc_contracts.onStationForTest(g, company, galatea, .aggressor);
+            if (!present) g.contracts.getPtr(npc).?.status = .completed;
+            const a = (try defendingContractForTest(g, co_a, galatea, terms)).id;
+            const b = try defendingContractForTest(g, co_b, skye, terms);
+            _ = try seedOpforHulls(g, b.enemy_key, 4);
+            if (!std.mem.eql(u8, b.enemy_key, g.contracts.get(a).?.enemy_key)) _ = try seedOpforHulls(g, g.contracts.get(a).?.enemy_key, 4);
+            return .{ .a = a, .b = b.id, .company = company };
+        }
+    };
+    var gs = GameState.init(testing.allocator, .{ .seed = 4060 });
+    defer gs.deinit();
+    const f = try fixture.of(&gs, true);
+    var twin = GameState.init(testing.allocator, .{ .seed = 4060 });
+    defer twin.deinit();
+    _ = try fixture.of(&twin, false);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+
+    // Skye's defender meets its house force, the same draw in both twins.
+    var drawn_b: [2][]const types.HullInstanceId = undefined;
+    for ([_]*GameState{ &gs, &twin }, &drawn_b) |g, *drawn| {
+        var staged = try battle_preparation.Engagement.init(g, testing.allocator);
+        defer staged.deinit();
+        const b = staged.view.contracts.getPtr(f.b).?;
+        const opposition = (try drawOpposition(&staged.view, b, a)).?;
+        try testing.expectEqualStrings(b.enemy_key, opposition.resolution.pool.owner.faction);
+        try testing.expect(opposition.drawn.len > 0);
+        drawn.* = opposition.drawn;
+    }
+    try testing.expectEqualSlices(types.HullInstanceId, drawn_b[1], drawn_b[0]);
+    // Galatea's defender meets the company, every drawn unit its own.
+    {
+        var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer staged.deinit();
+        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(f.a).?, a)).?;
+        try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = f.company }), opposition.resolution.pool.owner);
+        try testing.expect(opposition.drawn_units.len > 0);
+        for (opposition.drawn_units) |uid| try testing.expect(rivals.ownedByMercCompany(gs.unit(uid).?.outfit, f.company));
+    }
+    // Skye's fight leaves the company's units as they were.
+    const units_before = try a.alloc(unit_mod.Unit, 4);
+    {
+        var n: usize = 0;
+        for (gs.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, f.company)) {
+            units_before[n] = u;
+            n += 1;
+        };
+        try testing.expectEqual(@as(usize, 4), n);
+    }
+    try resolveEngagement(&gs, gs.contracts.getPtr(f.b).?);
+    for (units_before) |was| {
+        const now = gs.unit(was.id).?;
+        try testing.expectEqual(was.status, now.status);
+        try testing.expectEqual(was.armor_pct, now.armor_pct);
+    }
+    // Galatea's fight lands its records on the company's hulls.
+    const hulls = try rivals.mercCompanyHullsForTest(&gs, a, f.company);
+    const records_before = gs.hull_combat_records.items.len;
+    try resolveEngagement(&gs, gs.contracts.getPtr(f.a).?);
+    var on_company: usize = 0;
+    for (gs.hull_combat_records.items[records_before..]) |rec| on_company += @intFromBool(std.mem.indexOfScalar(types.HullInstanceId, hulls, rec.hull_instance_id) != null);
+    try testing.expect(on_company > 0);
+}
+
+test "a merc company in transit to the world does not fight, and from its arrival day it does" {
+    // docs/p5d-conflict-world-design.md §A "What this resolves": a company
+    // in transit is not in `forcesPresent`.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4061 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    const id = c.id;
+    const company = try mercCompanyOfContractForTest(&gs, c);
+    const house = try seedOpforHulls(&gs, c.enemy_key, 4);
+    const npc = gs.deploymentContract(rivals.mercCompanyForce(&gs, company).?).?;
+    npc.status = .transit;
+    npc.start_day = null;
+    npc.end_day = null;
+    npc.arrive_day = gs.clock.day_index + 1;
+    gs.force(npc.assigned_company).?.location_planet = null;
+    try testing.expectEqualStrings(c.enemy_key, (try routedOwnerForTest(&gs, c)).faction);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    {
+        var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer staged.deinit();
+        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator())).?;
+        for (opposition.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, house, hid) != null);
+    }
+    gs.clock.advance();
+    const log = gs.event_log.items.len;
+    try merc_contracts.runDaily(&gs);
+    // It arrived, and the defender it opposes heard of it.
+    try testing.expectEqual(log + 1, gs.event_log.items.len);
+    try testing.expectEqual(id, gs.event_log.items[log].contract);
+    try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = company }), try routedOwnerForTest(&gs, gs.contracts.getPtr(id).?));
+    var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
+    defer staged.deinit();
+    const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator())).?;
+    for (opposition.drawn_units) |uid| try testing.expect(rivals.ownedByMercCompany(gs.unit(uid).?.outfit, company));
+}
+
+test "the companies on station against a contract take turns by battle in arrival order, one fielding nothing is passed over, with none fielding the house force fights, and a company on the player's side never does" {
+    // docs/p5d-conflict-world-design.md §A "Battle routing"; decision K3.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 4062 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const id = (try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
+    const first = try mercCompanyOfContractForTest(&gs, gs.contracts.getPtr(id).?);
+    const conflict_id = gs.contracts.get(id).?.conflict_id;
+    // A second on the same side, arrived the same day under a higher id,
+    // and a third on the player's own side.
+    const second = try mercPoolCompanyForTest(&gs, 4);
+    _ = try merc_contracts.onStationForTest(&gs, second, conflict_id, .aggressor);
+    const friendly = try mercPoolCompanyForTest(&gs, 4);
+    _ = try merc_contracts.onStationForTest(&gs, friendly, conflict_id, .defender);
+    const c = gs.contracts.getPtr(id).?;
+    _ = try seedOpforHulls(&gs, c.enemy_key, 4);
+    try testing.expect(@intFromEnum(first) < @intFromEnum(second));
+    for ([_]u8{ 0, 1, 2, 3 }, [_]types.MercCompanyId{ first, second, first, second }) |fought, want| {
+        c.battles_fought = fought;
+        try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = want }), try routedOwnerForTest(&gs, c));
+    }
+    // The second fields nothing: its turn passes to the first.
+    unseatMercCompanyForTest(&gs, second);
+    c.battles_fought = 1;
+    try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = first }), try routedOwnerForTest(&gs, c));
+    // Neither fields: the enemy faction's roster, never the friendly company.
+    unseatMercCompanyForTest(&gs, first);
+    for ([_]u8{ 0, 1 }) |fought| {
+        c.battles_fought = fought;
+        try testing.expectEqualStrings(c.enemy_key, (try routedOwnerForTest(&gs, c)).faction);
+    }
 }
 
 test "pool-path salvage decision holds the turn until resolved" {

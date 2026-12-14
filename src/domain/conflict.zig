@@ -169,15 +169,21 @@ pub fn opposition(c: *const Conflict, side: ConflictSide) ?Force {
 }
 
 /// The aggressor's chance to win an NPC-only resolution, in basis points
-/// (§C resolution; decision E4): `strike BV / (strike BV + local BV)` of
-/// `types.full_bp`, rounded down. Certain when only the local force has no
-/// BV, nil when only the strike force has none, and even when both have
-/// none. Exact over every force a save holds (lance BV up to the i64
-/// maximum, up to 255 lances): the sums are taken in i128, so no BV
-/// overflows. Pure.
-pub fn aggressorWinChanceBp(strike: Force, local: Force) types.Bp {
-    const s = forceBv(strike);
-    const l = forceBv(local);
+/// (§C resolution; decision E4 with its commitment term, R11b-D10): the
+/// aggressor's strength `strike BV + aggressor_present_bv` over both
+/// sides' `strike BV + aggressor_present_bv + local BV +
+/// defender_present_bv`, of `types.full_bp`, rounded down. Each present
+/// term is the fieldable BV of the merc companies on station for that side
+/// on the resolution day (`merc_contracts.forcesPresent`); a negative term
+/// counts as none, and with both zero the chance is the two forces' alone.
+/// Certain when only the defender's side has no BV, nil when only the
+/// aggressor's has none, and even when neither has any. Exact over every
+/// force a save holds (lance BV up to the i64 maximum, up to 255 lances)
+/// and any present sum of i64 company BVs: the sums are taken in i128, so
+/// no BV overflows. Pure.
+pub fn aggressorWinChanceBp(strike: Force, local: Force, aggressor_present_bv: i128, defender_present_bv: i128) types.Bp {
+    const s = forceBv(strike) + @max(0, aggressor_present_bv);
+    const l = forceBv(local) + @max(0, defender_present_bv);
     if (s == 0 and l == 0) return @divTrunc(types.full_bp, 2);
     return @intCast(@divTrunc(s * types.full_bp, s + l));
 }
@@ -325,14 +331,38 @@ test "the aggressor's chance is its share of the two forces' BV" {
             return .{ .lances = lances, .quality = .regular, .lance_bv = bv, .lance_tons = 0 };
         }
     }.of;
-    try std.testing.expectEqual(@as(types.Bp, 5_000), aggressorWinChanceBp(lance(2, 3_000), lance(3, 2_000)));
+    try std.testing.expectEqual(@as(types.Bp, 5_000), aggressorWinChanceBp(lance(2, 3_000), lance(3, 2_000), 0, 0));
     // 1 × 1 000 against 3 × 1 000: a quarter.
-    try std.testing.expectEqual(@as(types.Bp, 2_500), aggressorWinChanceBp(lance(1, 1_000), lance(3, 1_000)));
+    try std.testing.expectEqual(@as(types.Bp, 2_500), aggressorWinChanceBp(lance(1, 1_000), lance(3, 1_000), 0, 0));
     // Lopsided and rounded down: 1 000 against 2 000 is 3 333 bp.
-    try std.testing.expectEqual(@as(types.Bp, 3_333), aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000)));
-    try std.testing.expectEqual(types.full_bp, aggressorWinChanceBp(lance(2, 1_000), lance(1, 0)));
-    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 0), lance(2, 1_000)));
-    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(1, 0), lance(1, 0)));
+    try std.testing.expectEqual(@as(types.Bp, 3_333), aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 0, 0));
+    try std.testing.expectEqual(types.full_bp, aggressorWinChanceBp(lance(2, 1_000), lance(1, 0), 0, 0));
+    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 0), lance(2, 1_000), 0, 0));
+    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(1, 0), lance(1, 0), 0, 0));
+}
+
+test "the present companies' BV joins its side's share of the resolution chance" {
+    // Decision E4's commitment term (R11b-D10).
+    const lance = struct {
+        fn of(lances: u8, bv: i64) Force {
+            return .{ .lances = lances, .quality = .regular, .lance_bv = bv, .lance_tons = 0 };
+        }
+    }.of;
+    // 1 000 strike + 1 000 present against 2 000 local: even.
+    try std.testing.expectEqual(@as(types.Bp, 5_000), aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 1_000, 0));
+    // 1 000 strike against 1 000 local + 2 000 present: a quarter.
+    try std.testing.expectEqual(@as(types.Bp, 2_500), aggressorWinChanceBp(lance(1, 1_000), lance(1, 1_000), 0, 2_000));
+    // Both sides: (1 000 + 3 000) / (4 000 + 2 000 + 2 000) = a half.
+    try std.testing.expectEqual(@as(types.Bp, 5_000), aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 3_000, 2_000));
+    // A present company alone carries a side with no force BV.
+    try std.testing.expectEqual(types.full_bp, aggressorWinChanceBp(lance(1, 0), lance(1, 0), 500, 0));
+    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 0), lance(1, 0), 0, 500));
+    // A negative present term counts as none.
+    try std.testing.expectEqual(aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 0, 0), aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), -5_000, -1));
+    // The largest forces with the largest present sums keep their ratio.
+    const max_bv = std.math.maxInt(i64);
+    const max_present: i128 = @as(i128, max_bv) * std.math.maxInt(u32);
+    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(255, max_bv), lance(255, max_bv), max_present, max_present));
 }
 
 test "the aggressor's chance keeps its ratio at the largest forces a save holds" {
@@ -345,15 +375,15 @@ test "the aggressor's chance keeps its ratio at the largest forces a save holds"
             return .{ .lances = lances, .quality = .regular, .lance_bv = bv, .lance_tons = 0 };
         }
     }.of;
-    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(max_lances, max_bv), lance(max_lances, max_bv)));
-    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(1, max_bv), lance(1, max_bv)));
+    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(max_lances, max_bv), lance(max_lances, max_bv), 0, 0));
+    try std.testing.expectEqual(@divTrunc(types.full_bp, 2), aggressorWinChanceBp(lance(1, max_bv), lance(1, max_bv), 0, 0));
     // 255 equal lances against one: 255 / 256 of the whole, rounded down.
-    try std.testing.expectEqual(@as(types.Bp, @divTrunc(max_lances * types.full_bp, max_lances + 1)), aggressorWinChanceBp(lance(max_lances, max_bv), lance(1, max_bv)));
-    try std.testing.expectEqual(types.full_bp, aggressorWinChanceBp(lance(max_lances, max_bv), lance(max_lances, 0)));
-    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(max_lances, 0), lance(max_lances, max_bv)));
+    try std.testing.expectEqual(@as(types.Bp, @divTrunc(max_lances * types.full_bp, max_lances + 1)), aggressorWinChanceBp(lance(max_lances, max_bv), lance(1, max_bv), 0, 0));
+    try std.testing.expectEqual(types.full_bp, aggressorWinChanceBp(lance(max_lances, max_bv), lance(max_lances, 0), 0, 0));
+    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(max_lances, 0), lance(max_lances, max_bv), 0, 0));
     // A one-BV strike against the largest local force is not certain loss
     // by overflow but a share that rounds down to nil.
-    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 1), lance(max_lances, max_bv)));
+    try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 1), lance(max_lances, max_bv), 0, 0));
 }
 
 test "discovery is the earlier of intelligence and detection, and an intelligence chief brings it forward" {

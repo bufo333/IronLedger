@@ -29,6 +29,7 @@ const sites = @import("sites.zig");
 const posture = @import("posture.zig");
 const part_mod = @import("../domain/part.zig");
 const treasury = @import("treasury.zig");
+const merc_contracts = @import("merc_contracts.zig");
 
 /// Generate rival names and identity using the `.rivals` RNG stream (rule 57).
 /// Deterministic per seed; drawing does not perturb `.actors`, `.battle`, or `.generation`.
@@ -146,8 +147,9 @@ pub fn mercCompanyCurrentWorld(gs: *GameState, id: types.MercCompanyId) error{Co
 
 /// Merc company `id` is out on its own contract, in transit or on station
 /// (`GameState.deploymentContract` of its root company force;
-/// docs/p5d-conflict-world-design.md §D, R11b-D8). False for an id with no
-/// root force. Pure.
+/// docs/p5d-conflict-world-design.md §D, R11b-D8): its one commitment,
+/// which keeps it from another hire (`merc_contracts.hireCandidate`). No
+/// rival naming it commits it. False for an id with no root force. Pure.
 pub fn mercCompanyOnContract(gs: *GameState, id: types.MercCompanyId) bool {
     const root = mercCompanyForce(gs, id) orelse return false;
     return gs.deploymentContract(root) != null;
@@ -372,59 +374,29 @@ pub fn mercCompanyFieldableBv(gs: *GameState, id: types.MercCompanyId) i64 {
 
 /// Single owner of "is merc company `id` under strength today" (rule 20):
 /// the crewed meks it can field today (`mercCompanyFieldableCounts`) fall
-/// short of its band's line (`mercCompanyUnderstrength`), or its `band_key`
-/// names no band (rule 1). The strength half of OpFor eligibility; the
-/// leaderboard, the detail sheet and the Operations rival row show it
-/// (docs/p5d-conflict-world-design.md R5b-D3). An id with no company counts
-/// as under strength. Pure.
+/// short of its band's line (`mercCompanyUnderstrength`; its crewed,
+/// fieldable meks reach `merc_band.lineTarget`, §L1, §L8, D23, R5b), or
+/// its `band_key` names no band (rule 1). Vehicles and aerospace hulls add
+/// BV but never fill the line. The hire's strength test
+/// (`merc_contracts.hireCandidate`); the leaderboard, the detail sheet and
+/// the Operations rival row show it (docs/p5d-conflict-world-design.md
+/// R5b-D3). It decides no battle: who fights is who is present
+/// (`merc_contracts.forcesPresent`). An id with no company, or a company
+/// with no units, counts as under strength. Pure.
 pub fn mercCompanyBelowLine(gs: *GameState, id: types.MercCompanyId) bool {
     const mc = gs.merc_companies.getPtr(id) orelse return true;
     const band = merc_band.find(mc.band_key) orelse return true;
     return mercCompanyUnderstrength(band, mercCompanyFieldableCounts(gs, id));
 }
 
-/// Single owner of "may this merc company be a contract OpFor" (rule 20).
-/// Eligible iff active (dissolved_day == 0), not out on its own contract
-/// (`mercCompanyOnContract`; docs/p5d-conflict-world-design.md R11b-D8) and
-/// not under strength (`mercCompanyBelowLine`: its crewed, fieldable meks
-/// reach its band's `merc_band.lineTarget`; §L1, §L8, D23, R5b). Vehicles
-/// and aerospace hulls contribute BV but never satisfy mek readiness. A
-/// company with no units, or whose `band_key` names no band, is under
-/// strength → ineligible (rule 1).
-pub fn mercCompanyEligibleAsOpFor(gs: *GameState, id: types.MercCompanyId) bool {
-    const mc = gs.merc_companies.getPtr(id) orelse return false;
-    if (mc.dissolved_day != 0) return false;
-    if (mercCompanyOnContract(gs, id)) return false;
-    return !mercCompanyBelowLine(gs, id);
-}
-
 /// Single owner of "is a merc company of `band` with `counts` below its line"
 /// (rule 20/3): its active meks fall short of `merc_band.lineTarget`
 /// (docs/p5d-conflict-world-design.md §L8, D23). Vehicles and
-/// aerospace hulls never count toward it. OpFor readiness and the mek
-/// purchase target read this one test; it keeps no company and folds none.
-/// Pure.
+/// aerospace hulls never count toward it. The strength test
+/// (`mercCompanyBelowLine`) and the mek purchase target read this one
+/// test; it keeps no company and folds none. Pure.
 pub fn mercCompanyUnderstrength(band: *const merc_band.Band, counts: MercHullCounts) bool {
     return counts.meks < merc_band.lineTarget(band);
-}
-
-/// Single owner of "does this merc company hold an active commitment"
-/// (rule 20; docs/p5d-conflict-world-design.md §D, R11b-D8, R12-D5): it is
-/// out on its own contract (`mercCompanyOnContract`), or some rival naming
-/// it sits on a contract that `isRunning()`, the same test `priorRival`
-/// applies. The hire's eligibility (`merc_contracts.hireCandidate`) reads
-/// it; dissolution does not, so a committed company still folds by the
-/// solvency rule. Callers rely only on this answer, never on the rival
-/// overlay. Pure.
-pub fn mercCompanyCommitted(gs: *GameState, id: types.MercCompanyId) bool {
-    if (id == .none) return false;
-    if (mercCompanyOnContract(gs, id)) return true;
-    for (gs.rivals.values()) |rv| {
-        if (rv.merc_company_id != id) continue;
-        const contract = gs.contracts.getPtr(rv.contract) orelse continue;
-        if (contract.isRunning()) return true;
-    }
-    return false;
 }
 
 /// A merc company's hulls that count toward its strength, by procurement
@@ -695,7 +667,8 @@ fn unitNeedsWork(gs: *GameState, u: *const unit.Unit) bool {
 
 /// Count a merc company's units that count toward its strength today
 /// (`countsTowardStrength`: crewed and fit; docs/p5d-conflict-world-design.md
-/// R5b), by chassis kind. OpFor readiness reads it. Pure.
+/// R5b), by chassis kind. The strength test (`mercCompanyBelowLine`) reads
+/// it. Pure.
 pub fn mercCompanyFieldableCounts(gs: *GameState, id: types.MercCompanyId) MercHullCounts {
     var counts: MercHullCounts = .{};
     for (gs.units.values()) |*u| {
@@ -884,10 +857,19 @@ const max_rivals_per_arc: usize = 16;
 /// Attach rivals for all archetypes in the rival table that cover this arc's key.
 /// Each rival is first checked for recurrence; if a prior rival of the same
 /// (faction, archetype) is found on a closed contract, it is carried forward.
+/// The overlay links each rival to the merc company it is, drawing none
+/// (docs/p5d-conflict-world-design.md §D "Rival overlay", decision K1): the
+/// k-th enemy-side rival, in archetype table order, names the k-th company
+/// on station on the other side of `c`'s conflict today
+/// (`merc_contracts.forcesPresent`); every other rival, employer-side ones
+/// included, names none. The link is shown on the company sheet and the
+/// rival row; it routes no battle and commits no company. The `.rivals`
+/// stream advances only by `generateRival`'s draws.
 /// id_start is the CURRENT next_rival_id from the caller's snapshot; this
 /// function assigns ids from id_start upward but does NOT advance the counter
 /// — the caller's commit phase advances gs.next_rival_id (rules 7, 11-13).
-/// Failure-atomic: on any error, neither c.rival_ids nor gs.rivals changes.
+/// Failure-atomic: on any error, neither c.rival_ids nor gs.rivals changes;
+/// the caller restores the stream `generateRival` advanced.
 pub fn instantiateRivals(gs: *GameState, c: *contract_mod.Contract, id_start: u32) !void {
     if (c.arc_key.len == 0) return;
 
@@ -907,6 +889,10 @@ pub fn instantiateRivals(gs: *GameState, c: *contract_mod.Contract, id_start: u3
     if (arch_count == 0) return;
 
     const alloc = gs.allocator();
+    // Read before the first draw, so a failure here advances no stream.
+    const present = try merc_contracts.forcesPresent(gs, gs.scratch(), c.conflict_id, c.side.other(), gs.clock.day_index);
+    defer gs.scratch().free(present);
+    var enemy_rivals: usize = 0;
     // PREPARE: generate all rivals + reserve map capacity.
     // None of these steps mutate gs.rivals or c.rival_ids.
     var prepared: [max_rivals_per_arc]rival_mod.Rival = undefined;
@@ -932,29 +918,11 @@ pub fn instantiateRivals(gs: *GameState, c: *contract_mod.Contract, id_start: u3
             rv.contract = c.id;
             // encounters = 1 is set by generateRival
         }
-        // Draw a merc company from the world pool (docs/p3c-economy-design.md §8.B).
-        // Only eligible companies (active, at full crewed strength) are candidates
-        // (P3f.4): count-then-pick to preserve RNG-draw count and selection order
-        // (rules 1, 7, 11-13).
-        // Guard: leave .none when no eligible company exists (no partial truth, rule 1).
-        {
-            var eligible: usize = 0;
-            for (gs.merc_companies.keys()) |key| {
-                if (mercCompanyEligibleAsOpFor(gs, key)) eligible += 1;
-            }
-            if (eligible > 0) {
-                const pick = gs.rng.random(.rivals).uintLessThan(usize, eligible);
-                var seen: usize = 0;
-                for (gs.merc_companies.keys()) |key| {
-                    if (mercCompanyEligibleAsOpFor(gs, key)) {
-                        if (seen == pick) {
-                            rv.merc_company_id = key;
-                            break;
-                        }
-                        seen += 1;
-                    }
-                }
-            }
+        // A carried-forward rival's old link is replaced too.
+        rv.merc_company_id = .none;
+        if (side == .enemy) {
+            if (enemy_rivals < present.len) rv.merc_company_id = present[enemy_rivals].company;
+            enemy_rivals += 1;
         }
         prepared[prep_count] = rv;
         prep_count += 1;
@@ -1271,139 +1239,138 @@ test "asset-safety: adjustRival and instantiateRivals never touch funds, forces,
     }
 }
 
-test "instantiateRivals: links each rival to an existing merc company, deterministically" {
-    const a = std.testing.allocator;
-    var gs = GameState.init(a, .{ .seed = 11 });
+/// An arc contract defending conflict `id` (`fracturing_garrison`: an
+/// enemy-side, an employer-side and an enemy-side archetype, in table
+/// order), posted today. Tests only.
+fn defenderArcContractForTest(gs: *GameState, id: types.ConflictId) contract_mod.Contract {
+    const k = gs.conflicts.get(id).?;
+    return .{
+        .id = @enumFromInt(gs.next_contract_id),
+        .arc_key = "fracturing_garrison",
+        .employer_key = k.defender.faction_key,
+        .enemy_key = k.aggressor.?.faction_key,
+        .planet_key = k.planet_key,
+        .kind = .garrison_duty,
+        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
+        .conflict_id = id,
+        .side = .defender,
+    };
+}
+
+/// `gs`'s `.rivals` stream advanced by exactly `n` fresh rivals' name
+/// draws (`generateRival`: a first name, then a last). Tests only.
+fn rivalNameDrawsForTest(gs: *const GameState, n: usize) [rng_mod.Rng.state_len]u8 {
+    var reference = gs.rng;
+    for (0..n) |_| {
+        const r = reference.random(.rivals);
+        _ = r.uintLessThan(usize, person_gen.names.first.len);
+        _ = r.uintLessThan(usize, person_gen.names.last.len);
+    }
+    return reference.encode(.rivals);
+}
+
+test "instantiateRivals draws no merc company: with none on station against the contract no rival is linked, every company is as it was, and the stream advances only by the names" {
+    // docs/p5d-conflict-world-design.md direction 4, §D "Rival overlay".
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 11 });
     defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    try std.testing.expect(gs.merc_companies.count() >= 3);
+    // A company on station on the contract's own side, another in transit
+    // against it: neither is present against the contract.
+    const keys = gs.merc_companies.keys();
+    _ = try merc_contracts.onStationForTest(&gs, keys[0], id, .defender);
+    const transit = try merc_contracts.onStationForTest(&gs, keys[1], id, .aggressor);
+    gs.contracts.getPtr(transit).?.status = .transit;
+    var c = defenderArcContractForTest(&gs, id);
+    const below_before = try std.testing.allocator.alloc(bool, keys.len);
+    defer std.testing.allocator.free(below_before);
+    for (keys, below_before) |key, *b| b.* = mercCompanyBelowLine(&gs, key);
+    const contracts_before = gs.contracts.count();
+    const want = rivalNameDrawsForTest(&gs, 3);
+    const other_streams = gs.rng;
 
-    // Insert three merc companies into the pool (via the arena so deinit frees them).
-    // Each company must hold its band's line target in meks to be eligible as
-    // OpFor (mercCompanyEligibleAsOpFor requires full strength).
-    const alloc = gs.allocator();
-    const band = merc_band.find("band_4").?;
-    var next_hid: u32 = 1;
-    for ([_]u32{ 1, 2, 3 }) |raw| {
-        const mcid: types.MercCompanyId = @enumFromInt(raw);
-        try gs.merc_companies.put(alloc, mcid, merc_company_mod.MercCompany{
-            .id = mcid,
-            .archetype_key = "enemy_raiders",
-            .commander_first = "Ann",
-            .commander_last = "Smith",
-            .unit_name = "Smith Raiders",
-            .faction_key = "DC",
-            .side = .enemy,
-            .doctrine = .aggressive,
-            .band_key = band.key,
-        });
-        var roster: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-        for (0..merc_band.lineTarget(band)) |_| {
-            const hid: types.HullInstanceId = @enumFromInt(next_hid);
-            next_hid += 1;
-            try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
-            try roster.append(alloc, hid);
-        }
-        try giveMercCompanyHullsForTest(&gs, mcid, roster.items);
-    }
+    try instantiateRivals(&gs, &c, gs.next_rival_id);
 
-    const cid: types.ContractId = @enumFromInt(1);
-    var c = contract_mod.Contract{
-        .id = cid,
-        .arc_key = "fracturing_garrison",
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
-        .kind = .garrison_duty,
-        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
+    try std.testing.expectEqual(@as(usize, 3), gs.rivals.count());
+    for (gs.rivals.values()) |rv| try std.testing.expectEqual(types.MercCompanyId.none, rv.merc_company_id);
+    try std.testing.expectEqualSlices(u8, &want, &gs.rng.encode(.rivals));
+    for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) {
+        try std.testing.expectEqualSlices(u8, &other_streams.encode(stream), &gs.rng.encode(stream));
     };
-    try instantiateRivals(&gs, &c, 1);
+    try std.testing.expectEqual(contracts_before, gs.contracts.count());
+    for (keys, below_before) |key, b| try std.testing.expectEqual(b, mercCompanyBelowLine(&gs, key));
+    try std.testing.expect(!mercCompanyOnContract(&gs, keys[2]));
+}
 
-    // Every rival must have a non-.none merc_company_id that resolves.
-    try std.testing.expect(gs.rivals.count() > 0);
-    var it = gs.rivals.iterator();
-    while (it.next()) |entry| {
-        const rv = entry.value_ptr;
-        try std.testing.expect(rv.merc_company_id != .none);
-        try std.testing.expect(gs.merc_companies.getPtr(rv.merc_company_id) != null);
-    }
-
-    // Collect assignments from first run.
-    var first_ids: std.ArrayListUnmanaged(types.RivalId) = .empty;
-    defer first_ids.deinit(a);
-    var first_mcids: std.ArrayListUnmanaged(types.MercCompanyId) = .empty;
-    defer first_mcids.deinit(a);
-    it = gs.rivals.iterator();
-    while (it.next()) |entry| {
-        try first_ids.append(a, entry.value_ptr.id);
-        try first_mcids.append(a, entry.value_ptr.merc_company_id);
-    }
-
-    // Second GameState with the same seed and the same pool (mirror the hull seeding).
-    var gs2 = GameState.init(a, .{ .seed = 11 });
-    defer gs2.deinit();
-    const alloc2 = gs2.allocator();
-    var next_hid2: u32 = 1;
-    for ([_]u32{ 1, 2, 3 }) |raw| {
-        const mcid: types.MercCompanyId = @enumFromInt(raw);
-        try gs2.merc_companies.put(alloc2, mcid, merc_company_mod.MercCompany{
-            .id = mcid,
-            .archetype_key = "enemy_raiders",
-            .commander_first = "Ann",
-            .commander_last = "Smith",
-            .unit_name = "Smith Raiders",
-            .faction_key = "DC",
-            .side = .enemy,
-            .doctrine = .aggressive,
-            .band_key = band.key,
-        });
-        var roster2: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-        for (0..merc_band.lineTarget(band)) |_| {
-            const hid2: types.HullInstanceId = @enumFromInt(next_hid2);
-            next_hid2 += 1;
-            try gs2.hull_instances.put(alloc2, hid2, .{ .id = hid2, .base_key = "LCT-1V" });
-            try roster2.append(alloc2, hid2);
-        }
-        try giveMercCompanyHullsForTest(&gs2, mcid, roster2.items);
-    }
-    var c2 = contract_mod.Contract{
-        .id = cid,
-        .arc_key = "fracturing_garrison",
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
-        .kind = .garrison_duty,
-        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
-    };
-    try instantiateRivals(&gs2, &c2, 1);
-    try std.testing.expectEqual(gs.rivals.count(), gs2.rivals.count());
-
-    // Per-rival assignments must be identical (determinism).
-    for (first_ids.items, first_mcids.items) |rid, mcid| {
-        const rv2 = gs2.rivals.getPtr(rid) orelse return error.TestFailed;
-        try std.testing.expectEqual(mcid, rv2.merc_company_id);
+test "instantiateRivals links the k-th enemy-side rival to the k-th company on station against the contract, in arrival order, and every other rival to none" {
+    // docs/p5d-conflict-world-design.md §D "Rival overlay"; decision K1.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 12 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    gs.clock.advance();
+    const keys = gs.merc_companies.keys();
+    try std.testing.expect(keys.len >= 2);
+    const low = keys[0];
+    const high = keys[1];
+    try std.testing.expect(@intFromEnum(low) < @intFromEnum(high));
+    // The higher id arrived a day earlier, so it is first in arrival order.
+    _ = try merc_contracts.onStationForTest(&gs, low, id, .aggressor);
+    const early = try merc_contracts.onStationForTest(&gs, high, id, .aggressor);
+    gs.contracts.getPtr(early).?.start_day = gs.clock.day_index - 1;
+    for ([_]usize{ 2, 1 }) |present| {
+        errdefer std.debug.print("{d} present\n", .{present});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        if (present == 1) g.contracts.getPtr(early).?.status = .completed;
+        var c = defenderArcContractForTest(&g, id);
+        const want = rivalNameDrawsForTest(&g, 3);
+        try instantiateRivals(&g, &c, g.next_rival_id);
+        const rows = c.rival_ids.items;
+        try std.testing.expectEqual(@as(usize, 3), rows.len);
+        const raiders = g.rivals.get(rows[0]).?;
+        const garrison = g.rivals.get(rows[1]).?;
+        const opportunists = g.rivals.get(rows[2]).?;
+        try std.testing.expectEqual(rival_mod.FactionSide.enemy, raiders.side);
+        try std.testing.expectEqual(rival_mod.FactionSide.employer, garrison.side);
+        try std.testing.expectEqual(rival_mod.FactionSide.enemy, opportunists.side);
+        try std.testing.expectEqual(if (present == 2) high else low, raiders.merc_company_id);
+        try std.testing.expectEqual(types.MercCompanyId.none, garrison.merc_company_id);
+        try std.testing.expectEqual(if (present == 2) low else .none, opportunists.merc_company_id);
+        // The link draws nothing.
+        try std.testing.expectEqualSlices(u8, &want, &g.rng.encode(.rivals));
     }
 }
 
-test "instantiateRivals: empty merc-company pool leaves merc_company_id none" {
-    var gs = GameState.init(std.testing.allocator, .{ .seed = 5 });
-    defer gs.deinit();
-    // gs.merc_companies is empty — the guard must fire and no draw is made.
-
-    const cid: types.ContractId = @enumFromInt(1);
-    var c = contract_mod.Contract{
-        .id = cid,
-        .arc_key = "fracturing_garrison",
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
-        .kind = .garrison_duty,
-        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
-    };
-    try instantiateRivals(&gs, &c, 1);
-
-    try std.testing.expect(gs.rivals.count() > 0);
-    var it = gs.rivals.iterator();
-    while (it.next()) |entry| {
-        try std.testing.expectEqual(types.MercCompanyId.none, entry.value_ptr.merc_company_id);
+test "instantiateRivals with a company on station to link changes no rival and no contract at any allocation failure" {
+    // Rules 11, 69: the presence read and every later step fail with
+    // `gs.rivals` and the contract's rival list as they were.
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    var gs = GameState.init(outer.allocator(), .{ .seed = 13 });
+    const id = try merc_contracts.conflictForTest(&gs);
+    const company = gs.merc_companies.keys()[0];
+    _ = try merc_contracts.onStationForTest(&gs, company, id, .aggressor);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        var c = defenderArcContractForTest(&gs, id);
+        const rivals_before = gs.rivals.count();
+        const rng_before = gs.rng;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = instantiateRivals(&gs, &c, gs.next_rival_id);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expect(index > 0);
+            try std.testing.expectEqual(company, gs.rivals.get(c.rival_ids.items[0]).?.merc_company_id);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(rivals_before, gs.rivals.count());
+            try std.testing.expectEqual(@as(usize, 0), c.rival_ids.items.len);
+            // The caller restores the names' draws (`contract_control.acceptContract`).
+            gs.rng = rng_before;
+        }
     }
 }
 
@@ -1455,7 +1422,7 @@ test "mercCompanyFieldableBv: sums the chassis BV of crewed units in the line; e
     try std.testing.expectEqual(@as(i64, 0), mercCompanyFieldableBv(&gs, mc2));
 }
 
-test "a company at its line loses OpFor eligibility when a line mek's crew is wounded, killed or absent, and regains it when they heal or are replaced; its hulls still meet procurement need" {
+test "a company at its line falls below it when a line mek's crew is wounded, killed or absent, and regains it when they heal or are replaced; its hulls still meet procurement need" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 100 });
     defer gs.deinit();
     const id: types.MercCompanyId = @enumFromInt(1);
@@ -1467,7 +1434,6 @@ test "a company at its line loses OpFor eligibility when a line mek's crew is wo
         try gs.hull_instances.put(gs.allocator(), hull, .{ .id = hull, .base_key = "LCT-1V" });
         try giveMercCompanyHullsForTest(&gs, id, &.{hull});
     }
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
     try std.testing.expect(!mercCompanyBelowLine(&gs, id));
     const first = for (gs.units.values()) |*u| {
         if (ownedByMercCompany(u.outfit, id)) break u.id;
@@ -1477,20 +1443,19 @@ test "a company at its line loses OpFor eligibility when a line mek's crew is wo
     // Wounded: below the line until the wound heals.
     gs.person(pilot).?.status = .wounded;
     try std.testing.expect(mercCompanyBelowLine(&gs, id));
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
     gs.person(pilot).?.status = .active;
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, id));
 
     // On leave (absent) for a day: below the line.
     gs.person(pilot).?.leave_until_day = gs.clock.day_index + 1;
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(mercCompanyBelowLine(&gs, id));
     gs.person(pilot).?.leave_until_day = null;
 
     // Killed: the seat clears and stays below the line until a crew member
     // takes it.
     _ = try @import("personnel.zig").depart(&gs, pilot, .kia, 0, "");
     try std.testing.expectEqual(types.PersonId.none, gs.unit(first).?.pilot);
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(mercCompanyBelowLine(&gs, id));
     // The uncrewed hull still fills its line slot for procurement: nothing
     // is bought twice for want of a pilot.
     try std.testing.expect(!mercCompanyNeedsHull(band, mercCompanyHullCounts(&gs, id), .mek));
@@ -1498,81 +1463,11 @@ test "a company at its line loses OpFor eligibility when a line mek's crew is wo
     gs.person(replacement).?.outfit = .{ .merc_company = id };
     gs.person(replacement).?.assigned_force = gs.unit(first).?.force;
     gs.unit(first).?.pilot = replacement;
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, id));
 }
 
-test "instantiateRivals: a merc company under strength is not selected; one at full crewed strength is" {
-    const a = std.testing.allocator;
-    var gs = GameState.init(a, .{ .seed = 77 });
-    defer gs.deinit();
-    const alloc = gs.allocator();
-
-    // Company A: one crewed unit (one LCT-1V) — under strength.
-    const mc_a: types.MercCompanyId = @enumFromInt(1);
-    const mc_b: types.MercCompanyId = @enumFromInt(2);
-
-    const band = merc_band.find("band_4").?;
-    try gs.merc_companies.put(alloc, mc_a, merc_company_mod.MercCompany{
-        .id = mc_a,
-        .archetype_key = "enemy_raiders",
-        .commander_first = "Bad",
-        .commander_last = "Luck",
-        .unit_name = "Bad Luck Raiders",
-        .faction_key = "DC",
-        .side = .enemy,
-        .doctrine = .aggressive,
-        .band_key = band.key,
-    });
-    const ha: types.HullInstanceId = @enumFromInt(20);
-    try gs.hull_instances.put(alloc, ha, .{ .id = ha, .base_key = "LCT-1V" }); // BV=432
-    var ra: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-    try ra.append(alloc, ha);
-    try giveMercCompanyHullsForTest(&gs, mc_a, ra.items);
-
-    // Company B: holds its band's line target, crewed — at full strength (eligible).
-    try gs.merc_companies.put(alloc, mc_b, merc_company_mod.MercCompany{
-        .id = mc_b,
-        .archetype_key = "enemy_raiders",
-        .commander_first = "Good",
-        .commander_last = "Fortune",
-        .unit_name = "Fortune Raiders",
-        .faction_key = "DC",
-        .side = .enemy,
-        .doctrine = .cautious,
-        .band_key = band.key,
-    });
-    var rb: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
-    for (0..merc_band.lineTarget(band)) |i| {
-        const hb: types.HullInstanceId = @enumFromInt(21 + @as(u32, @intCast(i)));
-        try gs.hull_instances.put(alloc, hb, .{ .id = hb, .base_key = "LCT-1V" });
-        try rb.append(alloc, hb);
-    }
-    try giveMercCompanyHullsForTest(&gs, mc_b, rb.items);
-
-    const cid: types.ContractId = @enumFromInt(1);
-    var c = contract_mod.Contract{
-        .id = cid,
-        .arc_key = "fracturing_garrison",
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
-        .kind = .garrison_duty,
-        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
-    };
-    try instantiateRivals(&gs, &c, 1);
-
-    // Every attached rival must link to the eligible company (B), never the one under strength (A).
-    try std.testing.expect(gs.rivals.count() > 0);
-    var it = gs.rivals.iterator();
-    while (it.next()) |entry| {
-        const rv = entry.value_ptr;
-        try std.testing.expect(rv.merc_company_id != mc_a);
-        try std.testing.expectEqual(mc_b, rv.merc_company_id);
-    }
-}
-
-test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=false; uncrewed=false; under-strength=false" {
-    // Rule 20/67: focused table test for the single OpFor eligibility owner.
+test "mercCompanyBelowLine: a crewed band target is at the line, dissolved or not; uncrewed, short, vehicle-padded, empty or bandless companies are below it" {
+    // Rule 20/67: focused table test for the single strength owner.
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 42 });
     defer gs.deinit();
@@ -1582,7 +1477,7 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
     const n = merc_band.lineTarget(band);
     try std.testing.expectEqual(@as(usize, 16), n);
 
-    // mc_active_full: dissolved_day==0, n crewed active meks → eligible.
+    // mc_active_full: dissolved_day==0, n crewed active meks → at the line.
     const mc_full: types.MercCompanyId = @enumFromInt(1);
     try gs.merc_companies.put(alloc, mc_full, merc_company_mod.MercCompany{
         .id = mc_full,
@@ -1601,9 +1496,10 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
         }
         try giveMercCompanyHullsForTest(&gs, mc_full, r.items);
     }
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, mc_full));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, mc_full));
 
-    // mc_dissolved: dissolved_day != 0 → ineligible.
+    // mc_dissolved: strength alone, so a dissolved full line is at it; the
+    // hire refuses it as dissolved (`merc_contracts.hireCandidate`).
     const mc_dissolved: types.MercCompanyId = @enumFromInt(2);
     try gs.merc_companies.put(alloc, mc_dissolved, merc_company_mod.MercCompany{
         .id = mc_dissolved,
@@ -1622,9 +1518,9 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
         }
         try giveMercCompanyHullsForTest(&gs, mc_dissolved, r.items);
     }
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_dissolved));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, mc_dissolved));
 
-    // mc_uncrewed: n meks in the line, none crewed → under strength → ineligible.
+    // mc_uncrewed: n meks in the line, none crewed → below the line.
     const mc_uncrewed: types.MercCompanyId = @enumFromInt(3);
     try gs.merc_companies.put(alloc, mc_uncrewed, merc_company_mod.MercCompany{
         .id = mc_uncrewed,
@@ -1647,9 +1543,9 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
         };
     }
     try std.testing.expectEqual(n, mercCompanyHullCounts(&gs, mc_uncrewed).meks);
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_uncrewed));
+    try std.testing.expect(mercCompanyBelowLine(&gs, mc_uncrewed));
 
-    // mc_under: active, but n-1 crewed active meks → under-strength → ineligible.
+    // mc_under: active, but n-1 crewed active meks → below the line.
     const mc_under: types.MercCompanyId = @enumFromInt(4);
     try gs.merc_companies.put(alloc, mc_under, merc_company_mod.MercCompany{
         .id = mc_under,
@@ -1669,25 +1565,25 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
         }
         try giveMercCompanyHullsForTest(&gs, mc_under, r.items);
     }
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_under));
+    try std.testing.expect(mercCompanyBelowLine(&gs, mc_under));
 
-    // n-1 meks plus a vehicle and an aerospace hull: still n-1 meks → ineligible.
+    // n-1 meks plus a vehicle and an aerospace hull: still n-1 meks → below.
     for ([_][]const u8{ "SCP-1N", "TR-7" }, 0..) |key, i| {
         const hid: types.HullInstanceId = @enumFromInt(450 + @as(u32, @intCast(i)));
         try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = key });
         try giveMercCompanyHullsForTest(&gs, mc_under, &.{hid});
     }
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_under));
+    try std.testing.expect(mercCompanyBelowLine(&gs, mc_under));
 
-    // The nth mek reaches the band target → eligible.
+    // The nth mek reaches the band target → at the line.
     {
         const hid: types.HullInstanceId = @enumFromInt(499);
         try gs.hull_instances.put(alloc, hid, .{ .id = hid, .base_key = "LCT-1V" });
         try giveMercCompanyHullsForTest(&gs, mc_under, &.{hid});
     }
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, mc_under));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, mc_under));
 
-    // mc_absent: active, no units → under-strength → ineligible (rule 1).
+    // mc_absent: active, no units → below the line (rule 1).
     const mc_absent: types.MercCompanyId = @enumFromInt(5);
     try gs.merc_companies.put(alloc, mc_absent, merc_company_mod.MercCompany{
         .id = mc_absent,
@@ -1697,11 +1593,13 @@ test "mercCompanyEligibleAsOpFor: active+crewed band-target=true; dissolved=fals
         .dissolved_day = 0,
         .band_key = band.key,
     });
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_absent));
+    try std.testing.expect(mercCompanyBelowLine(&gs, mc_absent));
+    // An id with no company at all is below the line.
+    try std.testing.expect(mercCompanyBelowLine(&gs, @enumFromInt(99)));
 
-    // A full line under a key that names no band has no target → ineligible.
+    // A full line under a key that names no band has no target → below.
     gs.merc_companies.getPtr(mc_full).?.band_key = "band_6";
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, mc_full));
+    try std.testing.expect(mercCompanyBelowLine(&gs, mc_full));
     try std.testing.expectError(error.CorruptSave, mercCompanyBand(gs.merc_companies.get(mc_full).?));
 }
 
@@ -1741,7 +1639,7 @@ test "mercCompanyNeedsHull: meks fill the band target; vehicles only in a band t
     try std.testing.expect(!mercCompanyNeedsHull(&no_air, .{ .meks = 16 }, .aerospace));
 }
 
-test "mercCompanyEligibleAsOpFor: conventional BV does not satisfy the active-mek target" {
+test "mercCompanyBelowLine: conventional BV does not satisfy the active-mek target" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 43 });
     defer gs.deinit();
     const id: types.MercCompanyId = @enumFromInt(1);
@@ -1755,12 +1653,12 @@ test "mercCompanyEligibleAsOpFor: conventional BV does not satisfy the active-me
     }
     try giveMercCompanyHullsForTest(&gs, id, roster.items);
     try std.testing.expect(mercCompanyFieldableBv(&gs, id) > 0);
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(mercCompanyBelowLine(&gs, id));
     for (gs.units.values()) |*u| u.chassis_key = "LCT-1V";
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, id));
 }
 
-test "mercCompanyUnderstrength agrees with OpFor readiness at 15 and 16 meks; vehicles and fighters never count" {
+test "mercCompanyUnderstrength agrees with the crewed strength test at 15 and 16 meks; vehicles and fighters never count" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 44 });
     defer gs.deinit();
     const id: types.MercCompanyId = @enumFromInt(1);
@@ -1777,7 +1675,7 @@ test "mercCompanyUnderstrength agrees with OpFor readiness at 15 and 16 meks; ve
     }
     try giveMercCompanyHullsForTest(&gs, id, roster.items);
     try std.testing.expect(mercCompanyUnderstrength(band, mercCompanyHullCounts(&gs, id)));
-    try std.testing.expect(!mercCompanyEligibleAsOpFor(&gs, id));
+    try std.testing.expect(mercCompanyBelowLine(&gs, id));
     try std.testing.expect(mercCompanyUnderstrength(band, .{ .meks = 15, .vehicles = 16, .aerospace = 16 }));
 
     // The 16th mek reaches the line: both owners flip together.
@@ -1785,43 +1683,7 @@ test "mercCompanyUnderstrength agrees with OpFor readiness at 15 and 16 meks; ve
     try gs.hull_instances.put(gs.allocator(), sixteenth, .{ .id = sixteenth, .base_key = "LCT-1V" });
     try giveMercCompanyHullsForTest(&gs, id, &.{sixteenth});
     try std.testing.expect(!mercCompanyUnderstrength(band, mercCompanyHullCounts(&gs, id)));
-    try std.testing.expect(mercCompanyEligibleAsOpFor(&gs, id));
-}
-
-test "mercCompanyCommitted: only a rival naming the company on a running contract commits it" {
-    var gs = GameState.init(std.testing.allocator, .{ .seed = 45 });
-    defer gs.deinit();
-    const alloc = gs.allocator();
-    const company: types.MercCompanyId = @enumFromInt(1);
-    const other: types.MercCompanyId = @enumFromInt(2);
-    const contract_id: types.ContractId = @enumFromInt(1);
-    try gs.contracts.put(alloc, contract_id, .{
-        .id = contract_id,
-        .kind = .garrison_duty,
-        .employer_key = "LC",
-        .enemy_key = "DC",
-        .planet_key = "galatea",
-        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
-    });
-    try gs.rivals.put(alloc, @enumFromInt(1), .{ .id = @enumFromInt(1), .contract = contract_id, .merc_company_id = company });
-    try gs.rivals.put(alloc, @enumFromInt(2), .{ .id = @enumFromInt(2), .contract = contract_id, .merc_company_id = .none });
-
-    // Not running: offered, accepted, closed.
-    for ([_]contract_mod.ContractStatus{ .offer, .accepted, .completed, .breached, .failed }) |status| {
-        gs.contracts.getPtr(contract_id).?.status = status;
-        try std.testing.expect(!mercCompanyCommitted(&gs, company));
-    }
-    // Running: in transit or active.
-    for ([_]contract_mod.ContractStatus{ .transit, .active }) |status| {
-        gs.contracts.getPtr(contract_id).?.status = status;
-        try std.testing.expect(mercCompanyCommitted(&gs, company));
-        // A rival naming another company, or none, commits nobody else.
-        try std.testing.expect(!mercCompanyCommitted(&gs, other));
-        try std.testing.expect(!mercCompanyCommitted(&gs, .none));
-    }
-    // A rival whose contract is gone commits nothing.
-    gs.rivals.getPtr(@enumFromInt(1)).?.contract = @enumFromInt(9);
-    try std.testing.expect(!mercCompanyCommitted(&gs, company));
+    try std.testing.expect(!mercCompanyBelowLine(&gs, id));
 }
 
 test "drawMercCompanyBase draws one .rivals value for a world of the faction, and none for a faction without a world" {

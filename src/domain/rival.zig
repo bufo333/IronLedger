@@ -106,8 +106,10 @@ pub const Rival = struct {
     /// True when this rival recurs from a prior contract (carried forward).
     recurring: bool = false,
     /// FK to the world merc company this status overlay belongs to
-    /// (docs/p3c-economy-design.md §8.B); set by instantiateRivals when
-    /// gs.merc_companies is non-empty, .none when the pool is empty.
+    /// (docs/p3c-economy-design.md §8.B; docs/p5d-conflict-world-design.md
+    /// §D "Rival overlay"): set by `rivals.instantiateRivals` to a company
+    /// on station against the contract, by no draw, else .none. A link a
+    /// save holds is shown only; it routes no battle and commits no company.
     merc_company_id: types.MercCompanyId = .none,
 };
 

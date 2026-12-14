@@ -29,6 +29,7 @@ const personages = @import("personages.zig");
 const world_state = @import("world_state.zig");
 const news_dom = @import("../domain/news.zig");
 const news = @import("news.zig");
+const merc_contracts = @import("merc_contracts.zig");
 const table = @import("table.zig");
 const rng_mod = @import("rng.zig");
 const state_mod = @import("state.zig");
@@ -538,12 +539,26 @@ const PreparedDue = struct {
     }
 };
 
+/// The aggressor's chance to win offensive conflict `c` today, its
+/// resolution day (§C resolution; decision E4 with its commitment term,
+/// R11b-D10): `conflict.aggressorWinChanceBp` of its strike and local
+/// forces and each side's present companies' fieldable BV
+/// (`merc_contracts.presentFieldableBv` on `expires_day`). With no company
+/// present it is the two forces' chance alone. Reads only; allocates from
+/// `alloc`; draws nothing.
+fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Conflict, o: conflict.Offense) error{ OutOfMemory, CorruptSave }!types.Bp {
+    const aggressor_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .aggressor, o.expires_day);
+    const defender_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .defender, o.expires_day);
+    return conflict.aggressorWinChanceBp(o.strike_force, c.local_force, aggressor_bv, defender_bv);
+}
+
 /// Prepare today's due transitions (§K step 2), by (day, `ConflictId`):
 /// every unresolved conflict whose `discovery_day`, `strike_day` or
 /// `expires_day` is today, in id order. At `expires_day` the conflict
 /// resolves NPC-only (§C resolution; decision E4): one `.politics` draw
-/// below `conflict.aggressorWinChanceBp` is the aggressor's win, and the
-/// world moves by `world_state.conflictWorldDelta` (one `[world]` line).
+/// below its chance (`resolutionChanceBp`, the companies on station on
+/// each side counted) is the aggressor's win, and the world moves by
+/// `world_state.conflictWorldDelta` (one `[world]` line).
 /// Each step that a presence hears (`news.newsReach`, at the day's start)
 /// is news (§K "News"; decision G1): one `[politics]` line and one news
 /// item, both carrying the step's sentence, the items taking the next
@@ -592,7 +607,7 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
             sentence = try std.fmt.allocPrint(ta, "fighting begins on {s}: {s} against {s}", .{ world, aggressor, defender });
         } else if (o.expires_day == today) {
             const row = political_event.find(c.template_key) orelse return error.CorruptSave;
-            const won = r.uintLessThan(u32, @intCast(types.full_bp)) < conflict.aggressorWinChanceBp(o.strike_force, c.local_force);
+            const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o);
             const outcome: conflict.Outcome = if (won) .aggressor_won else .defender_held;
             step = .{
                 .index = index,
@@ -1636,7 +1651,6 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     // decides only who hears. The merc companies' hires and movements
     // follow the political world in the same phase
     // (`merc_contracts.runDaily`) and read no player presence either.
-    const merc_contracts = @import("merc_contracts.zig");
     var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
     defer a.deinit();
     var b = GameState.init(std.testing.allocator, .{ .seed = 73021 });
@@ -1767,7 +1781,7 @@ test "resolution draws the outcome against the force chance and moves the world 
         defer gs.deinit();
         const id = try skyeConflictForTest(&gs, 1_000, 3_000);
         const c = gs.conflicts.get(id).?;
-        const chance = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force);
+        const chance = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force, 0, 0);
         try std.testing.expectEqual(@as(types.Bp, 2_500), chance);
         gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(chance, low), .politics);
         // A world near the top of its security range is clamped.
@@ -1785,6 +1799,47 @@ test "resolution draws the outcome against the force chance and moves the world 
     }
 }
 
+/// A seed whose first `.politics` basis-point draw lies in `[low, high)`.
+fn politicsSeedBetweenForTest(low: types.Bp, high: types.Bp) u64 {
+    var seed: u64 = 1;
+    while (true) : (seed += 1) {
+        var prng = rng_mod.Rng.fresh(seed, .politics);
+        const roll: types.Bp = prng.random().uintLessThan(u32, @intCast(types.full_bp));
+        if (roll >= low and roll < high) return seed;
+    }
+}
+
+test "resolution counts the fieldable BV of the merc companies on station on each side on its day" {
+    // Decision E4's commitment term (R11b-D10): an aggressor-side company
+    // raises the aggressor's chance and a defender-side one lowers it. Each
+    // draw lies between the forces' chance alone and the chance with the
+    // company, so only the company's BV decides the outcome.
+    for ([_]contract_mod.ConflictSide{ .aggressor, .defender }) |side| {
+        errdefer std.debug.print("side {s}\n", .{@tagName(side)});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 73016 });
+        defer gs.deinit();
+        const id = try skyeConflictForTest(&gs, 1_000, 3_000);
+        const c = gs.conflicts.get(id).?;
+        const company = gs.merc_companies.keys()[0];
+        _ = try merc_contracts.onStationForTest(&gs, company, id, side);
+        const bv: i64 = @import("rivals.zig").mercCompanyFieldableBv(&gs, company);
+        try std.testing.expect(bv > 0);
+        const strike: i128 = @as(i128, c.strike_force.?.lance_bv) * c.strike_force.?.lances;
+        const local: i128 = @as(i128, c.local_force.lance_bv) * c.local_force.lances;
+        const alone = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force, 0, 0);
+        const with: types.Bp = switch (side) {
+            .aggressor => @intCast(@divTrunc((strike + bv) * types.full_bp, strike + bv + local)),
+            .defender => @intCast(@divTrunc(strike * types.full_bp, strike + local + bv)),
+        };
+        try std.testing.expectEqual(with, conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force, if (side == .aggressor) bv else 0, if (side == .defender) bv else 0));
+        try std.testing.expect(with != alone);
+        gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedBetweenForTest(@min(alone, with), @max(alone, with)), .politics);
+        try advanceOnForTest(&gs, c.expires_day.?);
+        const outcome: conflict.Outcome = if (side == .aggressor) .aggressor_won else .defender_held;
+        try std.testing.expectEqual(@as(?conflict.Outcome, outcome), gs.conflicts.get(id).?.outcome);
+    }
+}
+
 test "resolution at the largest forces a save holds draws against their exact chance" {
     // Rules 25, 47: lance BV up to the i64 maximum is a valid save; the
     // chance is still the forces' ratio, here even.
@@ -1795,7 +1850,7 @@ test "resolution at the largest forces a save holds draws against their exact ch
         const id = try skyeConflictForTest(&gs, max_bv, max_bv);
         const c = gs.conflicts.get(id).?;
         try validate(&gs);
-        const chance = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force);
+        const chance = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force, 0, 0);
         try std.testing.expectEqual(@divTrunc(types.full_bp, 2), chance);
         gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(chance, low), .politics);
         try advanceOnForTest(&gs, c.expires_day.?);

@@ -337,16 +337,17 @@ fi
 # posted and the discovered conflicts, with the side the outfit holds; a
 # trailing token is refused.
 check 'Border watch on Menkent  Lyran Commonwealth standing  a standing need  [0-9]* posted'
-check 'Punitive raid on Connaught  Lyran Commonwealth against Free Worlds League  .*you: aggressor'
+check 'Border grab on Oliver  Lyran Commonwealth against Free Worlds League  .*you: aggressor'
 check 'usage: conflicts'
 # P5d.1g: `news` and `news 3` print the newest items heard within reach, on
 # day 0 none; a count that is not a positive number, or a second one, is
 # refused.
 [ "$(echo "$out" | grep -c -- 'no news within reach.')" = 2 ] || { echo "MISSING: news and news 3 on day 0"; echo "$out" | tail -40; exit 1; }
 [ "$(echo "$out" | grep -c -- 'usage: news \[count\]')" = 3 ] || { echo "MISSING: three news usage refusals"; echo "$out" | tail -40; exit 1; }
-# P5d.1f: every offer says why it exists, which side it serves, when the
-# company must be on station and when it closes.
-check '#90 why Rafael Baxter (Governor of Wyatt) means to punish Kenji Quintana (Governor of Connaught) for a recent defeat, starting with Connaught.  ·  aggressor side  ·  on station d376 (42 days)  ·  closes d370 (36 days)'
+# P5d.1f, P5d.1k: every offer says why it exists, which side it serves, when
+# the company must be on station, when it closes and the merc companies known
+# on the other side.
+check '#92 why Rafael Baxter (Governor of Wyatt) covets Oliver and moves to take it from Grace Ikeda (Governor of Oliver).  ·  aggressor side  ·  on station d376 (42 days)  ·  closes d363 (29 days)  ·  against no merc company on the other side'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private

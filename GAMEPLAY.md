@@ -340,7 +340,7 @@ Rival merc companies come in tiers, from "1-2 skull" outfits up to "5 skull"
 ones — a company's own standing, not the difficulty of any one contract. Every
 tier fields four lances of meks; higher tiers start with more money, and the
 lower tiers stand in vehicles where they are short of meks. A company is not
-ready to take the field against you until its four lances are all meks. New
+ready to be hired until its four lances are all meks. New
 companies that replace a folded one start at the bottom tier. A company's
 sheet on the Merc companies report shows its tier and its repair state:
 whole, repairing, or awaiting parts.
@@ -352,10 +352,26 @@ defender's own house, the one that can get there soonest. A hired company
 travels to the world and home again the way yours do, arrives when your
 company would on the same route, and is paid by the same terms (an advance,
 a signing bonus less its share of the freight, then the monthly net while it
-is on station), all quietly: nothing reaches your log, ledger or news. A
-company that arrives too late is not hired. Its sheet on the Merc companies
-report shows where it is — on its way, on the contract's world, or home —
-and the contract it is on.
+is on station), all quietly: nothing reaches your ledger or news, and
+nothing reaches your log unless it arrives against you (below). A company
+that arrives too late is not hired. Its sheet on the Merc companies report
+shows where it is — on its way, on the contract's world, or home — and the
+contract it is on.
+
+Who you fight on a contract is whoever the other side has on the world that
+day. The companies the other side hired and that have arrived take turns,
+one a battle, in the order they arrived, each fighting with its own meks and
+crews and keeping its own damage; a company with nothing fit to field sits
+its turn out. When none has arrived, or none can field anything, you meet
+the house force or the local garrison, or the pirates on pirate work. A
+company still on its way does not fight. Your battle orders, the contract on
+the Contracts screen and the offer on the board each name the companies on
+the other side that you know of: those on the world, and those on their way
+with the day they are due once their hire is known. When a company arrives
+on the world while you hold the other side of its war, the campaign log
+says who arrived, for whom and why; it does not stop the clock. The war's
+outcome counts the strength of every company on the world for each side on
+the day it is decided, beside the house forces.
 
 Every rival company has a home world in its own house's space (a Periphery
 outfit's is a Periphery world), shown on the Merc companies report beside its
@@ -605,7 +621,10 @@ match a rival from a closed contract carries its standing forward (the
 **recurring** flag). The Operations screen shows the current rivals with their
 doctrine, status, standing, faction, and recurring tag. No player decisions in
 this increment — rivals are read-only display, groundwork for future narrative
-and negotiation hooks.
+and negotiation hooks. An enemy-side rival names one of the merc companies on
+the world against you when you accept, if any is there (the first rival the
+first to arrive, and so on), and its row shows whether that company is under
+strength; it never decides who you fight.
 
 ## Officer arcs (P4i)
 
