@@ -55,6 +55,9 @@ pub const Mods = struct {
     ratio_bonus: i32,
     /// Scenario, recon, environment, task, tempo and intervention modifiers.
     scenario_mod: i32,
+    /// The opposing line's ROE term (`enemyRoeRoll` of `Inputs.enemy_roe`):
+    /// 0 when no company line opposes, or it fights at standard.
+    enemy_roe_roll: i32 = 0,
 };
 
 /// The roll modifier of a rules of engagement (ARCH §7 withdrawal
@@ -66,6 +69,14 @@ pub fn roeRoll(roe: force.Roe) i32 {
         .standard => 0,
         .cautious => rt.cautious_roll,
     };
+}
+
+/// The opposing line's ROE as a term of the player's contact and decisive
+/// rolls (ARCHITECTURE.md §7 "The enemy line"): its own ROE roll
+/// (`roeRoll`), counted against the player's, so a company that holds makes
+/// the roll harder and one that is cautious makes it easier.
+pub fn enemyRoeRoll(roe: force.Roe) i32 {
+    return -roeRoll(roe);
 }
 
 pub const ContactBand = enum {
@@ -121,10 +132,11 @@ fn contactMomentum(band: ContactBand) i32 {
 }
 
 /// Contact: contact die + power ratio + scenario + the ROE roll in force
-/// when contact is joined, banded by margin (`tuning.battle.phases.contact`).
+/// when contact is joined + the opposing line's ROE term, banded by margin
+/// (`tuning.battle.phases.contact`).
 pub fn contactVerdict(die: u8, mods: Mods, roe: force.Roe) Contact {
     const p = tuning.battle.phases;
-    const roll = @as(i32, die) + mods.ratio_bonus + mods.scenario_mod + roeRoll(roe);
+    const roll = @as(i32, die) + mods.ratio_bonus + mods.scenario_mod + mods.enemy_roe_roll + roeRoll(roe);
     const margin = roll - p.par;
     const band = contactBand(margin);
     return .{
@@ -160,7 +172,7 @@ pub fn outcomeAt(roll: i32) autoresolve.Outcome {
 }
 
 fn decisiveRoll(die: u8, mods: Mods, roe: force.Roe, momentum: i32, lever_mod: i32) i32 {
-    return @as(i32, die) + mods.ratio_bonus + mods.scenario_mod + roeRoll(roe) + momentum + lever_mod;
+    return @as(i32, die) + mods.ratio_bonus + mods.scenario_mod + mods.enemy_roe_roll + roeRoll(roe) + momentum + lever_mod;
 }
 
 pub const Decisive = struct {
@@ -171,7 +183,8 @@ pub const Decisive = struct {
 };
 
 /// The decisive phase: decisive die + power ratio + scenario + the ROE roll
-/// in force + contact momentum + the contact-pause levers' modifier
+/// in force + the opposing line's ROE term + contact momentum + the
+/// contact-pause levers' modifier
 /// (`decisiveMod`), banded by `tuning.battle.outcome_at`. A roll that loses
 /// the fight is re-rolled once on the Edge die when a pilot in the line has
 /// Edge to spend (ARCH §7).
@@ -237,10 +250,12 @@ pub fn enemyContactHits(band: ContactBand, enemy_engaged: usize) u32 {
 }
 
 /// Hits the enemy line takes by the end of the decisive phase: the share of
-/// the verdict read from its side (`Outcome.mirror`), fought at standard ROE
-/// with no reserve (`decisiveHits`).
-pub fn enemyDecisiveHits(outcome: autoresolve.Outcome, enemy_engaged: usize) u32 {
-    return decisiveHits(outcome.mirror(), .standard, false, enemy_engaged).hits;
+/// the verdict read from its side (`Outcome.mirror`), fought under its own
+/// ROE `roe` with no reserve (`decisiveHits`), so a beaten line that holds
+/// loses more of itself and a cautious one less (ARCHITECTURE.md §7 "The
+/// enemy line").
+pub fn enemyDecisiveHits(outcome: autoresolve.Outcome, roe: force.Roe, enemy_engaged: usize) u32 {
+    return decisiveHits(outcome.mirror(), roe, false, enemy_engaged).hits;
 }
 
 pub const Pursuit = struct {
@@ -451,6 +466,7 @@ pub fn nextPhaseOdds(next: NextPhase, mods: Mods, roe: force.Roe, momentum: i32,
 
 /// What the engagement brings to its phases, fixed at engagement start.
 pub const Inputs = struct {
+    /// Its `enemy_roe_roll` is always `enemyRoeRoll(enemy_roe)`.
     mods: Mods,
     /// The rules of engagement in force when contact is joined.
     roe: force.Roe,
@@ -459,6 +475,12 @@ pub const Inputs = struct {
     /// A merc company's drawn units in the enemy line; 0 when the enemy is a
     /// faction or PER pool or the abstraction, whose losses are not hits.
     enemy_engaged: usize = 0,
+    /// The ROE the opposing company's line fights under, fixed when contact
+    /// is joined; `.standard` when no company line opposes. Its roll counts
+    /// against the player's rolls (`mods.enemy_roe_roll`) and it sets the
+    /// share of the line a lost fight costs (`enemyDecisiveHits`); the field,
+    /// recovery and morale stay the player's ROE's.
+    enemy_roe: force.Roe = .standard,
     /// A pilot in the line has Edge to spend.
     edge_available: bool,
     /// A reserve-tasked lance stands behind the line (P4e).
@@ -557,12 +579,12 @@ fn decisivePhase(in: Inputs, dice: Dice, contact: Contact, contact_hits: u32, ro
     final.held_field = held;
     final.withdrew = cautiousWithdrawal(decisive.outcome, roe);
     final.hits = so_far;
-    final.enemy_hits = @max(final.enemy_hits, enemyDecisiveHits(decisive.outcome, in.enemy_engaged));
+    final.enemy_hits = @max(final.enemy_hits, enemyDecisiveHits(decisive.outcome, in.enemy_roe, in.enemy_engaged));
     final.hit_pct = total.hit_pct;
     final.reserve_steadied = total.reserve_steadied;
     final.edge_used = decisive.edge_used;
     final.recovery_roe = roe;
-    final.push(.{ .phase = .decisive, .order = .press_on, .roe = roe, .ratio_bonus = in.mods.ratio_bonus, .scenario_mod = in.mods.scenario_mod, .roe_roll = roeRoll(roe), .momentum = contact.momentum, .lever_mod = lever_mod, .margin = decisive.margin, .hits = so_far - contact_hits });
+    final.push(.{ .phase = .decisive, .order = .press_on, .roe = roe, .ratio_bonus = in.mods.ratio_bonus, .scenario_mod = in.mods.scenario_mod, .roe_roll = roeRoll(roe), .momentum = contact.momentum, .lever_mod = lever_mod, .enemy_roe_roll = in.mods.enemy_roe_roll, .margin = decisive.margin, .hits = so_far - contact_hits });
     return .{
         .pause = .decisive,
         .margin = decisive.margin,
@@ -615,8 +637,11 @@ pub const Course = union(enum) {
 /// of what it brings, its fixed dice and the orders. Returns the pause the
 /// last order reached, or the finished verdict; `error.IllegalOrder` when an
 /// order is not legal where it is given (`legalOrders`), and a lever's own
-/// refusal when `leverAllowed` refuses it. The levers consume no die.
+/// refusal when `leverAllowed` refuses it. The levers consume no die. The
+/// contact and decisive records carry the opposing line's ROE term; every
+/// other phase carries none.
 pub fn run(in: Inputs, dice: Dice, orders: []const Order) LeverError!Course {
+    std.debug.assert(in.mods.enemy_roe_roll == enemyRoeRoll(in.enemy_roe));
     if (orders.len == 0 or !orderLegal(null, false, orders[0])) return error.IllegalOrder;
     const contact = contactVerdict(dice.contact, in.mods, in.roe);
     const contact_hits = lineHits(in.engaged, contact.hit_pct);
@@ -632,7 +657,7 @@ pub fn run(in: Inputs, dice: Dice, orders: []const Order) LeverError!Course {
         .recovery_roe = in.roe,
         .enemy_hits = enemyContactHits(contact.band, in.enemy_engaged),
     };
-    final.push(.{ .phase = .contact, .order = .engage, .roe = in.roe, .ratio_bonus = in.mods.ratio_bonus, .scenario_mod = in.mods.scenario_mod, .roe_roll = roeRoll(in.roe), .margin = contact.margin, .hits = contact_hits });
+    final.push(.{ .phase = .contact, .order = .engage, .roe = in.roe, .ratio_bonus = in.mods.ratio_bonus, .scenario_mod = in.mods.scenario_mod, .roe_roll = roeRoll(in.roe), .enemy_roe_roll = in.mods.enemy_roe_roll, .margin = contact.margin, .hits = contact_hits });
 
     const pause = try contactPause(in, orders);
     const given = orders[1..pause.end];
@@ -754,18 +779,23 @@ pub fn recordConsistent(record: *const phase_mod.BattleInProgress) bool {
 /// report's. The levers are each pulled once at their owners' cost and
 /// modifier (`leversConsistent`), and the decisive phase's lever modifier is
 /// their sum; a withdrawal after contact may carry levers that added
-/// nothing. Only a concession or a forfeit fights no phase
-/// (`unfoughtConsistent`), and it pulls no lever. The loader refuses
-/// anything else (rule 47).
+/// nothing. The contact and decisive phases carry the opposing line's ROE
+/// term (`enemyRoeRoll` of the report's `opposing_roe`), counted in their
+/// margins; every other phase carries none; and only a company met fights
+/// under an ROE other than standard. Only a concession or a forfeit fights
+/// no phase (`unfoughtConsistent`), and it pulls no lever. The loader
+/// refuses anything else (rule 47).
 pub fn reportPhasesConsistent(report: *const battle_report.BattleReport) bool {
     const phases = report.phases;
     if (phases.len == 0) return report.levers.len == 0 and unfoughtConsistent(report);
     if (report.conceded) return false;
+    if (report.opposing_roe != .standard and report.opposing_company == .none) return false;
     if (!leversConsistent(report.levers)) return false;
+    const enemy_term = enemyRoeRoll(report.opposing_roe);
     const contact = phases[0];
     if (contact.phase != .contact or contact.order != .engage) return false;
-    if (contact.roe_roll != roeRoll(contact.roe) or contact.momentum != 0 or contact.lever_mod != 0) return false;
-    if (!marginFeasible(contact.margin, &.{ contact.ratio_bonus, contact.scenario_mod, contact.roe_roll })) return false;
+    if (contact.roe_roll != roeRoll(contact.roe) or contact.momentum != 0 or contact.lever_mod != 0 or contact.enemy_roe_roll != enemy_term) return false;
+    if (!marginFeasible(contact.margin, &.{ contact.ratio_bonus, contact.scenario_mod, contact.roe_roll, contact.enemy_roe_roll })) return false;
     var hits: u64 = contact.hits;
     switch (phases.len) {
         2 => {
@@ -776,14 +806,14 @@ pub fn reportPhasesConsistent(report: *const battle_report.BattleReport) bool {
         3 => {
             const d = phases[1];
             const last = phases[2];
-            if (d.phase != .decisive or d.order != .press_on or d.roe_roll != roeRoll(d.roe)) return false;
+            if (d.phase != .decisive or d.order != .press_on or d.roe_roll != roeRoll(d.roe) or d.enemy_roe_roll != enemy_term) return false;
             if (d.ratio_bonus != contact.ratio_bonus or d.scenario_mod != contact.scenario_mod) return false;
             if (d.momentum != contactMomentum(contactBand(contact.margin))) return false;
             var lever_sum: i64 = 0;
             for (report.levers) |l| lever_sum += l.roll_mod;
             if (d.lever_mod != lever_sum) return false;
             // The decisive die or, after a losing roll, the Edge die.
-            if (!marginFeasible(d.margin, &.{ d.ratio_bonus, d.scenario_mod, d.roe_roll, d.momentum, d.lever_mod })) return false;
+            if (!marginFeasible(d.margin, &.{ d.ratio_bonus, d.scenario_mod, d.roe_roll, d.enemy_roe_roll, d.momentum, d.lever_mod })) return false;
             const roll = std.math.cast(i32, @as(i64, d.margin) + tuning.battle.phases.par) orelse return false;
             const outcome = outcomeAt(roll);
             const held = heldField(outcome, d.roe);
@@ -812,10 +842,11 @@ fn leversConsistent(levers: []const battle_report.BattleLever) bool {
 /// A report with no fought phase is a concession or a forfeit as
 /// `battle.concede` and `battle.forfeit` write it: a conceded defeat on a
 /// lost field, or a bloodless victory on a held one; no power was measured,
-/// and the fight cost and earned nothing.
+/// no opposing line fought under an ROE of its own, and the fight cost and
+/// earned nothing.
 fn unfoughtConsistent(r: *const battle_report.BattleReport) bool {
     const verdict = if (r.conceded) r.outcome == .defeat and !r.held_field else r.outcome == .victory and r.held_field;
-    return verdict and !r.withdrew and r.player_power == 0 and r.enemy_power == 0 and
+    return verdict and !r.withdrew and r.opposing_roe == .standard and r.player_power == 0 and r.enemy_power == 0 and
         r.hits_taken == 0 and r.destroyed == 0 and r.wounded == 0 and r.kia == 0 and
         r.lost_hulls == 0 and r.missing == 0 and r.hulls.len == 0 and r.battle_loss_comp == 0 and
         r.enemy_destroyed_bv == 0 and r.kills_credited == 0 and r.prisoners == 0;
@@ -976,11 +1007,21 @@ test "the enemy line takes the mirrored contact and decisive hits, and the playe
     try std.testing.expectEqual(lineHits(10, p.contact.lost_hit_pct), enemyContactHits(.won, 10));
     try std.testing.expectEqual(lineHits(10, p.contact.even_hit_pct), enemyContactHits(.even, 10));
     try std.testing.expectEqual(lineHits(10, p.contact.won_hit_pct), enemyContactHits(.lost, 10));
-    // A player's decisive victory is the enemy's rout at standard ROE, no reserve.
-    try std.testing.expectEqual(decisiveHits(.rout, .standard, false, 8).hits, enemyDecisiveHits(.decisive_victory, 8));
-    try std.testing.expectEqual(decisiveHits(.decisive_victory, .standard, false, 8).hits, enemyDecisiveHits(.rout, 8));
-    // An empty enemy line takes nothing, not the one-hit floor.
-    try std.testing.expectEqual(@as(u32, 0), enemyDecisiveHits(.decisive_victory, 0));
+    // A player's decisive victory is the enemy's rout under its own ROE, no
+    // reserve: a beaten line that holds loses more of itself, a cautious one
+    // less; a draw or a win costs it the same under every ROE.
+    for (std.enums.values(force.Roe)) |roe| {
+        for (std.enums.values(autoresolve.Outcome)) |outcome| {
+            try std.testing.expectEqual(decisiveHits(outcome.mirror(), roe, false, 8).hits, enemyDecisiveHits(outcome, roe, 8));
+            if (!outcome.mirror().isLoss()) try std.testing.expectEqual(enemyDecisiveHits(outcome, .standard, 8), enemyDecisiveHits(outcome, roe, 8));
+        }
+        // An empty enemy line takes nothing, not the one-hit floor.
+        try std.testing.expectEqual(@as(u32, 0), enemyDecisiveHits(.decisive_victory, roe, 0));
+    }
+    try std.testing.expect(enemyDecisiveHits(.decisive_victory, .hold, 20) > enemyDecisiveHits(.decisive_victory, .standard, 20));
+    try std.testing.expect(enemyDecisiveHits(.decisive_victory, .cautious, 20) < enemyDecisiveHits(.decisive_victory, .standard, 20));
+    try std.testing.expect(enemyDecisiveHits(.victory, .hold, 20) > enemyDecisiveHits(.victory, .standard, 20));
+    try std.testing.expect(enemyDecisiveHits(.victory, .cautious, 20) < enemyDecisiveHits(.victory, .standard, 20));
 
     var in = test_inputs;
     in.enemy_engaged = 8;
@@ -993,7 +1034,7 @@ test "the enemy line takes the mirrored contact and decisive hits, and the playe
         const band = contactVerdict(dice.contact, test_mods, .standard).band;
         // The larger of the enemy's contact and decisive hits; consolidating
         // or withdrawing after the decisive phase adds none.
-        try std.testing.expectEqual(@max(enemyContactHits(band, 8), enemyDecisiveHits(done.outcome, 8)), done.enemy_hits);
+        try std.testing.expectEqual(@max(enemyContactHits(band, 8), enemyDecisiveHits(done.outcome, .standard, 8)), done.enemy_hits);
         seen.insert(done.outcome);
         // Without an enemy line the course is the same for the player and
         // hits no enemy.
@@ -1011,6 +1052,72 @@ test "the enemy line takes the mirrored contact and decisive hits, and the playe
         }
     };
     try std.testing.expectEqual(std.enums.values(autoresolve.Outcome).len, seen.count());
+}
+
+/// `in` with an opposing company line of `enemy_engaged` units fighting
+/// under `roe`, its term in the mods.
+fn opposedForTest(in: Inputs, roe: force.Roe, enemy_engaged: usize) Inputs {
+    var out = in;
+    out.enemy_roe = roe;
+    out.enemy_engaged = enemy_engaged;
+    out.mods.enemy_roe_roll = enemyRoeRoll(roe);
+    return out;
+}
+
+test "the opposing line's ROE is a plain shift of the player's rolls and odds, recorded on the contact and decisive phases only, and sets its own losses" {
+    // ARCHITECTURE.md §7 "The enemy line"; docs/p5d-conflict-world-design.md
+    // decision W1.
+    try std.testing.expectEqual(-roeRoll(.hold), enemyRoeRoll(.hold));
+    try std.testing.expectEqual(@as(i32, 0), enemyRoeRoll(.standard));
+    try std.testing.expectEqual(-roeRoll(.cautious), enemyRoeRoll(.cautious));
+    try std.testing.expect(enemyRoeRoll(.hold) < 0 and enemyRoeRoll(.cautious) > 0);
+    for (std.enums.values(force.Roe)) |enemy| {
+        const term = enemyRoeRoll(enemy);
+        const with: Mods = .{ .ratio_bonus = 1, .scenario_mod = -1, .enemy_roe_roll = term };
+        const moved: Mods = .{ .ratio_bonus = 1 + term, .scenario_mod = -1 };
+        for (2..13) |die| for (std.enums.values(force.Roe)) |roe| {
+            try std.testing.expectEqualDeep(contactVerdict(@intCast(die), moved, roe), contactVerdict(@intCast(die), with, roe));
+            const dice: Dice = .{ .contact = 7, .decisive = @intCast(die), .edge = 12, .pursuit = 7 };
+            for ([_]bool{ false, true }) |edge| try std.testing.expectEqualDeep(decisiveVerdict(dice, moved, roe, 1, 2, edge), decisiveVerdict(dice, with, roe, 1, 2, edge));
+        };
+        for ([_]bool{ false, true }) |edge| try std.testing.expectEqualDeep(nextPhaseOdds(.decisive, moved, .standard, 1, 0, edge), nextPhaseOdds(.decisive, with, .standard, 1, 0, edge));
+    }
+    // A company that holds makes the player's roll harder, a cautious one easier.
+    const hold_odds = nextPhaseOdds(.decisive, .{ .ratio_bonus = 0, .scenario_mod = 0, .enemy_roe_roll = enemyRoeRoll(.hold) }, .standard, 0, 0, false);
+    const cautious_odds = nextPhaseOdds(.decisive, .{ .ratio_bonus = 0, .scenario_mod = 0, .enemy_roe_roll = enemyRoeRoll(.cautious) }, .standard, 0, 0, false);
+    const rout = @intFromEnum(autoresolve.Outcome.rout);
+    try std.testing.expect(hold_odds.counts[rout] > nextPhaseOdds(.decisive, test_mods, .standard, 0, 0, false).counts[rout]);
+    try std.testing.expect(cautious_odds.counts[rout] < nextPhaseOdds(.decisive, test_mods, .standard, 0, 0, false).counts[rout]);
+
+    // Consumer: every course records the term on its contact and decisive
+    // phases and on no other; the contact pause shows the shifted odds; and
+    // the enemy's hits are its own ROE's share.
+    var checked = std.EnumSet(force.Roe).initEmpty();
+    for (std.enums.values(force.Roe)) |enemy| for (2..13) |die| {
+        const in = opposedForTest(test_inputs, enemy, 8);
+        const dice: Dice = .{ .contact = @intCast(die), .decisive = @intCast(die), .edge = 7, .pursuit = @intCast(14 - die) };
+        const paused = (try run(in, dice, &.{.engage})).paused;
+        try std.testing.expectEqualDeep(nextPhaseOdds(.decisive, in.mods, .standard, paused.momentum, 0, false), paused.odds);
+        try std.testing.expectEqual(contactVerdict(dice.contact, in.mods, .standard).margin, paused.margin);
+        const withdrawn = (try run(in, dice, &.{ .engage, .withdraw })).finished;
+        try std.testing.expectEqual(enemyRoeRoll(enemy), withdrawn.phases()[0].enemy_roe_roll);
+        try std.testing.expectEqual(@as(i32, 0), withdrawn.phases()[1].enemy_roe_roll);
+        const decisive = (try run(in, dice, &.{ .engage, .press_on })).paused;
+        const terminals: []const Order = if (decisive.held_field) &.{ .pursue, .consolidate } else &.{ .cover_recovery, .withdraw };
+        for (terminals) |last| {
+            const done = (try run(in, dice, &.{ .engage, .press_on, last })).finished;
+            try std.testing.expectEqual(enemyRoeRoll(enemy), done.phases()[0].enemy_roe_roll);
+            try std.testing.expectEqual(enemyRoeRoll(enemy), done.phases()[1].enemy_roe_roll);
+            try std.testing.expectEqual(@as(i32, 0), done.phases()[2].enemy_roe_roll);
+            const band = contactVerdict(dice.contact, in.mods, .standard).band;
+            const bonus = if (last == .pursue) extraHits(8, pursuitVerdict(dice.pursuit).enemy_loss_bonus_pct) else 0;
+            try std.testing.expectEqual(@max(enemyContactHits(band, 8), enemyDecisiveHits(done.outcome, enemy, 8)) + bonus, done.enemy_hits);
+            // The field stays the player's ROE's: the same verdict at standard ROE.
+            try std.testing.expectEqual(heldField(done.outcome, .standard), done.held_field);
+        }
+        checked.insert(enemy);
+    };
+    try std.testing.expectEqual(@as(usize, 3), checked.count());
 }
 
 test "a pursuit that runs the enemy down hits its loss bonus's share of the enemy line; a repulsed one adds nothing" {
@@ -1449,6 +1556,79 @@ test "reportPhasesConsistent accepts every course run finishes and refuses a tru
     try std.testing.expect(!reportPhasesConsistent(&forged));
     @memcpy(&phases, good.phases);
     try std.testing.expect(reportPhasesConsistent(&forged));
+}
+
+/// `reportForTest` of a course fought against a merc company whose line
+/// fought under `roe`.
+fn opposedReportForTest(final: *const Final, roe: force.Roe) battle_report.BattleReport {
+    var r = reportForTest(final);
+    r.opposing_company = @enumFromInt(1);
+    r.opposing_name = "Hale's Lancers";
+    r.opposing_roe = roe;
+    return r;
+}
+
+test "reportPhasesConsistent accepts the opposing line's ROE a course records and refuses a term, an ROE or a margin that does not agree" {
+    // Rule 47; ARCHITECTURE.md §7 "The enemy line".
+    var finished: usize = 0;
+    for (std.enums.values(force.Roe)) |enemy| for (2..13) |die| {
+        const in = opposedForTest(test_inputs, enemy, 8);
+        const dice: Dice = .{ .contact = @intCast(die), .decisive = @intCast(die), .edge = 7, .pursuit = @intCast(14 - die) };
+        for ([_][]const Order{ &.{ .engage, .withdraw }, &.{ .engage, .press_on, .consolidate }, &.{ .engage, .press_on, .withdraw }, &.{ .engage, .press_on, .pursue }, &.{ .engage, .press_on, .cover_recovery } }) |orders| {
+            const course = run(in, dice, orders) catch continue;
+            const good = opposedReportForTest(&course.finished, enemy);
+            try std.testing.expect(reportPhasesConsistent(&good));
+            finished += 1;
+            // Another ROE than the one its phases carry.
+            for (std.enums.values(force.Roe)) |other| if (other != enemy) {
+                var forged = good;
+                forged.opposing_roe = other;
+                try std.testing.expect(!reportPhasesConsistent(&forged));
+            };
+            var phases: [max_phases]PhaseRecord = undefined;
+            var forged = good;
+            forged.phases = phases[0..good.phases.len];
+            // A term on the phase after contact or the decisive one, or none
+            // where one is due.
+            for (0..good.phases.len) |k| {
+                @memcpy(phases[0..good.phases.len], good.phases);
+                phases[k].enemy_roe_roll = if (phases[k].enemy_roe_roll == 0) 1 else 0;
+                try std.testing.expect(!reportPhasesConsistent(&forged));
+            }
+            // Only a company met fights under an ROE other than standard.
+            if (enemy != .standard) {
+                var unmet = good;
+                unmet.opposing_company = .none;
+                unmet.opposing_name = "";
+                try std.testing.expect(!reportPhasesConsistent(&unmet));
+            }
+        }
+    };
+    try std.testing.expect(finished > 0);
+    // A margin no 2d6 earns once the term is counted: a cautious company's
+    // course on the highest dice, rewritten as a holding company's with
+    // every term agreeing.
+    const top: Dice = .{ .contact = rng_mod.roll2d6_max, .decisive = rng_mod.roll2d6_max, .edge = 7, .pursuit = 7 };
+    const cautious = (try run(opposedForTest(test_inputs, .cautious, 8), top, &.{ .engage, .press_on, .consolidate })).finished;
+    const good = opposedReportForTest(&cautious, .cautious);
+    try std.testing.expect(reportPhasesConsistent(&good));
+    var phases: [max_phases]PhaseRecord = undefined;
+    @memcpy(&phases, good.phases);
+    var forged = good;
+    forged.phases = &phases;
+    forged.opposing_roe = .hold;
+    phases[0].enemy_roe_roll = enemyRoeRoll(.hold);
+    phases[1].enemy_roe_roll = enemyRoeRoll(.hold);
+    try std.testing.expect(!reportPhasesConsistent(&forged));
+    // A concession or a forfeit fights no line: standard only.
+    for ([_]bool{ true, false }) |conceded| {
+        var unfought = unfoughtForTest(conceded);
+        unfought.opposing_company = @enumFromInt(1);
+        unfought.opposing_name = "Hale's Lancers";
+        try std.testing.expect(reportPhasesConsistent(&unfought));
+        unfought.opposing_roe = .hold;
+        try std.testing.expect(!reportPhasesConsistent(&unfought));
+    }
 }
 
 /// A report with no phases, as `battle.concede` (conceded) or

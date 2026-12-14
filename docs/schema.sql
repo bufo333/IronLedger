@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 90, the current store and campaign format. Schema
+-- Matches schema_version 91, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88 or v89 store reaches 90 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89 or v90 store reaches 91 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -20,10 +20,12 @@
 -- root company force, its hire, v87 → v88 rebuilds `merc_company` without
 -- `understrength_since`, v88 → v89 rebuilds `merc_company` with
 -- `band_since_day`, each company's its founding day, v89 → v90 adds the
--- company and rival met to `battle_report`, each report meeting none; see
--- each at its table). Older and newer formats are refused before persistent
--- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 90.
+-- company and rival met to `battle_report`, each report meeting none, v90 →
+-- v91 adds the opposing line's ROE to `battle_report` and
+-- `battle_in_progress` and its term to `battle_report_phase`, every v90 line
+-- at standard; see each at its table). Older and newer formats are refused
+-- before persistent mutation under docs/engineering-contract.md rule 51;
+-- only empty stores initialize schema 91.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -92,7 +94,7 @@ CREATE TABLE campaign (
     commander       TEXT,
     day             INTEGER NOT NULL,                -- day_index at save
     date            TEXT    NOT NULL,                -- in-game date at save
-    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 90 (a v71–v89 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
+    schema_version  INTEGER NOT NULL CHECK (schema_version > 0), -- must be 91 (a v71–v90 store's campaigns are migrated with it); older/newer versions are refused before load or overwrite
     save_seq        INTEGER NOT NULL,                -- store-wide save counter, orders "most recent"
     player_id       INTEGER NOT NULL DEFAULT 0       -- -> player.id; 0 = none
 );
@@ -829,6 +831,13 @@ CREATE TABLE event_memory (
 -- COLUMN), every row keeping its ord, each report taking the no-meeting
 -- value: a v89 report recorded no opposing company. The source check
 -- refuses a store already holding one of them as CorruptStore.
+-- Migration v90 → v91 (`migrateV90ToV91`; ARCHITECTURE.md §7 "The enemy
+-- line"; docs/p5d-conflict-world-design.md decisions W1–W3): opposing_roe
+-- here, battle_report_phase.enemy_roe_roll and battle_in_progress.opposing_roe
+-- are added in place (ALTER TABLE … ADD COLUMN), every row keeping its ord,
+-- each taking standard or 0: every v90 opposing line fought at standard ROE.
+-- The source check refuses a store already holding one of them as
+-- CorruptStore.
 CREATE TABLE battle_report (
     cid             INTEGER NOT NULL,
     ord             INTEGER NOT NULL,
@@ -896,6 +905,7 @@ CREATE TABLE battle_report (
     rival           INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rival)='integer' AND rival BETWEEN 0 AND 4294967295 AND (rival = 0 OR opposing_company <> 0)), -- -> rival.id met (rivals.opposingRival); 0 = none (v90)
     rival_name      TEXT NOT NULL DEFAULT '' CHECK (typeof(rival_name)='text' AND (rival_name = '') = (rival = 0)), -- the rival's unit name captured at resolution; markup-safe (v90)
     rival_standing_delta INTEGER NOT NULL DEFAULT 0 CHECK (typeof(rival_standing_delta)='integer' AND rival_standing_delta BETWEEN -32768 AND 32767 AND (rival_standing_delta = 0 OR rival <> 0)), -- standing change applied to the rival (rivals.engagementRivalStandingDelta), before the clamp (v90)
+    opposing_roe    TEXT NOT NULL DEFAULT 'standard' CHECK (typeof(opposing_roe)='text' AND opposing_roe IN ('hold','standard','cautious') AND (opposing_roe = 'standard' OR (opposing_company <> 0 AND phase_count > 0))), -- force.Roe the opposing company's line fought under (battle.effectiveRoe of the company met); standard with no company line or no fought phase (v91)
     UNIQUE (cid, ord),
     UNIQUE (cid, id),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
@@ -1068,6 +1078,7 @@ CREATE TABLE battle_report_phase (
     lever_mod       INTEGER NOT NULL CHECK (typeof(lever_mod)='integer' AND lever_mod BETWEEN -2147483648 AND 2147483647), -- P5b.2: the contact-pause levers' decisive-roll modifier (the sum of the report's levers); 0 in every other phase
     margin          INTEGER NOT NULL CHECK (typeof(margin)='integer' AND margin BETWEEN -2147483648 AND 2147483647), -- roll less tuning.battle.phases.par
     hits            INTEGER NOT NULL CHECK (typeof(hits)='integer' AND hits BETWEEN 0 AND 4294967295), -- hits the phase added
+    enemy_roe_roll  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(enemy_roe_roll)='integer' AND enemy_roe_roll BETWEEN -2147483648 AND 2147483647), -- the opposing line's ROE term (battle_phases.enemyRoeRoll of battle_report.opposing_roe) on the contact and decisive phases; 0 on every other phase (v91)
     PRIMARY KEY (cid, report_ord, ord),
     CHECK ((order_roe IS NULL) = (order_kind != 'roe')),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
@@ -1101,6 +1112,7 @@ CREATE TABLE battle_in_progress (
     contract_id     INTEGER NOT NULL CHECK (typeof(contract_id)='integer' AND contract_id BETWEEN 1 AND 4294967295), -- -> contract.id
     phase           TEXT    NOT NULL CHECK (phase IN ('contact','decisive')), -- the pause reached (domain/battle_phase.zig Pause)
     orders          INTEGER NOT NULL CHECK (typeof(orders)='integer' AND orders >= 1), -- exact battle_in_progress_order row count; completeness check, not state
+    opposing_roe    TEXT NOT NULL DEFAULT 'standard' CHECK (typeof(opposing_roe)='text' AND opposing_roe IN ('hold','standard','cautious')), -- force.Roe the opposing line joined contact under, which every later order and replay fights; the loader accepts standard or the company met's (battle.validateInProgress) (v91)
     PRIMARY KEY (cid, contract_id),
     UNIQUE (cid, ord),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED

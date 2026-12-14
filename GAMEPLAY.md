@@ -443,7 +443,14 @@ offer (the board says what the intel can read, `candidates` gives each
 company's odds), and it does not shrink as your company wears down. A
 company's **rules of engagement** decide how it takes a turning fight:
 hold the ground for a better roll and heavier losses, or pull back early
-and give up the field on a draw. Vehicles fight on their crews' vehicle
+and give up the field on a draw. A rival merc company you meet fights by its
+doctrine the same way: an aggressive or honorable company holds its ground,
+making your rolls harder and losing more of its line when it is beaten; a
+cautious or opportunist one pulls back, making them easier and losing less;
+an attritional one fights at standard; its employer's integrated command
+makes it hold. Whether you hold the field stays your orders' call. The
+after-action names the company's rules of engagement when they are not
+standard, and each rolled phase the enemy's term. Vehicles fight on their crews' vehicle
 gunnery and driving, not on MechWarrior skills. A company with nothing
 fit to field concedes the engagement: a defeat, scored and reported like
 any other, and its after-action report holds the turn until read. It
@@ -637,7 +644,9 @@ with standing ≤ −40 is **hostile**; ≥ +40 is **allied**; between is **acti
 When a new contract is accepted, any rival whose archetype key and faction key
 match a rival from a closed contract carries its standing forward (the
 **recurring** flag). The Operations screen shows the current rivals with their
-doctrine, status, standing, faction, and recurring tag. No player decisions in
+doctrine, status, standing, faction, and recurring tag. A merc company's
+doctrine also sets the rules of engagement its line fights under when you
+meet it. No player decisions in
 this increment — rivals are read-only display, groundwork for future narrative
 and negotiation hooks. An enemy-side rival names one of the merc companies on
 the world against you when you accept, if any is there (the first rival the

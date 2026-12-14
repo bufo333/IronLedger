@@ -905,11 +905,13 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   (`battle.enemyLosses`), the player's hits, recovery, salvage and
   prisoners follow in that order. An earlier phase is never re-rolled.
 - **Contact** (`contactVerdict`): contact die + ratio + conditions + the ROE
-  roll in force; its margin over `tuning.battle.phases.par` bands into won,
+  roll in force + the opposing line's ROE term (§7 "The enemy line"); its
+  margin over `tuning.battle.phases.par` bands into won,
   even or lost, which sets the contact hits (a share of the line) and the
   momentum carried into the decisive roll.
 - **Decisive** (`decisiveVerdict`, `decisiveHits`): decisive die + ratio +
-  conditions + the ROE roll in force + momentum + the contact-pause levers'
+  conditions + the ROE roll in force + the opposing line's ROE term +
+  momentum + the contact-pause levers'
   modifier (`decisiveMod`), banded by `outcome_at`; a losing roll is
   re-rolled on the Edge die when a pilot can spend Edge. The line takes the
   larger of the contact hits and the outcome's share (`hit_pct`, ROE, and
@@ -963,10 +965,29 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   (`Final.enemy_hits`): the contact band mirrored (`ContactBand.mirror`: a
   contact the player won is one the enemy lost), the larger of that and the
   decisive share of the outcome mirrored (`Outcome.mirror`: decisive
-  victory ↔ rout, victory ↔ defeat, a draw a draw), the enemy fighting at
-  standard ROE with no reserve, and a pursuit that runs it down adds its
-  enemy-loss bonus as that share of the enemy line in extra hits.
-  Consolidating, covering or withdrawing adds none. The hits land through
+  victory ↔ rout, victory ↔ defeat, a draw a draw), the enemy fighting
+  under its own ROE with no reserve (`battle_phases.enemyDecisiveHits`), and
+  a pursuit that runs it down adds its enemy-loss bonus as that share of the
+  enemy line in extra hits. Consolidating, covering or withdrawing adds
+  none. The company met fights under the rules of engagement its doctrine
+  picks (`rivals.mercCompanyStandingRoe`: aggressive and honorable hold,
+  attritional standard, cautious and opportunist cautious), and integrated
+  command on the contract it runs forces hold: the one `battle.effectiveRoe`
+  every outfit uses, never its force's stored `roe`. That ROE is fixed when
+  contact is joined, before the phase dice, and fights through the player's
+  own ROE rules: its ROE roll counts against the player's contact and
+  decisive rolls (`battle_phases.enemyRoeRoll` = −`roeRoll`, held in `Mods`,
+  so the pause odds are exact), and a lost fight costs its line that ROE's
+  share (`decisiveHits` of the mirrored outcome), so a beaten line that
+  holds loses more of itself and a cautious one less. The field, recovery
+  and morale stay the player's rule (`heldField`, `cautiousWithdrawal` read
+  the player's ROE only). A faction, PER or abstraction opposition, a
+  forfeit and a concession have no company line: no term, read at standard.
+  The report records the line's ROE (`BattleReport.opposing_roe`) and each
+  rolled phase its term (`PhaseRecord.enemy_roe_roll`); the AAR headline and
+  the after-action sheet name a company's ROE other than standard, and each
+  rolled phase line its term (docs/p5d-conflict-world-design.md decisions
+  W1–W3). The hits land through
   the player's own per-hit rules (`battle.applyHits`) on the drawn units'
   armour and slots; the destroyed ones are the enemy's losses (destroyed
   BV, and on a field the player holds its salvage candidates, struck off).
@@ -1049,9 +1070,13 @@ and changes only the decisive phase (`Order.commit_reserve`,
   nothing. Unattended and decision-started engagements give no levers.
 
 The battle record (`GameState.battles_in_progress`, at most one) keeps the
-contract, the pause and each order with the report it reached; it holds no
-RNG state and no input snapshot. Each order replays the engagement from
-live state in a discarded workspace; only the order that ends the battle
+contract, the pause, the ROE the opposing line joined contact under
+(`BattleInProgress.opposing_roe`) and each order with the report it reached;
+it holds no RNG state and no other input snapshot. Each order replays the
+engagement from live state in a discarded workspace, the opposing line under
+the recorded ROE, never a re-derived one (a record may hold standard, the
+value every battle saved before schema v91 joined contact under, or the
+company met's own ROE; anything else is `CorruptSave`); only the order that ends the battle
 publishes it through the isolated `Engagement` workspace with its next
 schedule, then removes the record. Concession and forfeit finish on the
 first order as one-step battles. The AAR and the campaign log name each
@@ -2113,7 +2138,8 @@ deleted one, is `NoSuchCampaign`; a first save takes its `campaign_id`
 only after COMMIT.
 
 **A battle in progress is saved** (schema 65): `battle_in_progress` (the
-contract and its pause) and `battle_in_progress_order` (each order, with the
+contract and its pause, and from schema 91 the ROE its opposing line joined
+contact under) and `battle_in_progress_order` (each order, with the
 intervention an `intervene` order calls, and the pause report it reached:
 odds, lever modifier, reserve commitment and capacity spent included), each
 report's fought phases in `battle_report_phase` (the decisive phase's
@@ -2139,8 +2165,9 @@ power, losses, kills, prisoners, hits or levers; and a reserve commitment on
 a non-combat operation. Once the campaign is loaded,
 `battle.validateInProgress` replays every prefix of the orders from live
 state and requires exactly the pause stored for it, with the engagement
-due, nothing else holding the turn, no ROE order the employer reserves and
-every lever still allowed (`leverAllowed`).
+due, nothing else holding the turn, no ROE order the employer reserves,
+the opposing ROE standard or the company met's, and every lever still
+allowed (`leverAllowed`).
 A forged pause is refused, never repaired. Saving mid-battle, loading and
 finishing gives the same digest as finishing without the save.
 
@@ -2193,14 +2220,15 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89 and v89 → v90; a v72
-store the last eighteen; a v73 store the last seventeen; a v74 store the
-last sixteen; a v75 store the last fifteen; a v76 store the last fourteen;
-a v77 store the last thirteen; a v78 store the last twelve; a v79 store the
-last eleven; a v80 store the last ten; a v81 store the last nine; a v82
-store the last eight; a v83 store the last seven; a v84 store the last six;
-a v85 store the last five; a v86 store the last four; a v87 store the last
-three; a v88 store the last two; a v89 store only v89 → v90. The
+v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90 and v90 →
+v91; a v72 store the last nineteen; a v73 store the last eighteen; a v74
+store the last seventeen; a v75 store the last sixteen; a v76 store the
+last fifteen; a v77 store the last fourteen; a v78 store the last thirteen;
+a v79 store the last twelve; a v80 store the last eleven; a v81 store the
+last ten; a v82 store the last nine; a v83 store the last eight; a v84 store
+the last seven; a v85 store the last six; a v86 store the last five; a v87
+store the last four; a v88 store the last three; a v89 store the last two; a
+v90 store only v90 → v91. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2237,9 +2265,12 @@ v81's plus `merc_company_hq` and its `cid` index, `ddl_v83` is v82's with
 its index (v85's to v87's tables and indexes too, which change rows only),
 `ddl_v88` is v84's with `merc_company` in its v88 definition (v83's
 without `understrength_since`), `ddl_v89` is v88's with `merc_company` in
-its v89 definition (v88's with `band_since_day`), and the current `ddl`
-(`ddl_v90`) is v89's with `battle_report` in its v90 definition (v89's with
-the company and rival met) and the current `index_ddl` is v84's unchanged.
+its v89 definition (v88's with `band_since_day`), `ddl_v90` is v89's with
+`battle_report` in its v90 definition (v89's with the company and rival
+met), and the current `ddl` (`ddl_v91`) is v90's with `battle_report`,
+`battle_report_phase` and `battle_in_progress` in their v91 definitions
+(each v90's with its column of the opposing line's ROE before its keys) and
+the current `index_ddl` is v84's unchanged.
 
 - **v71 → v72** (`migrateV71ToV72`). The source check: every v71 table and
   column (the frozen v71 `personage` definition, every other table as v72
@@ -2470,9 +2501,33 @@ the company and rival met) and the current `index_ddl` is v84's unchanged.
   a captured name set without its id or an id without its name, a rival
   with no company, a change with no rival, and a name that is not
   markup-safe (`validateReportMet`); the schema checks the same relations.
+- **v90 → v91** (`migrateV90ToV91`; §7 "The enemy line";
+  docs/p5d-conflict-world-design.md decisions W1–W3). `battle_report` gains
+  `opposing_roe`, the ROE the opposing company's line fought under;
+  `battle_report_phase` gains `enemy_roe_roll`, a rolled phase's enemy ROE
+  term; and `battle_in_progress` gains `opposing_roe`, the ROE the opposing
+  line joined contact under (`battle_v91_columns`), each added in place by
+  `ALTER TABLE … ADD COLUMN` with its default, so every report keeps its
+  `ord` and each migrated table is the table a new store creates. Every v90
+  opposing line fought at standard ROE, with no term in any roll and
+  standard's share of its line lost, so the reconstruction is exact: every
+  report standard, every phase 0 and every battle in progress standard,
+  which that battle then finishes under even against a company whose
+  doctrine now picks another ROE. The source check: every v90 table, column
+  and index (`ddl_v90`, `index_ddl_v84`), none of the v91 columns already
+  present, and only v90 campaigns. It sets every campaign and the store to
+  91; it reads no seed and draws nothing, and no other value, id, counter or
+  stream changes. The loader refuses, as `CorruptSave`, an unknown ROE tag,
+  a term not stored as an integer or outside `i32`, a non-standard report
+  ROE with no company or no fought phase, a rolled phase whose term is not
+  `enemyRoeRoll` of the report's ROE, an unrolled phase with a term, a
+  margin no 2d6 earns with the term counted
+  (`battle_phases.reportPhasesConsistent`), and a battle in progress whose
+  ROE is neither standard nor the company met's (`battle.validateInProgress`);
+  the schema checks the tags, the integer and the report relation.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v90 — for a campaign with merc companies migrated from before v79, the
+at v91 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and

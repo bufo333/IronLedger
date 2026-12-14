@@ -360,11 +360,20 @@ A package has one primary invariant or subsystem outcome.
   (`rivals.adjustRival`); the battle orders and active contract name
   the rival beside its company; schema v90 with its v89 → v90
   migration.
+- [x] P5d.5c doctrine-based withdrawal: a merc company the player
+  meets fights under the ROE its doctrine picks
+  (`rivals.mercCompanyStandingRoe`; aggressive and honorable hold,
+  attritional standard, cautious and opportunist cautious), its
+  employer's integrated command forcing hold, through the player's ROE
+  rules (`battle.effectiveRoe`): its roll counts against yours and a
+  lost fight costs its line the ROE's share; the AAR and the
+  after-action sheet name it; schema v91 with its v90 → v91
+  migration.
 - [ ] P5d.5 NPC contract and battle parity, minus the opposition route
-  met by P5d.1k, the unable-to-field rule met by P5d.5a and the rival
-  met by P5d.5b: NPC companies on a contract fight their own
-  engagements with their own units (NPC-vs-NPC) and choose
-  doctrine-based withdrawals. Needs P5d.5b.
+  met by P5d.1k, the unable-to-field rule met by P5d.5a, the rival
+  met by P5d.5b and the doctrine-based withdrawal met by P5d.5c: NPC
+  companies on a contract fight their own engagements with their own
+  units (NPC-vs-NPC). Needs P5d.5c.
 - [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
   and escalation hires as NPC company contracts, each with a cause. Needs
   P5d.1k.

@@ -312,6 +312,13 @@ pub const BattleReport = struct {
     /// `opposing_company`'s name, captured at resolution; "" exactly when
     /// it is `.none`.
     opposing_name: []const u8 = "",
+    /// The rules of engagement the opposing company's line fought under
+    /// (`battle.effectiveRoe` of the company met; ARCHITECTURE.md §7 "The
+    /// enemy line"), fixed when contact was joined. `.standard` when no
+    /// company line fought (no company met, a concession or a forfeit), and
+    /// in every report a format before schema v91 kept, whose opposing line
+    /// fought at standard.
+    opposing_roe: force_mod.Roe = .standard,
     /// The rival on the contract that names `opposing_company`
     /// (`rivals.opposingRival`), the rival met; `.none` when no rival names
     /// it, and always when no company was met.

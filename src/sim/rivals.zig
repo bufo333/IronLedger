@@ -250,6 +250,21 @@ pub fn mercCompanyRepairOrder(doctrine: merc_company_mod.RivalDoctrine) types.Re
     };
 }
 
+/// The standing order a merc company's line fights under, from its doctrine
+/// (docs/p5d-conflict-world-design.md §L principle 5, decision W2): the ROE
+/// is ARCHITECTURE.md §7's withdrawal threshold as a standing order, so the
+/// aggressive and the honorable hold their ground, the cautious and the
+/// opportunist pull back from a fight going badly, and the attritional fight
+/// at standard. An integrated employer's override is `battle.effectiveRoe`'s,
+/// not this. Pure.
+pub fn mercCompanyStandingRoe(doctrine: merc_company_mod.RivalDoctrine) force.Roe {
+    return switch (doctrine) {
+        .aggressive, .honorable => .hold,
+        .attritional => .standard,
+        .cautious, .opportunist => .cautious,
+    };
+}
+
 /// The base HQ merc company `id` of `band` is founded with
 /// (docs/p5d-conflict-world-design.md P3, P7, R6b-D1): on `world`, at the
 /// band's `base_tier` with `merc_band.baseFacilities`, named `"<world>
@@ -1876,6 +1891,20 @@ test "a merc company stands on its base HQ's world, is ready from its ready day,
     try validateMercCompanyReadyDays(&gs);
     gs.merc_companies.getPtr(id).?.ready_day = 2;
     try std.testing.expectError(error.CorruptSave, validateMercCompanyReadyDays(&gs));
+}
+
+test "each doctrine picks its line's standing ROE: hold for the aggressive and the honorable, standard for the attritional, cautious for the cautious and the opportunist" {
+    // docs/p5d-conflict-world-design.md decision W2.
+    const Case = struct { doctrine: merc_company_mod.RivalDoctrine, roe: force.Roe };
+    const cases = [_]Case{
+        .{ .doctrine = .aggressive, .roe = .hold },
+        .{ .doctrine = .cautious, .roe = .cautious },
+        .{ .doctrine = .attritional, .roe = .standard },
+        .{ .doctrine = .opportunist, .roe = .cautious },
+        .{ .doctrine = .honorable, .roe = .hold },
+    };
+    try std.testing.expectEqual(std.enums.values(merc_company_mod.RivalDoctrine).len, cases.len);
+    for (cases) |case| try std.testing.expectEqual(case.roe, mercCompanyStandingRoe(case.doctrine));
 }
 
 test "each doctrine picks its repair order, and a company's field-work charge debits its base HQ's funds and nothing else" {

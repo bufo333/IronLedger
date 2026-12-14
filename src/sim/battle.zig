@@ -119,11 +119,48 @@ pub fn contactWindowOpensToday(gs: *const GameState, c: *const contract_mod.Cont
     return daysToContact(gs, c) == tuning.battle.contact_warning_days;
 }
 
-/// The ROE a company fights under on a contract: integrated command rights
-/// override the company's own setting.
+/// The ROE a company force fights under on contract `c`, the one owner for
+/// every outfit (ARCH §7 withdrawal thresholds; docs/p5d-conflict-world-design.md
+/// §L principle 3, decision W2): integrated command rights on `c` force
+/// hold; otherwise the player's company fights under its standing order
+/// (`Force.roe`) and a merc company's under the one its doctrine picks
+/// (`rivals.mercCompanyStandingRoe`; its stored `roe` is never read).
+/// Standard for a force or a company record that does not exist. Pure.
 pub fn effectiveRoe(gs: *GameState, c: *const contract_mod.Contract, company: types.ForceId) force_mod.Roe {
     if (c.terms.command_rights.overridesRoe()) return .hold;
-    return if (gs.force(company)) |f| f.roe else .standard;
+    const f = gs.force(company) orelse return .standard;
+    return switch (f.outfit) {
+        .player => f.roe,
+        .merc_company => |id| if (gs.merc_companies.get(id)) |record| rivals.mercCompanyStandingRoe(record.doctrine) else .standard,
+    };
+}
+
+/// The ROE the line of merc company `company` fights under: `effectiveRoe`
+/// of its root company force on the contract it runs (ARCHITECTURE.md §7
+/// "The enemy line"), its employer's integrated command included.
+/// `CorruptSave` when it has no root force or runs no contract, which no
+/// company on station lacks. Pure.
+fn mercLineRoe(gs: *GameState, company: types.MercCompanyId) error{CorruptSave}!force_mod.Roe {
+    const root = rivals.mercCompanyForce(gs, company) orelse return error.CorruptSave;
+    const own = gs.deploymentContract(root) orelse return error.CorruptSave;
+    return effectiveRoe(gs, own, root);
+}
+
+/// The ROE the opposing line of contract `c`'s engagement fights under,
+/// once routing has chosen (`opforPool`): the company met's (`mercLineRoe`),
+/// standard when no company line opposes. A battle in progress on `c` keeps
+/// the value its record holds, so every order and replay fights the fight
+/// contact was joined under. The record may hold standard, the value every
+/// battle a format before schema v91 kept, or the company met's own ROE;
+/// any other value is `CorruptSave` (rule 47). Pure.
+fn opposingRoe(gs: *GameState, c: *const contract_mod.Contract, resolution: PoolResolution) error{CorruptSave}!force_mod.Roe {
+    const company = metCompany(resolution);
+    const standing: force_mod.Roe = if (company == .none) .standard else try mercLineRoe(gs, company);
+    const record = for (gs.battles_in_progress.items) |*r| {
+        if (r.contract == c.id) break r;
+    } else return standing;
+    if (record.opposing_roe != .standard and record.opposing_roe != standing) return error.CorruptSave;
+    return record.opposing_roe;
 }
 
 /// An active player contract with someone to fight. Garrison work fights
@@ -226,9 +263,11 @@ fn roeOrderAllowed(c: *const contract_mod.Contract, order: battle_phase.Order) e
 /// A loaded battle in progress is one the battle order command could have
 /// left (rules 1, 47): its contract's engagement was startable (due, nothing
 /// else holding the turn, which the battle lock keeps true), no ROE order is
-/// one the employer reserves, and replaying each prefix of its orders from
-/// live state in a discarded workspace reaches exactly the pause stored for
-/// it. Anything else is `error.CorruptSave`, never repaired; nothing changes.
+/// one the employer reserves, its opposing line's ROE is standard or the
+/// company met's (`opposingRoe`), and replaying each prefix of its orders
+/// from live state in a discarded workspace, under that recorded ROE,
+/// reaches exactly the pause stored for it. Anything else is
+/// `error.CorruptSave`, never repaired; nothing changes.
 pub fn validateInProgress(gs: *GameState) error{ CorruptSave, OutOfMemory }!void {
     const record = battle_phases.inProgress(gs) orelse return;
     const c = gs.contracts.getPtr(record.contract) orelse return error.CorruptSave;
@@ -286,7 +325,8 @@ pub fn inProgressAvailability(gs: *GameState, id: types.ContractId, alloc: std.m
 
 /// Fights `orders` from live state in a discarded workspace. A pause is
 /// recorded on the battle record (its capacity reserved before the first
-/// mutation); a finished battle is published through the workspace with the
+/// mutation), a new record holding the ROE the opposing line joined contact
+/// under; a finished battle is published through the workspace with the
 /// next engagement scheduled, and its record removed without allocation.
 fn fightOrders(gs: *GameState, id: types.ContractId, orders: []const battle_phase.Order, backing: std.mem.Allocator) !commands.Result {
     var engagement = try battle_preparation.Engagement.init(gs, backing);
@@ -296,7 +336,8 @@ fn fightOrders(gs: *GameState, id: types.ContractId, orders: []const battle_phas
     const record_index: ?usize = for (gs.battles_in_progress.items, 0..) |r, i| {
         if (r.contract == id) break i;
     } else null;
-    switch (try fightStaged(staged, contract, .{ .given = orders }, backing)) {
+    var observed: ?Observed = null;
+    switch (try fightStagedObserved(staged, contract, .{ .given = orders }, backing, &observed, null)) {
         .paused => |report| {
             const step: battle_phase.Step = .{ .order = orders[orders.len - 1], .report = report };
             if (record_index) |i| {
@@ -309,7 +350,8 @@ fn fightOrders(gs: *GameState, id: types.ContractId, orders: []const battle_phas
                 try steps.ensureTotalCapacity(gs.allocator(), 1);
                 try gs.battles_in_progress.ensureUnusedCapacity(gs.allocator(), 1);
                 steps.appendAssumeCapacity(step);
-                gs.battles_in_progress.appendAssumeCapacity(.{ .contract = id, .phase = report.pause, .steps = steps });
+                // A paused course has observed its inputs.
+                gs.battles_in_progress.appendAssumeCapacity(.{ .contract = id, .phase = report.pause, .steps = steps, .opposing_roe = observed.?.inputs.enemy_roe });
             }
             return .{ .battle_pause = report.pause };
         },
@@ -1032,13 +1074,15 @@ const FieldLoss = struct {
 /// What the engagement brings to its phases, fixed before the phase dice:
 /// the scenario off the AtB table, the opposition scaled to it and
 /// suppressed by the artillery salvo (ARCH §7 step 2, the contact phase),
-/// and the die-free modifiers every phase roll shares. Consumes no draw
+/// and the die-free modifiers every phase roll shares, the opposing line's
+/// ROE `enemy_roe` (`opposingRoe`) and its term
+/// (`battle_phases.enemyRoeRoll`) among them. Consumes no draw
 /// that depends on orders, so every course of orders sees the same setup.
 /// Pool-path .battle draws: scenario → eligible artillery accuracy. Without
 /// eligible artillery the accuracy draw is absent. No variance draw on the
 /// pool path; force size is already reflected by drawOpforHulls (garrison
 /// via drawSize) and pool depletion/exclusion.
-fn openEngagement(gs: *GameState, c: *const contract_mod.Contract, player: *const SideState, env: terrain_mod.Environment, enemy_bv_override: ?i64, artillery_result: *?battle_report.ArtilleryResult) Setup {
+fn openEngagement(gs: *GameState, c: *const contract_mod.Contract, player: *const SideState, env: terrain_mod.Environment, enemy_bv_override: ?i64, enemy_roe: force_mod.Roe, artillery_result: *?battle_report.ArtilleryResult) Setup {
     // What kind of fight this is (AtB scenario table): it scales
     // the enemy, tilts the roll, weights the score and decides what a
     // held field is worth.
@@ -1107,10 +1151,11 @@ fn openEngagement(gs: *GameState, c: *const contract_mod.Contract, player: *cons
         .scenario = scenario,
         .enemy_bv = enemy_bv,
         .enemy_power = enemy_power,
-        .mods = .{ .ratio_bonus = ratio_bonus, .scenario_mod = scenario_mod },
+        .mods = .{ .ratio_bonus = ratio_bonus, .scenario_mod = scenario_mod, .enemy_roe_roll = battle_phases.enemyRoeRoll(enemy_roe) },
         // Rules of engagement: the company's standing order, unless an
         // integrated employer's officers set it.
         .roe = effectiveRoe(gs, c, c.assigned_company),
+        .enemy_roe = enemy_roe,
         .reserve_present = task_mods.reserve_present,
         .edge_pilot = edge_pilot,
     };
@@ -1121,9 +1166,13 @@ const Setup = struct {
     scenario: *const @import("../domain/scenario.zig").Scenario,
     enemy_bv: i64,
     enemy_power: i64,
+    /// Its `enemy_roe_roll` is `battle_phases.enemyRoeRoll(enemy_roe)`.
     mods: battle_phases.Mods,
     /// The rules of engagement in force when contact is joined.
     roe: force_mod.Roe,
+    /// The ROE the opposing company's line joined contact under; standard
+    /// when no company line opposes (`opposingRoe`).
+    enemy_roe: force_mod.Roe,
     /// A reserve-tasked lance stands behind the line (P4e).
     reserve_present: bool,
     /// An id, not a pointer: prisoners are hired into `people` before
@@ -1131,7 +1180,7 @@ const Setup = struct {
     edge_pilot: types.PersonId,
 
     fn inputs(self: Setup, engaged: usize, enemy_engaged: usize, avail: battle_phases.Availability) battle_phases.Inputs {
-        return .{ .mods = self.mods, .roe = self.roe, .engaged = engaged, .enemy_engaged = enemy_engaged, .edge_available = self.edge_pilot != .none, .reserve_present = self.reserve_present, .avail = avail };
+        return .{ .mods = self.mods, .roe = self.roe, .engaged = engaged, .enemy_engaged = enemy_engaged, .enemy_roe = self.enemy_roe, .edge_available = self.edge_pilot != .none, .reserve_present = self.reserve_present, .avail = avail };
     }
 };
 
@@ -1700,9 +1749,10 @@ test "non artillery engagement reference preserves every gameplay field and stre
         defer gs.deinit();
         const id = try engagementFixture(&gs, real_pool);
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
-        // The report holds the company and rival met: none on either path.
+        // The report holds the company and rival met and the opposing
+        // line's ROE: none and standard on either path.
         try std.testing.expectEqual(types.MercCompanyId.none, gs.battle_reports.kept.items[0].opposing_company);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 4001913156890344261) else @as(u64, 3395461917873542867), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 10953741349940225722) else @as(u64, 17993309389467383350), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -1785,8 +1835,9 @@ fn fightStaged(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolu
 }
 
 /// What an engagement brought to its phases, the dice it drew and the
-/// random streams right after them, for a test to compare the command's
-/// course with `battle_phases.run` and its consequences' draws.
+/// random streams right after them: the battle record's opposing ROE and
+/// the lever availability a pause shows, and for a test the command's
+/// course to compare with `battle_phases.run` and its consequences' draws.
 const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice, rng_after_dice: @import("rng.zig").Rng };
 
 /// A verdict a test forces on a finished course before its consequences:
@@ -1794,6 +1845,10 @@ const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice
 /// how many the player's line takes. Null in every command path.
 const ForcedVerdict = struct { held_field: bool, enemy_hits: u32, player_hits: ?u32 = null };
 
+/// `fightStaged`, reporting what the engagement brought to its phases
+/// through `observed` and, in a test, forcing `forced` on a finished course.
+/// The opposing line fights under `opposingRoe`, read once routing has
+/// chosen and before the phase dice.
 fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolution_backing: std.mem.Allocator, observed: ?*?Observed, forced: ?ForcedVerdict) !Reached {
     try gs.battle_reports.prepareRecord(gs.allocator());
     var resolution_scratch = std.heap.ArenaAllocator.init(resolution_backing);
@@ -1813,6 +1868,9 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
         if (player.engaged.items.len == 0) try concede(gs, c, .none) else try forfeit(gs, c);
         return .finished;
     };
+    // The opposing line's standing order, read once routing has chosen and
+    // before any draw: it draws nothing, so the stream's order is unchanged.
+    const enemy_roe = try opposingRoe(gs, c, opposition.resolution);
 
     // Complete every fallible OpFor allocation and draw before weather consumes
     // the battle stream, so a failed draw allocation leaves the engagement unchanged.
@@ -1829,7 +1887,7 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     }
 
     var artillery_result = try artillery_battle.snapshot(gs, c, .not_ready);
-    const setup = openEngagement(gs, c, &player, env, opposition.enemy_bv_override, &artillery_result);
+    const setup = openEngagement(gs, c, &player, env, opposition.enemy_bv_override, enemy_roe, &artillery_result);
     const dice = battle_phases.Dice.draw(&gs.rng);
     const inputs = setup.inputs(player.engaged.items.len, opposition.drawn_units.len, leverAvailability(gs, c, env.groundsAir()));
     if (observed) |out| out.* = .{ .inputs = inputs, .dice = dice, .rng_after_dice = gs.rng };
@@ -2472,6 +2530,7 @@ fn assembleReport(
         .weather = terrain_mod.weatherRow(env.weather).name,
         .opposing_company = k.met.company,
         .opposing_name = k.met.name,
+        .opposing_roe = setup.enemy_roe,
         .rival = k.met.rival,
         .rival_name = k.met.rival_name,
         .rival_standing_delta = k.met.rival_standing_delta,
@@ -5499,8 +5558,10 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // complete campaign (draws, outcomes, records, rosters, reports) fixed.
     const digest = @import("digest.zig");
     const Case = struct { enemy: []const u8, pinned: u64 };
-    // Each report also holds the company and rival met: none here.
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 12817046380431688774 }, .{ .enemy = "PER", .pinned = 7829146617241132959 } };
+    // Each report also holds the company and rival met, the opposing
+    // line's ROE and each rolled phase's enemy ROE term: none, standard and
+    // 0 here.
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 12813737256393816059 }, .{ .enemy = "PER", .pinned = 15280886395891120004 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();
@@ -6062,7 +6123,10 @@ fn conflictOnForTest(gs: *GameState, world: []const u8) !types.ConflictId {
 }
 
 /// A DC merc company based on Luthien owning `n` LCT-1V hulls as its
-/// crewed units. Returns its id. Tests only.
+/// crewed units, of the attritional doctrine, so its line fights at
+/// standard ROE (`rivals.mercCompanyStandingRoe`): the merc-pool tests built
+/// on it assert courses fought against a standard line, and a test about
+/// doctrine sets its own. Returns its id. Tests only.
 fn mercPoolCompanyForTest(gs: *GameState, n: usize) !types.MercCompanyId {
     const a = gs.allocator();
     const company_id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
@@ -6073,6 +6137,7 @@ fn mercPoolCompanyForTest(gs: *GameState, n: usize) !types.MercCompanyId {
         .unit_name = "Pool Raiders",
         .faction_key = "DC",
         .side = .enemy,
+        .doctrine = .attritional,
     });
     _ = try rivals.giveMercCompanyBaseForTest(gs, company_id, "luthien", 0);
     try rivals.giveMercCompanyHullsForTest(gs, company_id, &.{});
@@ -7115,6 +7180,9 @@ test "an engagement against a faction roster, the pirates or a forfeit records n
         if (case == .forfeit) try testing.expect(r.phases.len == 0 and !r.conceded and r.outcome == .victory);
         try testing.expectEqual(types.MercCompanyId.none, r.opposing_company);
         try testing.expectEqualStrings("", r.opposing_name);
+        // No company line: read at standard, no term in any roll.
+        try testing.expectEqual(force_mod.Roe.standard, r.opposing_roe);
+        for (r.phases) |p| try testing.expectEqual(@as(i32, 0), p.enemy_roe_roll);
         try testing.expectEqual(types.RivalId.none, r.rival);
         try testing.expectEqualStrings("", r.rival_name);
         try testing.expectEqual(@as(i16, 0), r.rival_standing_delta);
@@ -7131,14 +7199,17 @@ test "an engagement conceded after a merc company is drawn names the company and
     var gs = GameState.init(testing.allocator, .{ .seed = 3012 });
     defer gs.deinit();
     const f = try rivalMetFixtureForTest(&gs);
-    // Nobody of the player's is fit to field.
+    // Nobody of the player's is fit to field; the company drawn would hold.
     for (gs.units.values()) |*u| if (u.outfit == .player) {
         u.pilot = .none;
     };
+    gs.merc_companies.getPtr(f.company).?.doctrine = .aggressive;
     try resolveEngagement(&gs, gs.contracts.getPtr(f.contract).?);
     const r = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
     try testing.expect(r.conceded);
     try testing.expectEqual(f.company, r.opposing_company);
+    // A concession fights no line: no ROE of the company's is recorded.
+    try testing.expectEqual(force_mod.Roe.standard, r.opposing_roe);
     try testing.expectEqualStrings("Pool Raiders", r.opposing_name);
     try testing.expectEqual(f.met, r.rival);
     try testing.expectEqual(rivals.engagementRivalStandingDelta(.defeat), r.rival_standing_delta);
@@ -7259,6 +7330,219 @@ test "a rival-met engagement failing at every allocation leaves the complete cam
         }
     }
     try std.testing.expect(failed > 0);
+}
+
+test "a merc company fights under its doctrine's ROE: the term in its inputs and records, its line taking that ROE's hits, the same dice and draws whatever its doctrine" {
+    // ARCHITECTURE.md §7 "The enemy line"; docs/p5d-conflict-world-design.md
+    // decisions W1, W2.
+    const testing = std.testing;
+    var first_dice: ?battle_phases.Dice = null;
+    var first_rng: ?@import("rng.zig").Rng = null;
+    var first_inputs: ?battle_phases.Inputs = null;
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    for (std.enums.values(rival_mod.RivalDoctrine)) |doctrine| {
+        errdefer std.debug.print("doctrine: {s}\n", .{@tagName(doctrine)});
+        const roe = rivals.mercCompanyStandingRoe(doctrine);
+        var gs = GameState.init(testing.allocator, .{ .seed = 3008 });
+        defer gs.deinit();
+        const id = try doctrineEngagementForTest(&gs, doctrine);
+        const observed = try observeEngagementForTest(&gs, id);
+        try testing.expectEqual(roe, observed.inputs.enemy_roe);
+        try testing.expectEqual(battle_phases.enemyRoeRoll(roe), observed.inputs.mods.enemy_roe_roll);
+        // Doctrine draws nothing: the dice, the streams after them and every
+        // other input are the same for every company.
+        if (first_dice) |d| try testing.expectEqualDeep(d, observed.dice) else first_dice = observed.dice;
+        if (first_rng) |r| try testing.expect(std.meta.eql(r, observed.rng_after_dice)) else first_rng = observed.rng_after_dice;
+        var bare = observed.inputs;
+        bare.enemy_roe = .standard;
+        bare.mods.enemy_roe_roll = 0;
+        if (first_inputs) |in| try testing.expectEqualDeep(in, bare) else first_inputs = bare;
+        // The replayed hits on the company's line, from the stream right
+        // after the phase dice.
+        var replay = try battle_preparation.Engagement.init(&gs, testing.allocator);
+        defer replay.deinit();
+        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(id).?, arena.allocator())).?;
+        const final = (try courseOf(observed.inputs, observed.dice, .unattended)).finished;
+        replay.view.rng = observed.rng_after_dice;
+        var log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+        defer log.deinit(replay.view.scratch());
+        _ = try applyHits(&replay.view, .enemy, opposition.drawn_units, final.enemy_hits, &log);
+
+        const records_before = gs.hull_combat_records.items.len;
+        try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
+        const report = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+        try testing.expectEqual(roe, report.opposing_roe);
+        try testing.expectEqualDeep(final.phases(), report.phases);
+        for (report.phases) |p| try testing.expectEqual(if (p.phase == .contact or p.phase == .decisive) battle_phases.enemyRoeRoll(roe) else 0, p.enemy_roe_roll);
+        try testing.expect(battle_phases.reportPhasesConsistent(&report));
+        // The company's units took exactly the course's enemy hits: each
+        // drawn hull's combat record is the fold of the replayed hits. (The
+        // engagement's publication runs the company's own repair push,
+        // `maintenance.mercCompanyRepairPush`, so live armour is no record
+        // of the fight.)
+        var hits_on_record: usize = 0;
+        for (opposition.drawn, opposition.drawn_units) |hid, uid| {
+            const rec = recordOfHull(gs.hull_combat_records.items[records_before..], hid) orelse return error.TestUnexpectedResult;
+            try testing.expectEqualDeep(foldHullRecord(hid, uid, 0, log.items, report.id, id), rec);
+            hits_on_record += rec.hits_taken;
+        }
+        try testing.expectEqual(log.items.len, hits_on_record);
+        try testing.expect(log.items.len <= final.enemy_hits);
+    }
+}
+
+test "integrated command on a merc company's own contract makes its line hold whatever its doctrine" {
+    // docs/p5d-conflict-world-design.md decision W2: one `effectiveRoe` for
+    // every outfit, the employer's override included.
+    const testing = std.testing;
+    for ([_]rival_mod.RivalDoctrine{ .aggressive, .cautious, .attritional }) |doctrine| {
+        var gs = GameState.init(testing.allocator, .{ .seed = 3008 });
+        defer gs.deinit();
+        const id = try doctrineEngagementForTest(&gs, doctrine);
+        const company = try mercCompanyOfContractForTest(&gs, gs.contracts.getPtr(id).?);
+        const root = rivals.mercCompanyForce(&gs, company).?;
+        const own = gs.deploymentContract(root).?;
+        try testing.expectEqual(rivals.mercCompanyStandingRoe(doctrine), effectiveRoe(&gs, own, root));
+        own.terms.command_rights = .integrated;
+        try testing.expectEqual(force_mod.Roe.hold, effectiveRoe(&gs, own, root));
+        // The player's contract keeps its own rights: the override is the
+        // company's employer's, on the company's contract.
+        try testing.expect(!gs.contracts.getPtr(id).?.terms.command_rights.overridesRoe());
+        try testing.expectEqual(force_mod.Roe.hold, (try observeEngagementForTest(&gs, id)).inputs.enemy_roe);
+        try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
+        try testing.expectEqual(force_mod.Roe.hold, gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1].opposing_roe);
+    }
+}
+
+test "engaging a holding company pauses with its term in the contact margin and odds, and the record keeps its ROE to the end" {
+    // ARCHITECTURE.md §7 "The phased engagement": the record's opposing ROE
+    // is fixed when contact is joined.
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 3008 });
+    defer gs.deinit();
+    const id = try doctrineEngagementForTest(&gs, .aggressive);
+    const observed = try observeEngagementForTest(&gs, id);
+    _ = try orderForTest(&gs, id, .engage);
+    const record = battle_phases.inProgress(&gs).?;
+    try testing.expectEqual(force_mod.Roe.hold, record.opposing_roe);
+    const report = record.latest().*;
+    const contact = battle_phases.contactVerdict(observed.dice.contact, observed.inputs.mods, observed.inputs.roe);
+    var plain_mods = observed.inputs.mods;
+    plain_mods.enemy_roe_roll = 0;
+    try testing.expectEqual(battle_phases.contactVerdict(observed.dice.contact, plain_mods, observed.inputs.roe).margin + battle_phases.enemyRoeRoll(.hold), report.margin);
+    try testing.expectEqual(contact.margin, report.margin);
+    try testing.expectEqualDeep(battle_phases.nextPhaseOdds(.decisive, observed.inputs.mods, report.roe, contact.momentum, 0, observed.inputs.edge_available), report.odds);
+    // The record's ROE, not the company's doctrine, governs the replay: a
+    // record holding standard (the compatibility value) against a holding
+    // company replays and finishes at standard, and the stored pauses still
+    // agree with its own course only.
+    var compat = GameState.init(testing.allocator, .{ .seed = 3008 });
+    defer compat.deinit();
+    const cid = try doctrineEngagementForTest(&compat, .attritional);
+    _ = try orderForTest(&compat, cid, .engage);
+    compat.merc_companies.getPtr(try mercCompanyOfContractForTest(&compat, compat.contracts.getPtr(cid).?)).?.doctrine = .aggressive;
+    try testing.expectEqual(force_mod.Roe.standard, battle_phases.inProgress(&compat).?.opposing_roe);
+    try validateInProgress(&compat);
+    while (battle_phases.inProgress(&compat) != null) try @import("tick.zig").fightDueEngagement(&compat);
+    try testing.expectEqual(force_mod.Roe.standard, compat.battle_reports.kept.items[compat.battle_reports.kept.items.len - 1].opposing_roe);
+    // A record holding another ROE than standard or the company's is refused.
+    var forged = GameState.init(testing.allocator, .{ .seed = 3008 });
+    defer forged.deinit();
+    const fid = try doctrineEngagementForTest(&forged, .aggressive);
+    _ = try orderForTest(&forged, fid, .engage);
+    forged.battles_in_progress.items[0].opposing_roe = .cautious;
+    try testing.expectError(error.CorruptSave, validateInProgress(&forged));
+    forged.battles_in_progress.items[0].opposing_roe = .hold;
+    try validateInProgress(&forged);
+    // The holding company's battle finishes under hold.
+    while (battle_phases.inProgress(&gs) != null) try @import("tick.zig").fightDueEngagement(&gs);
+    try testing.expectEqual(force_mod.Roe.hold, gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1].opposing_roe);
+}
+
+test "on two worlds each company's line fights under its own doctrine's ROE, and swapping the doctrines swaps the engagements' ROE" {
+    // Rule 71: two conflicts on two worlds, unequal companies, one holding
+    // and one cautious.
+    const testing = std.testing;
+    for ([_][2]rival_mod.RivalDoctrine{ .{ .aggressive, .cautious }, .{ .cautious, .aggressive } }) |doctrines| {
+        var gs = GameState.init(testing.allocator, .{ .seed = 4063 });
+        defer gs.deinit();
+        gs.clock.day_index = 1;
+        _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+        const co_a = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+        const co_b = try @import("starter_company.zig").generateInto(&gs, "Bravo");
+        const company_a = try mercPoolCompanyForTest(&gs, 4);
+        const company_b = try mercPoolCompanyForTest(&gs, 2);
+        gs.merc_companies.getPtr(company_a).?.doctrine = doctrines[0];
+        gs.merc_companies.getPtr(company_b).?.doctrine = doctrines[1];
+        const galatea = try conflictOnForTest(&gs, "galatea");
+        const skye = try conflictOnForTest(&gs, "skye");
+        _ = try merc_contracts.onStationForTest(&gs, company_a, galatea, .aggressor);
+        _ = try merc_contracts.onStationForTest(&gs, company_b, skye, .aggressor);
+        const terms: contract_mod.Terms = .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 };
+        const a = (try defendingContractForTest(&gs, co_a, galatea, terms)).id;
+        const b = (try defendingContractForTest(&gs, co_b, skye, terms)).id;
+        for ([_]struct { contract: types.ContractId, company: types.MercCompanyId, doctrine: rival_mod.RivalDoctrine }{
+            .{ .contract = a, .company = company_a, .doctrine = doctrines[0] },
+            .{ .contract = b, .company = company_b, .doctrine = doctrines[1] },
+        }) |side| {
+            const roe = rivals.mercCompanyStandingRoe(side.doctrine);
+            try testing.expectEqual(roe, (try observeEngagementForTest(&gs, side.contract)).inputs.enemy_roe);
+            try resolveEngagement(&gs, gs.contracts.getPtr(side.contract).?);
+            const r = gs.battle_reports.kept.items[gs.battle_reports.kept.items.len - 1];
+            try testing.expectEqual(side.contract, r.contract);
+            try testing.expectEqual(side.company, r.opposing_company);
+            try testing.expectEqual(roe, r.opposing_roe);
+            try testing.expectEqual(battle_phases.enemyRoeRoll(roe), r.phases[0].enemy_roe_roll);
+        }
+    }
+}
+
+test "a holding company's engagement failing at every allocation leaves the complete campaign unchanged, and a retry matches the uninterrupted engagement; so does a refused order against it" {
+    // Rule 69: the opposing ROE is read before the phase dice and recorded
+    // inside the existing report and pause appends.
+    const digest = @import("digest.zig");
+    const seed: u64 = 3008;
+    var reference = GameState.init(std.testing.allocator, .{ .seed = seed });
+    defer reference.deinit();
+    const id = try doctrineEngagementForTest(&reference, .aggressive);
+    try resolveEngagement(&reference, reference.contracts.getPtr(id).?);
+    try std.testing.expectEqual(force_mod.Roe.hold, reference.battle_reports.kept.items[reference.battle_reports.kept.items.len - 1].opposing_roe);
+    const expected = digest.stateHash(&reference);
+    var index: usize = 0;
+    var failed: usize = 0;
+    while (true) : (index += 1) {
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+        _ = try doctrineEngagementForTest(&gs, .aggressive);
+        const before = digest.stateHash(&gs);
+        var failure = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.state = .{};
+        gs.arena.child_allocator = failure.allocator();
+        defer gs.deinit();
+        if (resolveEngagementWithResolutionScratch(&gs, gs.contracts.getPtr(id).?, failure.allocator())) |_| {
+            try std.testing.expectEqual(expected, digest.stateHash(&gs));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+            failed += 1;
+            gs.arena.child_allocator = outer.allocator();
+            try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
+            try std.testing.expectEqual(expected, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(failed > 0);
+    const fixture = struct {
+        fn holding(gs: *GameState) anyerror!types.ContractId {
+            return doctrineEngagementForTest(gs, .aggressive);
+        }
+    }.holding;
+    // The first pause (a new record taking the ROE), and the order that
+    // publishes the battle.
+    try expectFailedOrderUnchangedForTest(fixture, seed, &.{}, .engage);
+    try expectFailedOrderUnchangedForTest(fixture, seed, &.{ .engage, .press_on }, null);
 }
 
 test "pool-path salvage decision holds the turn until resolved" {
@@ -7451,6 +7735,17 @@ pub fn dueEngagementForTest(gs: *GameState, real_pool: bool, armor: u8) !types.C
     gs.next_contract_id = @max(gs.next_contract_id, @intFromEnum(id) + 1);
     gs.contracts.getPtr(id).?.next_battle_day = gs.clock.day_index;
     for (gs.units.values()) |*u| u.armor_pct = @min(u.armor_pct, armor);
+    return id;
+}
+
+/// `poolDrawFixture`'s merc contract, its engagement due today, the merc
+/// company on station against it of doctrine `doctrine`, so its line
+/// fights under `rivals.mercCompanyStandingRoe(doctrine)`.
+pub fn doctrineEngagementForTest(gs: *GameState, doctrine: rival_mod.RivalDoctrine) !types.ContractId {
+    const id = try poolDrawFixture(gs, true);
+    const c = gs.contracts.getPtr(id).?;
+    gs.merc_companies.getPtr(try mercCompanyOfContractForTest(gs, c)).?.doctrine = doctrine;
+    c.next_battle_day = gs.clock.day_index;
     return id;
 }
 

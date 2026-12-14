@@ -214,6 +214,13 @@ pub const BattleInProgress = struct {
     /// The pause reached; always `steps[len - 1].report.pause`.
     phase: Pause,
     steps: std.ArrayListUnmanaged(Step) = .empty,
+    /// The rules of engagement the opposing line joined contact under
+    /// (`battle.effectiveRoe` of the merc company met; ARCHITECTURE.md §7
+    /// "The enemy line"), fixed at the first pause: every later order and
+    /// every replay fights under this value, never a re-derived one.
+    /// `.standard` with no company line, and in every battle a format before
+    /// schema v91 kept, whose opposing line fought at standard.
+    opposing_roe: force.Roe = .standard,
 
     /// The report of the pause the battle stands at.
     pub fn latest(self: *const BattleInProgress) *const PhaseReport {
@@ -233,6 +240,10 @@ pub const PhaseRecord = struct {
     momentum: i32 = 0,
     /// The decisive roll's lever modifier; zero in every other phase.
     lever_mod: i32 = 0,
+    /// The opposing line's ROE term (`battle_phases.enemyRoeRoll`) on a
+    /// contact or decisive roll; zero in every other phase, and with no
+    /// company line.
+    enemy_roe_roll: i32 = 0,
     margin: i32 = 0,
     hits: u32 = 0,
 };

@@ -205,25 +205,30 @@ pub fn render(alloc: std.mem.Allocator, r: *const BattleReport) ![]const []const
 
 /// Who was met, in words, as the AAR headline, the concession line and the
 /// after-action sheet name it (ARCHITECTURE.md §7 "Who the enemy is"):
-/// "Hale's Lancers" for the merc company met, with ", rival Kerensky
-/// Raiders standing +3" when a rival on the contract names it, the
-/// standing change it took; "" when no company was met, so a report
+/// "Hale's Lancers" for the merc company met, with ", ROE hold" when its
+/// line fought under an ROE other than standard (decision W3), and ",
+/// rival Kerensky Raiders standing +3" when a rival on the contract names
+/// it, the standing change it took; "" when no company was met, so a report
 /// without one reads as it always has. Captured names, no markup.
 pub fn opponentText(alloc: std.mem.Allocator, r: *const BattleReport) ![]const u8 {
     if (r.opposing_company == .none) return "";
-    if (r.rival == .none) return r.opposing_name;
-    return std.fmt.allocPrint(alloc, "{s}, rival {s} standing {s}{d}", .{
+    if (r.rival == .none and r.opposing_roe == .standard) return r.opposing_name;
+    return std.fmt.allocPrint(alloc, "{s}{s}{s}", .{
         r.opposing_name,
-        r.rival_name,
-        if (r.rival_standing_delta > 0) "+" else "",
-        r.rival_standing_delta,
+        if (r.opposing_roe == .standard) "" else try std.fmt.allocPrint(alloc, ", ROE {s}", .{@tagName(r.opposing_roe)}),
+        if (r.rival == .none) "" else try std.fmt.allocPrint(alloc, ", rival {s} standing {s}{d}", .{
+            r.rival_name,
+            if (r.rival_standing_delta > 0) "+" else "",
+            r.rival_standing_delta,
+        }),
     });
 }
 
 /// One fought phase in words: the phase, the order given at it, its margin
 /// and die-free modifiers where a roll decided it, and the hits it added.
 /// "decisive — press on: margin +2 (ratio +1, conditions +0, ROE standard
-/// +0, momentum -1), 2 hits". The AAR and the after-action sheet both use it.
+/// +0, enemy ROE -1, momentum -1), 2 hits"; the enemy ROE term shows only
+/// on a phase that carries one. The AAR and the after-action sheet both use it.
 pub fn phaseText(alloc: std.mem.Allocator, p: battle_phase.PhaseRecord) ![]const u8 {
     const sign = struct {
         fn of(v: i32) []const u8 {
@@ -241,11 +246,13 @@ pub fn phaseText(alloc: std.mem.Allocator, p: battle_phase.PhaseRecord) ![]const
         else => "the battle ends as it stands",
     } });
     if (p.phase == .pursuit or p.phase == .withdrawal) return std.fmt.allocPrint(alloc, "{s} — {s}: margin {s}{d}, {s}", .{ p.phase.label(), p.order.label(), sign.of(p.margin), p.margin, hits });
-    return std.fmt.allocPrint(alloc, "{s} — {s}: margin {s}{d} (ratio {s}{d}, conditions {s}{d}, ROE {s} {s}{d}{s}), {s}", .{
+    const enemy_roe = if (p.enemy_roe_roll != 0) try std.fmt.allocPrint(alloc, ", enemy ROE {s}{d}", .{ sign.of(p.enemy_roe_roll), p.enemy_roe_roll }) else "";
+    const momentum = if (p.phase == .decisive) try std.fmt.allocPrint(alloc, ", momentum {s}{d}{s}", .{ sign.of(p.momentum), p.momentum, if (p.lever_mod != 0) try std.fmt.allocPrint(alloc, ", levers {s}{d}", .{ sign.of(p.lever_mod), p.lever_mod }) else "" }) else "";
+    return std.fmt.allocPrint(alloc, "{s} — {s}: margin {s}{d} (ratio {s}{d}, conditions {s}{d}, ROE {s} {s}{d}{s}{s}), {s}", .{
         p.phase.label(),        p.order.label(),     sign.of(p.margin),       p.margin,
         sign.of(p.ratio_bonus), p.ratio_bonus,       sign.of(p.scenario_mod), p.scenario_mod,
-        @tagName(p.roe),        sign.of(p.roe_roll), p.roe_roll,              if (p.phase == .decisive) try std.fmt.allocPrint(alloc, ", momentum {s}{d}{s}", .{ sign.of(p.momentum), p.momentum, if (p.lever_mod != 0) try std.fmt.allocPrint(alloc, ", levers {s}{d}", .{ sign.of(p.lever_mod), p.lever_mod }) else "" }) else "",
-        hits,
+        @tagName(p.roe),        sign.of(p.roe_roll), p.roe_roll,              enemy_roe,
+        momentum,               hits,
     });
 }
 
@@ -507,6 +514,64 @@ test "the AAR headline names the company met and the rival with its standing cha
     var conceded_plain = base;
     conceded_plain.conceded = true;
     try std.testing.expectEqualStrings("[AAR] recon raid: no combat-effective units — objective conceded", (try render(al, &conceded_plain))[0]);
+}
+
+test "the AAR names a company's ROE beside it and each rolled phase's enemy ROE term when it is not standard, and reads as before when it is" {
+    // ARCHITECTURE.md §7 "The enemy line"; docs/p5d-conflict-world-design.md
+    // decision W3.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const al = arena.allocator();
+    const standard_phases = [_]battle_phase.PhaseRecord{
+        .{ .phase = .contact, .order = .engage, .roe = .standard, .ratio_bonus = 1, .margin = 1, .hits = 1 },
+        .{ .phase = .decisive, .order = .press_on, .roe = .standard, .ratio_bonus = 1, .momentum = 0, .margin = 2, .hits = 1 },
+        .{ .phase = .pursuit, .order = .consolidate, .roe = .standard },
+    };
+    var hold_phases = standard_phases;
+    hold_phases[0].enemy_roe_roll = -1;
+    hold_phases[1].enemy_roe_roll = -1;
+    const base: BattleReport = .{
+        .id = @enumFromInt(1),
+        .day = 1,
+        .contract = @enumFromInt(1),
+        .company = @enumFromInt(1),
+        .kind = "recon raid",
+        .enemy_key = "DC",
+        .scenario = "probe",
+        .terrain = "open",
+        .weather = "clear",
+        .outcome = .victory,
+        .held_field = true,
+        .opposing_company = @enumFromInt(4),
+        .opposing_name = "Hale's Lancers",
+        .phases = &standard_phases,
+    };
+    var hold = base;
+    hold.opposing_roe = .hold;
+    hold.phases = &hold_phases;
+    var cautious_rival = base;
+    cautious_rival.opposing_roe = .cautious;
+    cautious_rival.rival = @enumFromInt(2);
+    cautious_rival.rival_name = "Kell Raiders";
+    cautious_rival.rival_standing_delta = 3;
+    try std.testing.expectEqualStrings("Hale's Lancers", try opponentText(al, &base));
+    try std.testing.expectEqualStrings("Hale's Lancers, ROE hold", try opponentText(al, &hold));
+    try std.testing.expectEqualStrings("Hale's Lancers, ROE cautious, rival Kell Raiders standing +3", try opponentText(al, &cautious_rival));
+    try std.testing.expect(std.mem.startsWith(u8, (try render(al, &hold))[0], "[AAR] recon raid vs DC (Hale's Lancers, ROE hold) — probe on open"));
+    // The term shows on the contact and decisive lines, where it was rolled.
+    try std.testing.expectEqualStrings("contact — engage: margin +1 (ratio +1, conditions +0, ROE standard +0, enemy ROE -1), 1 hit", try phaseText(al, hold_phases[0]));
+    try std.testing.expectEqualStrings("decisive — press on: margin +2 (ratio +1, conditions +0, ROE standard +0, enemy ROE -1, momentum +0), 1 hit", try phaseText(al, hold_phases[1]));
+    try std.testing.expectEqualStrings("contact — engage: margin +1 (ratio +1, conditions +0, ROE standard +0), 1 hit", try phaseText(al, standard_phases[0]));
+    // A standard company's report names no ROE beside the company and no
+    // term on any line.
+    const standard_lines = try render(al, &base);
+    const hold_lines = try render(al, &hold);
+    try std.testing.expectEqual(standard_lines.len, hold_lines.len);
+    for (standard_lines) |line| {
+        try std.testing.expect(std.mem.indexOf(u8, line, "enemy ROE") == null);
+        try std.testing.expect(std.mem.indexOf(u8, line, "Lancers, ROE") == null);
+    }
+    try std.testing.expectEqualStrings(standard_lines[3], hold_lines[3]);
 }
 
 test "render: operation name appears in the AAR header when set" {

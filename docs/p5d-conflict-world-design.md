@@ -664,8 +664,30 @@ beside a known company a rival on the contract names, that rival and its
 status (`rivals.statusFor`), forecasting no next opponent (V3). The link
 still routes no battle and commits no company; only the rival's standing
 moves. Schema v90 adds the report's columns; a v89 report met nobody, the
-documented compatibility value (`migrateV89ToV90`). Withdrawal and
-NPC-vs-NPC engagements remain P5d.5.
+documented compatibility value (`migrateV89ToV90`). NPC-vs-NPC engagements
+remain P5d.5; doctrine-based withdrawal landed in P5d.5c.
+
+*Landed in P5d.5c:* doctrine-based withdrawal (W1–W3). A merc company's
+line fights under the rules of engagement its doctrine picks
+(`rivals.mercCompanyStandingRoe`: aggressive and honorable hold,
+attritional standard, cautious and opportunist cautious), and integrated
+command on the contract the company runs forces hold, through the one
+`battle.effectiveRoe` every outfit uses (W2); a merc company force's stored
+`roe` is never read. When an engagement routes to a company, its line's
+ROE is fixed when contact is joined, before the phase dice, and fights
+through the player's own ROE rules (W1): its ROE roll counts against the
+player's contact and decisive rolls (`battle_phases.enemyRoeRoll`, a plain
+shift of those rolls and of the pause odds), and a lost fight costs its line
+that ROE's share (`battle_phases.enemyDecisiveHits`); the field, recovery
+and morale stay the player's rule. A faction, PER or abstraction
+opposition, a forfeit and a concession have no company line and fight at
+standard. The report records the line's ROE and each rolled phase its term;
+a battle in progress records the ROE contact was joined under, and every
+later order and replay fights under that value. The AAR headline and the
+after-action sheet name a company's ROE other than standard, and each rolled
+phase line its term (W3). No new number or draw. Schema v91 adds the three
+columns; every v90 opposing line fought at standard, the exact
+compatibility value (`migrateV90ToV91`).
 
 ## §E Garrison and cadre: the threat that chooses to come (D3)
 
@@ -1261,7 +1283,8 @@ notes change, except where marked.
   Its "committed companies fight their real roster" is met for the opposition
   route by P5d.1k; concession and breach when unable to field are met by
   P5d.5a (U1–U3); the rival met as opposing force named with its standing
-  moving is met by P5d.5b (V1–V4); it remains for withdrawal and NPC-vs-NPC.
+  moving is met by P5d.5b (V1–V4); doctrine-based withdrawal is met by
+  P5d.5c (W1–W3); it remains for NPC-vs-NPC.
 - **P5d.6–P5d.7** have no dependency and keep their place.
 - **P5f.2** (rival bids set the clock) depends on P5d.1o.
 - **P5g.2** (field-HQ charter from the local house): the charter's grantor is
@@ -1337,7 +1360,8 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
 | **P5d.5a** unable to field (landed) | An engagement in which the player fields nobody is conceded even when the enemy forfeits (U1); the player's combat-ineffectiveness clock runs for every NPC contract on station and past the grace window breaches it by `breachMercCompanyContract` (U2), with one `[opposition]` line to a player holding the other side (U3); no schema step | 1k, U1–U3 | regression first (nothing fielded on either side was a victory); asymmetric two-world locality (rule 71); breach and notice failure atomicity (rule 69) |
 | **P5d.5b** the rival met (landed) | A battle report records the merc company an engagement met and the rival on the contract that names it (`rivals.opposingRival`, V1), a concession after the company was drawn included (V4); the rival's standing moves by the operation scale through the battle's combat band (V2); the AAR, the after-action sheet and the `against` line name them (V3); schema v90 with its v89 → v90 migration | 5a, V1–V4 | asymmetric two-world locality (rule 71); staged-rival isolation and publication, failure atomicity (rule 69); v89 fixture, per-step failure and refusal tests (rule 51) |
-| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k, the unable-to-field rule met by 5a and the rival met by 5b: an NPC company on a contract fights its own engagements with its own units (NPC-vs-NPC), and doctrine-based withdrawal | 5b | as its entry |
+| **P5d.5c** doctrine-based withdrawal (landed) | A merc company the player meets fights under the ROE its doctrine picks (`rivals.mercCompanyStandingRoe`), its employer's integrated command forcing hold, through the one `battle.effectiveRoe` (W2) and the player's ROE rules: its roll counts against the player's rolls and a lost fight costs its line that ROE's share, the field the player's rule (W1); the AAR and the after-action sheet name it (W3); schema v91 with its v90 → v91 migration | 5b, W1–W3 | owner table and plain-shift rule tests; replay under the recorded ROE; asymmetric two-world locality (rule 71); failure atomicity (rule 69); v90 fixture, per-step failure and refusal tests (rule 51) |
+| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k, the unable-to-field rule met by 5a, the rival met by 5b and the doctrine-based withdrawal met by 5c: an NPC company on a contract fights its own engagements with its own units (NPC-vs-NPC) | 5c | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
 
 No increment needs another increment's unlanded state beyond its listed
@@ -1386,7 +1410,7 @@ removed.
 | P5d.1 — location and transit | §A | 1h (location); R6b.1 (base HQ); R11 (transit) |
 | P5d.1 — pay | §D | R11 (the player's contract pay into the company's treasury) |
 | P5d.1 — readiness | §D | R5b (the player's crewed readiness); R11 (readiness test for a hire) |
-| P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5 (doctrine-based battle withdrawal) |
+| P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5c (landed: doctrine-based battle withdrawal, W1–W3) |
 | P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5a (landed: concede or breach when unable to field, U1–U3) |
 | P5d.5 — added rule: a rival met as opposing force is named in the briefing and the after-action report, and its standing moves | §D "Rival overlay" | P5d.5b (landed: V1–V4) |
 | P5d.1 — completion | §D "Release", §C resolution | R11 |
@@ -2164,6 +2188,35 @@ whose design depends on a different choice is re-planned.
     rival's standing moves at the defeat band (−3), one rule for every
     engagement routed to a company. *Alternatives:* the concession names
     the company but moves no standing; or names nothing.
+- **W1 to W3 — doctrine-based withdrawal. John's choices (the P5d.5c
+  plan's recommendations):**
+  - *W1 — what "doctrine-based withdrawal" is.* The merc company's
+    standing rules of engagement (ARCHITECTURE.md §7's withdrawal
+    threshold as a standing order, 12D.4) chosen by its doctrine, applied
+    to its line as the player's ROE applies to the player's: its ROE roll
+    counts against the player's contact and decisive rolls, and it sets the
+    share of its line a lost fight costs. The field stays the player's rule
+    (a cautious company that draws gives up nothing the player does not
+    already hold), and recovery and morale have no NPC counterpart (R4).
+    *Alternatives:* its losses only, no roll (hold pure cost, cautious pure
+    gain, so no trade-off); also a doctrine-chosen tactical withdrawal at
+    contact, ending the battle before the decisive phase, as its own
+    increment.
+  - *W2 — which ROE each doctrine picks, and whether its employer can
+    override it.* Aggressive and honorable hold; attritional standard;
+    cautious and opportunist cautious. Integrated command on the company's
+    own contract forces hold, as it does the player's, so one
+    `battle.effectiveRoe` serves every outfit (§L principle 3).
+    *Alternatives:* honorable standard; opportunist standard; no employer
+    override for NPC contracts.
+  - *W3 — what the player sees.* The AAR headline and the after-action
+    sheet name the company's ROE beside it when it is not standard, and
+    each rolled phase line shows the enemy ROE term; the briefing's
+    `against` line and the battle screen are unchanged (which company is
+    met is decided on the battle day, V3; the contact pause's odds already
+    include the term). *Alternatives:* also each known company's doctrine
+    ROE in the `against` line; also the company and its ROE on the battle
+    screen at the contact pause.
 
 ## Implementation choices (planner-owned; not decisions for John)
 
