@@ -1342,6 +1342,84 @@ test "instantiateRivals links the k-th enemy-side rival to the k-th company on s
     }
 }
 
+test "instantiateRivals relinks a rival carried forward from a closed contract by today's presence alone: its old company link is never kept" {
+    // docs/p5d-conflict-world-design.md §D "Rival overlay"; decision K1.
+    // Every archetype of the arc recurs from a closed contract whose rival
+    // names a company no longer on station; the links must come only from
+    // the companies on station against the new contract.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 12 });
+    defer gs.deinit();
+    const id = try merc_contracts.conflictForTest(&gs);
+    gs.clock.advance();
+    const keys = gs.merc_companies.keys();
+    try std.testing.expect(keys.len >= 3);
+    const low = keys[0];
+    const high = keys[1];
+    const stale = keys[2];
+    try std.testing.expect(@intFromEnum(low) < @intFromEnum(high));
+    const old = try merc_contracts.onStationForTest(&gs, stale, id, .defender);
+    gs.contracts.getPtr(old).?.status = .completed;
+    const template = defenderArcContractForTest(&gs, id);
+    for (rival_mod.table.archetypes) |a| {
+        const covers = for (a.arcs) |arc_key| {
+            if (std.mem.eql(u8, arc_key, template.arc_key)) break true;
+        } else false;
+        if (!covers) continue;
+        const side = std.meta.stringToEnum(rival_mod.FactionSide, a.faction_side).?;
+        const rid: types.RivalId = @enumFromInt(gs.next_rival_id);
+        gs.next_rival_id += 1;
+        try gs.commitRival(.{
+            .id = rid,
+            .archetype_key = a.key,
+            .unit_name = a.unit_noun,
+            .faction_key = if (side == .enemy) template.enemy_key else template.employer_key,
+            .side = side,
+            .contract = old,
+            .encounters = 1,
+            .merc_company_id = stale,
+        });
+    }
+    try std.testing.expectEqual(@as(usize, 3), gs.rivals.count());
+    // The higher id arrived a day earlier, so it is first in arrival order.
+    const late = try merc_contracts.onStationForTest(&gs, low, id, .aggressor);
+    const early = try merc_contracts.onStationForTest(&gs, high, id, .aggressor);
+    gs.contracts.getPtr(early).?.start_day = gs.clock.day_index - 1;
+    for ([_]usize{ 2, 1, 0 }) |present| {
+        errdefer std.debug.print("{d} present\n", .{present});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        if (present <= 1) g.contracts.getPtr(early).?.status = .completed;
+        if (present == 0) g.contracts.getPtr(late).?.status = .completed;
+        var c = defenderArcContractForTest(&g, id);
+        const names_before = g.rng.encode(.rivals);
+        try instantiateRivals(&g, &c, g.next_rival_id);
+        const rows = c.rival_ids.items;
+        try std.testing.expectEqual(@as(usize, 3), rows.len);
+        for (rows) |row| {
+            const rv = g.rivals.get(row).?;
+            try std.testing.expect(rv.recurring);
+            try std.testing.expectEqual(@as(u16, 2), rv.encounters);
+        }
+        const raiders = g.rivals.get(rows[0]).?;
+        const garrison = g.rivals.get(rows[1]).?;
+        const opportunists = g.rivals.get(rows[2]).?;
+        try std.testing.expectEqual(rival_mod.FactionSide.enemy, raiders.side);
+        try std.testing.expectEqual(rival_mod.FactionSide.employer, garrison.side);
+        try std.testing.expectEqual(rival_mod.FactionSide.enemy, opportunists.side);
+        const want_raiders: types.MercCompanyId = switch (present) {
+            2 => high,
+            1 => low,
+            else => .none,
+        };
+        try std.testing.expectEqual(want_raiders, raiders.merc_company_id);
+        try std.testing.expectEqual(types.MercCompanyId.none, garrison.merc_company_id);
+        try std.testing.expectEqual(if (present == 2) low else .none, opportunists.merc_company_id);
+        // A carried-forward rival draws no name.
+        try std.testing.expectEqualSlices(u8, &names_before, &g.rng.encode(.rivals));
+    }
+}
+
 test "instantiateRivals with a company on station to link changes no rival and no contract at any allocation failure" {
     // Rules 11, 69: the presence read and every later step fail with
     // `gs.rivals` and the contract's rival list as they were.
