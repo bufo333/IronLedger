@@ -1080,8 +1080,8 @@ liquidation listing a v86 store saved before R10 may still hold)
 at its outfit's seat, the base HQ; a dispersed black-market listing on its
 own world, never a PER world. Every buy is the player's delivery from the
 board's world to the company's home HQ, the same world, so the hull joins
-at once and is fieldable that day; fieldable BV, OpFor readiness and the
-battle draw read crewed units only. A dissolved company has no board: its
+at once and is fieldable that day; fieldable BV, the hire's strength test
+(`rivals.mercCompanyBelowLine`) and the battle draw read crewed units only. A dissolved company has no board: its
 liquidation strikes the board's listings, and the hulls its liquidation
 sells reach no board (R10-D1). No NPC board listing reaches a
 player surface. A v75 company
@@ -1106,8 +1106,10 @@ sold, so the proceeds never undo a fold. Cash below zero that its assets
 still cover keeps the company operating, buying no hull below its reserve
 floor, and, once the fold is judged, its cash-pressure ladder sells it back
 to zero (§L8 "Growth and pressure", landed in R13, R13-D3). Strength,
-its own contract and an overlay rival keep no company (R12-D5); the hire's
-eligibility still reads `rivals.mercCompanyCommitted` (R11b-D8). A folding
+its own contract and an overlay rival keep no company (R12-D5); its own
+contract running (`rivals.mercCompanyOnContract`, R11b-D8) is read by the
+hire's eligibility only (`merc_contracts.hireCandidate`), and a rival naming
+it commits nothing (P5d.1k). A folding
 company's running contract is breached by the player's recall rule (§D
 "Release", R12-D4). A dissolved company is liquidated and a replacement is
 founded at `band_1_2`, first billed the next payday. Schema v88 drops
