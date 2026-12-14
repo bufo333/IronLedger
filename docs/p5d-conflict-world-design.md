@@ -608,6 +608,26 @@ the side hires no one in its place. A breached contract is not on station,
 so from its breach day `forcesPresent` (P5d.1k) drops it from the
 conflict's battles and resolution sum.
 
+*Landed in P5d.5a:* the breach when unable to field (U2, U3). The player's
+combat-ineffectiveness clock (`contract_control.checkEffectiveness`) runs
+for every contract on station, the player's and every merc company's, by
+the same `fieldableBv`, `combatEffective` floor (`effective_min_pct`),
+`committed_bv` snapshot, `grace_days` and `ineffective_since`. A merc
+company's window opens and clears with no line or stop; past it the
+contract is breached by `contract_control.breachMercCompanyContract`, as a
+fold breaches it (above): `breached` on the day, the clawback quietly from
+its base HQ's funds, home by the recall rule, no ledger row, morale,
+reputation, cooling or standing. Until then a company that fields nothing
+sits out each engagement (K3). The breached contract leaves `forcesPresent`
+that day, is paid on no later payday and still counts toward its side's
+hires. The one line is the leaving notice (U3): each player contract
+holding a position on the other side of the breached contract's conflict
+gets one `.contract` line, `[opposition] <company> leaves <world>:
+combat-ineffective` (`merc_contracts.leavingNoticeText`), prepared before
+the breach's first change, stopping nothing. In the same increment, an
+engagement in which the player fields nobody is conceded even when the enemy
+forfeits (U1). No schema step.
+
 *Landed in P5d.1k:* the counter-hire is deleted (direction 4).
 `rivals.instantiateRivals` draws no company: the k-th enemy-side rival, in
 archetype table order, links the k-th company of `forcesPresent` on the
@@ -1214,8 +1234,9 @@ notes change, except where marked.
   bleeds cash before it can earn.
 - **P5d.5 parity** moves after P5d.1k (present forces are the opposition).
   Its "committed companies fight their real roster" is met for the opposition
-  route by P5d.1k and remains for withdrawal, concession, breach and
-  NPC-vs-NPC.
+  route by P5d.1k; concession and breach when unable to field are met by
+  P5d.5a (U1–U3); it remains for withdrawal, the rival met as opposing force
+  named with its standing moving, and NPC-vs-NPC.
 - **P5d.6–P5d.7** have no dependency and keep their place.
 - **P5f.2** (rival bids set the clock) depends on P5d.1o.
 - **P5g.2** (field-HQ charter from the local house): the charter's grantor is
@@ -1289,7 +1310,8 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
-| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k: an NPC company on a contract fights with its own units | 1k | as its entry |
+| **P5d.5a** unable to field (landed) | An engagement in which the player fields nobody is conceded even when the enemy forfeits (U1); the player's combat-ineffectiveness clock runs for every NPC contract on station and past the grace window breaches it by `breachMercCompanyContract` (U2), with one `[opposition]` line to a player holding the other side (U3); no schema step | 1k, U1–U3 | regression first (nothing fielded on either side was a victory); asymmetric two-world locality (rule 71); breach and notice failure atomicity (rule 69) |
+| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k and the unable-to-field rule met by 5a: an NPC company on a contract fights with its own units, doctrine-based withdrawal, and a rival met as opposing force named with its standing moving | 5a | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
 
 No increment needs another increment's unlanded state beyond its listed
@@ -1339,7 +1361,7 @@ removed.
 | P5d.1 — pay | §D | R11 (the player's contract pay into the company's treasury) |
 | P5d.1 — readiness | §D | R5b (the player's crewed readiness); R11 (readiness test for a hire) |
 | P5d.1 — withdrawal | §D "Release" | R11 (contract ended at its end or resolution); P5d.5 (doctrine-based battle withdrawal) |
-| P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5 (concede or breach when unable to field) |
+| P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5a (landed: concede or breach when unable to field, U1–U3) |
 | P5d.1 — completion | §D "Release", §C resolution | R11 |
 | P5d.1 — NPC companies bid on the offers the player sees | §G | 1o |
 | P5d.1 — the board says who took it and at what price | §G | 1o |
@@ -2067,6 +2089,28 @@ whose design depends on a different choice is re-planned.
     persisted snapshot; the posted F4 force, the board's opposition cell and
     the odds are unchanged. *Alternatives:* persist a posting-day snapshot
     on the offer (schema step); name no company on the offer at all.
+- **U1 to U3 — unable to field. John's choices (the P5d.5a plan's
+  recommendations):**
+  - *U1 — what a zero-vs-zero victory is.* An engagement with nothing
+    fielded on either side; the player's company with nobody fit to field
+    concedes even when the enemy forfeits (judged with flight permitted, as
+    no weather is drawn). A forfeit while the player fields stays a
+    bloodless win (P3c §8.E decision 2b, kept by K3). *Alternative:* also
+    stop booking a forfeit against a fielding player as a victory (no
+    engagement, or a draw), which changes an approved P3c rule.
+  - *U2 — what unable to field means for an NPC contract.* The player's
+    combat-ineffectiveness rule unchanged (below `effective_min_pct` of the
+    committed BV for `grace_days`, then breach), by one owner
+    (`contract_control.checkEffectiveness`), as §L principle 3 requires one
+    rule for every outfit; until then K3's pass-over is its concession.
+    *Alternatives:* breach only at zero fieldable BV (at once or after the
+    grace window); never breach, keep K3's pass-over only.
+  - *U3 — does the player hear that an opposing company left.* One
+    `[opposition]` campaign-log line to each player contract holding the
+    other side of the breached contract's conflict, stopping nothing, as
+    K4. *Alternatives:* quiet (the briefing's `against` line simply drops
+    the company); a notice to every player position in the conflict, same
+    side included.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

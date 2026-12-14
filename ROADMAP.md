@@ -2106,7 +2106,16 @@ matter until something does.
   roster, choose doctrine-based withdrawals, concede or breach when unable to
   field, and never produce zero-vs-zero victories. Added rule: a rival met as
   opposing force is named in the briefing and the after-action report, and its
-  standing moves.
+  standing moves. Delivered so far: P5d.5a unable to field (an engagement in
+  which the player fields nobody is conceded even when the enemy forfeits, so
+  nothing fielded on either side is never a victory; the player's
+  combat-ineffectiveness clock runs for every NPC contract on station,
+  quietly, and past the grace window breaches it by the player's recall rule
+  with the player's own effects omitted, the company leaving the forces
+  present that day and a player holding the other side told by one
+  `[opposition]` line; no schema step). Remaining: own-roster fighting of NPC
+  contracts and NPC-vs-NPC engagements, doctrine-based withdrawals, and the
+  rival met as opposing force named with its standing moving.
 - P5d.6 Employer patience: breaches and refused integrated-command mandates
   lower a house's willingness to post to the outfit. A house can drop the
   outfit from its board for a period; the Contracts screen shows the reason

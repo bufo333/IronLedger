@@ -1543,16 +1543,23 @@ test "carrier casualty held and lost field failures retry medical terminal and e
 
 test "artillery fight concession and forfeit failures preserve complete state and retry matches uninterrupted resolution" {
     const digest = @import("digest.zig");
-    for ([_]struct { real_pool: bool, no_fight: bool }{
+    // The last path is the concession reached through the enemy's forfeit:
+    // the roster is empty and nobody of the player's is fit either.
+    for ([_]struct { real_pool: bool, no_fight: bool, nobody_fit: bool = false }{
         .{ .real_pool = false, .no_fight = false },
         .{ .real_pool = true, .no_fight = false },
         .{ .real_pool = false, .no_fight = true },
         .{ .real_pool = true, .no_fight = true },
+        .{ .real_pool = true, .no_fight = true, .nobody_fit = true },
     }) |path| {
         var reference = GameState.init(std.testing.allocator, .{ .seed = 3007 });
         defer reference.deinit();
         const id = try artilleryFailureFixture(&reference, path.real_pool, path.no_fight);
+        if (path.nobody_fit) for (reference.units.values()) |*u| {
+            u.status = .destroyed;
+        };
         try resolveEngagement(&reference, reference.contracts.getPtr(id).?);
+        if (path.nobody_fit) try std.testing.expect(reference.battle_reports.kept.items[0].conceded);
         const expected = digest.stateHash(&reference);
         try @import("artillery.zig").validate(&reference);
         var index: usize = 0;
@@ -1561,6 +1568,9 @@ test "artillery fight concession and forfeit failures preserve complete state an
             defer outer.deinit();
             var gs = GameState.init(outer.allocator(), .{ .seed = 3007 });
             _ = try artilleryFailureFixture(&gs, path.real_pool, path.no_fight);
+            if (path.nobody_fit) for (gs.units.values()) |*u| {
+                u.status = .destroyed;
+            };
             const before = digest.stateHash(&gs);
             var failure = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
             gs.arena.state = .{};
@@ -1706,7 +1716,9 @@ const Reached = union(enum) {
 /// schedule is the caller's). A pause leaves the workspace to be discarded;
 /// a finished engagement has applied its complete aftermath to it.
 /// Concession (nobody fit to field) and forfeit (the enemy pool exhausted)
-/// finish on the first order, at their positions in the preparation.
+/// finish on the first order, at their positions in the preparation; when
+/// the enemy forfeits and nobody is fit either, the engagement is conceded,
+/// so nothing fielded on either side is never a victory.
 fn fightStaged(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolution_backing: std.mem.Allocator) !Reached {
     return fightStagedObserved(gs, c, orders, resolution_backing, null, null);
 }
@@ -1733,7 +1745,11 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     defer player.ammo_reserved.deinit(gs.scratch());
     defer player.engaged.deinit(gs.scratch());
     const opposition = (try drawOpposition(gs, c, resolution_alloc)) orelse {
-        try forfeit(gs, c);
+        // No weather is drawn when the enemy forfeits, so the line is
+        // judged with flight permitted: a fit fighter fields. Nobody fit
+        // concedes, so nothing fielded on either side is never a victory.
+        populatePlayerSide(gs, c, .{}, &player);
+        if (player.engaged.items.len == 0) try concede(gs, c) else try forfeit(gs, c);
         return .finished;
     };
 
@@ -1854,8 +1870,9 @@ fn mercUnitOfHull(gs: *GameState, company: types.MercCompanyId, hull: types.Hull
 /// all before weather.
 /// Null when the enemy forfeits: its faction or PER pool is absent or
 /// empty, or every remaining hull of it was combat-ineffective earlier on
-/// this contract. A merc company's damaged unit is drawn again, as a
-/// damaged player hull still fights.
+/// this contract; the caller then concedes if nobody of the player's is
+/// fit, else books the forfeit. A merc company's damaged unit is drawn
+/// again, as a damaged player hull still fights.
 fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator) !?Opposition {
     const resolution = try opforPool(gs, c, resolution_alloc);
     var draw_candidates: []const types.HullInstanceId = &.{};
@@ -2601,7 +2618,8 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
 }
 
 /// A bloodless win: the enemy's pool is absent or fully depleted (all
-/// hulls were combat_ineffective from prior battles of this contract).
+/// hulls were combat_ineffective from prior battles of this contract) and
+/// the player has someone fit in the line (otherwise `concede`).
 /// Score += forfeit, battles_fought/won updated; builds a normal victory
 /// report with no hits, no salvage, and no drawn/mutated hulls.
 /// Models concede() but is a win; no schema change (rule 20, no new field).
@@ -6671,6 +6689,41 @@ test "a present merc company that folds walks out on its contract and leaves the
     try testing.expect(drawn.drawn.len > 0);
 }
 
+test "a present merc company below half strength is met while it fields, and once the grace window breaches its contract the house force fights" {
+    // docs/p5d-conflict-world-design.md §A "Battle routing", decisions K3,
+    // U2: until the window closes the company still fields what it has;
+    // the breach takes it out of the forces present that day.
+    const testing = std.testing;
+    const contract_control = @import("contract_control.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 4035 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const c = try seedMercPoolContractForTest(&gs, co, 4, .{ .length_months = 6, .base_pay_month = 400_000, .salvage_pct = 30, .battle_loss_pct = 30 });
+    _ = try seedOpforHulls(&gs, c.enemy_key, 4);
+    const company = try mercCompanyOfContractForTest(&gs, c);
+    const root = rivals.mercCompanyForce(&gs, company).?;
+    const npc = gs.deploymentContract(root).?;
+    npc.committed_bv = contract_control.fieldableBv(&gs, root);
+    const npc_id = npc.id;
+    // Three of its four crews stand down: a quarter of its committed line.
+    var unseated: usize = 0;
+    for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, company) and unseated < 3) {
+        u.pilot = .none;
+        unseated += 1;
+    };
+    const opened = gs.clock.day_index;
+    while (gs.clock.day_index < opened + contract_control.grace_days) : (gs.clock.advance()) {
+        try contract_control.checkEffectiveness(&gs);
+        try testing.expectEqual(@as(?u32, opened), gs.contracts.get(npc_id).?.ineffective_since);
+        try testing.expectEqual(company, (try routedOwnerForTest(&gs, c)).merc_company);
+    }
+    try contract_control.checkEffectiveness(&gs);
+    try testing.expectEqual(contract_mod.ContractStatus.breached, gs.contracts.get(npc_id).?.status);
+    try testing.expectEqualStrings(c.enemy_key, (try routedOwnerForTest(&gs, c)).faction);
+}
+
 /// The pool player contract `c`'s engagement routes to today, by its owner
 /// (`opforPool`). Tests only.
 fn routedOwnerForTest(gs: *GameState, c: *const contract_mod.Contract) !hull_instance_for_pool.HullOwner {
@@ -7375,6 +7428,57 @@ test "concession and forfeit resolve on the first order as one-step battles" {
         try std.testing.expectEqual(@as(?checklist.Hold, .unread_after_action), checklist.turnHold(&gs));
         try std.testing.expect(!engagementDue(&gs, gs.contracts.getPtr(id).?));
     }
+}
+
+test "an engagement with nobody fit in the line is conceded even when the enemy forfeits: nothing fielded on either side is never a victory" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 3007 });
+    defer gs.deinit();
+    const id = try dueEngagementForTest(&gs, true, 100);
+    gs.faction_rosters.getPtr("DC").?.clearRetainingCapacity();
+    for (gs.units.values()) |*u| u.status = .destroyed;
+    const score = gs.contracts.get(id).?.score;
+    const won = gs.stats.battles_won;
+    const lost = gs.stats.battles_lost;
+    const r = try orderForTest(&gs, id, .engage);
+    try std.testing.expectEqual(@as(?battle_phase.Pause, null), r.battle_pause);
+    const report = gs.battle_reports.find(r.battle_report).?;
+    try std.testing.expectEqual(autoresolve.Outcome.defeat, report.outcome);
+    try std.testing.expect(report.conceded);
+    try std.testing.expect(!report.held_field);
+    try std.testing.expectEqual(tuning.battle.score.concede, report.score_delta);
+    try std.testing.expectEqual(score + tuning.battle.score.concede, gs.contracts.get(id).?.score);
+    try std.testing.expectEqual(lost + 1, gs.stats.battles_lost);
+    try std.testing.expectEqual(won, gs.stats.battles_won);
+}
+
+test "a company whose only fit fighter flies in an air lance still wins the enemy's forfeit, drawing no weather" {
+    // No weather is drawn when the enemy forfeits, so the line is judged
+    // with flight permitted: an air-lance fighter is someone fit to field.
+    // The twin keeps its ground line: the .battle stream after both
+    // forfeits is the same, so the fighter's forfeit draws nothing more.
+    var twin = GameState.init(std.testing.allocator, .{ .seed = 3007 });
+    defer twin.deinit();
+    const twin_id = try dueEngagementForTest(&twin, true, 100);
+    twin.faction_rosters.getPtr("DC").?.clearRetainingCapacity();
+    _ = try orderForTest(&twin, twin_id, .engage);
+
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 3007 });
+    defer gs.deinit();
+    const id = try dueEngagementForTest(&gs, true, 100);
+    gs.faction_rosters.getPtr("DC").?.clearRetainingCapacity();
+    for (gs.units.values()) |*u| u.status = .destroyed;
+    try fighterForTest(&gs, id);
+    const won = gs.stats.battles_won;
+    const lost = gs.stats.battles_lost;
+    const r = try orderForTest(&gs, id, .engage);
+    const report = gs.battle_reports.find(r.battle_report).?;
+    try std.testing.expectEqual(autoresolve.Outcome.victory, report.outcome);
+    try std.testing.expect(!report.conceded);
+    try std.testing.expect(report.held_field);
+    try std.testing.expectEqual(tuning.battle.score.forfeit, report.score_delta);
+    try std.testing.expectEqual(won + 1, gs.stats.battles_won);
+    try std.testing.expectEqual(lost, gs.stats.battles_lost);
+    try std.testing.expectEqualSlices(u8, &twin.rng.encode(.battle), &gs.rng.encode(.battle));
 }
 
 test "the after-action names every phase and the order given at it, and the campaign log carries the same lines" {

@@ -35,6 +35,7 @@ const actors_m = @import("actors.zig");
 const rivals_m = @import("rivals.zig");
 const officers_m = @import("officers.zig");
 const personnel = @import("personnel.zig");
+const merc_contracts = @import("merc_contracts.zig");
 
 pub const grace_days: u32 = tuning.contract.grace_days;
 pub const cooling_days: u32 = tuning.contract.cooling_days;
@@ -375,9 +376,11 @@ pub fn recall(gs: *GameState, company: types.ForceId) !u32 {
 }
 
 /// Merc company `id` walks out on its running contract as it dissolves
-/// (docs/p5d-conflict-world-design.md §D "Release", R11b-D7, R12-D4): the
-/// player's recall of its root company force with the player's own effects
-/// omitted. On station the contract is breached, the pro-rated advance
+/// (docs/p5d-conflict-world-design.md §D "Release", R11b-D7, R12-D4), or
+/// on station as combat-ineffective past the grace window
+/// (`checkEffectiveness`; decision U2): the player's recall of its root
+/// company force with the player's own effects omitted. On station the
+/// contract is breached, the pro-rated advance
 /// (`breachClawback`) debited quietly from its base HQ's funds
 /// (`rivals.chargeMercCompanyFunds`) and its tour finished (`finishTour`);
 /// in transit it is aborted with no clawback (`abortInTransit`). Then the
@@ -461,41 +464,90 @@ pub fn arrive(gs: *GameState, c: *contract_mod.Contract) void {
 
 /// The employer served the breach notice on `day`: the contract fell below
 /// half strength and `checkEffectiveness` opened the `grace_days` window.
+/// True of any outfit's contract; the notice stop reads only the player's
+/// (`checklist.advanceStop`).
 pub fn breachNoticeServed(c: *const contract_mod.Contract, day: u32) bool {
     return c.status == .active and c.ineffective_since == day;
 }
 
-/// Daily: the combat-ineffectiveness clock. Below half the committed
-/// force, the grace window opens (buy local replacements with local
-/// funds); expire it unfilled and the employer declares breach.
-/// `committed_bv` is the snapshot taken at acceptance; only battle moves
-/// the live figure against it, because selling, stripping, mothballing
-/// and transferring a hull are refused while its company is deployed.
-/// The player's contracts only (`contractOwnedByPlayer`): the breach clause
-/// is the player's.
+/// What the combat-ineffectiveness clock does to a contract on station
+/// today: nothing, the window clears (back at or above the floor), the
+/// window opens (below it), or the window has run `grace_days` and the
+/// contract is breached.
+const EffectivenessStep = enum { steady, cleared, opened, expired };
+
+/// The clock's step for contract `c` on `today`, given whether its company
+/// meets the floor today (`combatEffective`). Every outfit's. Pure.
+fn effectivenessStep(c: *const contract_mod.Contract, effective: bool, today: u32) EffectivenessStep {
+    if (effective) return if (c.ineffective_since != null) .cleared else .steady;
+    const since = c.ineffective_since orelse return .opened;
+    return if (today >= since + grace_days) .expired else .steady;
+}
+
+/// Daily: the combat-ineffectiveness clock (ARCH §7 "Breach clause";
+/// docs/p5d-conflict-world-design.md §L principle 3, decision U2), one rule
+/// for every contract on station, the player's and every merc company's.
+/// Below `effective_min_pct` of the committed force (`fieldableBv`,
+/// `combatEffective`) the grace window opens in `ineffective_since` (buy
+/// local replacements with local funds); back at or above, it clears;
+/// expired unfilled, the contract is breached. `committed_bv` is the
+/// snapshot taken at acceptance; only battle moves the live figure against
+/// it, because selling, stripping, mothballing and transferring a hull are
+/// refused while its company is deployed. The player's contract logs the
+/// opening and clearing (the opening is the employer's notice,
+/// `breachNoticeServed`) and is breached by `breach`. A merc company's is
+/// quiet and is breached by `breachIneffectiveMercContract`. Draws nothing.
 pub fn checkEffectiveness(gs: *GameState) !void {
     var it = gs.contracts.iterator();
     while (it.next()) |entry| {
         const c = entry.value_ptr;
-        if (c.status != .active or c.committed_bv <= 0 or !gs.contractOwnedByPlayer(c)) continue;
+        if (c.status != .active or c.committed_bv <= 0) continue;
         const now = fieldableBv(gs, c.assigned_company);
-        const effective = combatEffective(now, c.committed_bv);
-        if (effective) {
-            if (c.ineffective_since != null) {
-                c.ineffective_since = null;
-                try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[objective] company back above half strength — employer satisfied", .{});
-            }
-            continue;
+        const step = effectivenessStep(c, combatEffective(now, c.committed_bv), gs.clock.day_index);
+        switch (step) {
+            .steady, .expired => {},
+            .cleared => c.ineffective_since = null,
+            .opened => c.ineffective_since = gs.clock.day_index,
         }
-        if (c.ineffective_since == null) {
-            c.ineffective_since = gs.clock.day_index;
-            try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[objective] COMBAT-INEFFECTIVE: fieldable {d} BV of {d} committed — {d} days to buy replacements locally (the contract world's hulls are on the home HQ's Market board, marked @world) or be declared in breach", .{
-                now, c.committed_bv, grace_days,
-            });
-        } else if (gs.clock.day_index >= c.ineffective_since.? + grace_days) {
-            try breach(gs, c, "combat-ineffective past the grace window");
+        switch (gs.contractOutfit(c)) {
+            .player => switch (step) {
+                .steady => {},
+                .cleared => try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[objective] company back above half strength — employer satisfied", .{}),
+                .opened => try gs.log(.contract, .{ .company = c.assigned_company, .contract = c.id }, "[objective] COMBAT-INEFFECTIVE: fieldable {d} BV of {d} committed — {d} days to buy replacements locally (the contract world's hulls are on the home HQ's Market board, marked @world) or be declared in breach", .{
+                    now, c.committed_bv, grace_days,
+                }),
+                .expired => try breach(gs, c, "combat-ineffective past the grace window"),
+            },
+            .merc_company => |id| if (step == .expired) try breachIneffectiveMercContract(gs, id, c),
         }
     }
+}
+
+/// Merc company `id`'s contract `c` on station is breached as
+/// combat-ineffective past the grace window (`checkEffectiveness`;
+/// docs/p5d-conflict-world-design.md decisions U2, U3): by
+/// `breachMercCompanyContract`, the player's recall with the player's own
+/// effects omitted, so the company leaves the forces present today. Each
+/// player contract holding a position (`Contract.holdsPosition`) on the
+/// other side of `c`'s conflict gets one `.contract` log line tagged with
+/// it and its company, `[opposition]` and the company's leaving
+/// (`merc_contracts.leavingNoticeText`); none when no such position is held.
+/// Every notice is formatted and its log room reserved before the breach's
+/// first change (rules 12, 17), so an error changes nothing. Draws nothing.
+fn breachIneffectiveMercContract(gs: *GameState, id: types.MercCompanyId, c: *const contract_mod.Contract) !void {
+    var scratch = std.heap.ArenaAllocator.init(gs.scratch());
+    defer scratch.deinit();
+    const sa = scratch.allocator();
+    var notices: std.ArrayListUnmanaged(state_mod.LogEntry) = .empty;
+    if (c.conflict_id != .none) for (gs.contracts.values()) |*held| {
+        if (!gs.contractOwnedByPlayer(held) or !held.holdsPosition()) continue;
+        if (held.conflict_id != c.conflict_id or held.side != c.side.other()) continue;
+        const text = try merc_contracts.leavingNoticeText(sa, gs, id, c);
+        try notices.append(sa, try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[opposition] {s}", .{text}));
+    };
+    try gs.reserveLog(notices.items.len);
+    try breachMercCompanyContract(gs, id);
+    for (notices.items) |entry| gs.commitLog(entry);
 }
 
 /// The transports that sailed with a company go back to
@@ -1709,7 +1761,6 @@ test "acceptContract: arc contract attaches actors (len > 0) and advances next_a
 test "a merc company at home and a player company idle on the same world take one conflict's aggressor position with the same transit and arrival day, today plus the days between the worlds" {
     // docs/p5d-conflict-world-design.md §A "NPC company location and
     // travel"; decision P5: one travel rule.
-    const merc_contracts = @import("merc_contracts.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87101 });
     defer gs.deinit();
     const id = try merc_contracts.conflictForTest(&gs);
@@ -1736,7 +1787,6 @@ test "a merc company at home and a player company idle on the same world take on
 
 test "a merc company takes its position on its close day and is refused TooLateToArrive the day after or when no day reaches it, each refusal changing nothing" {
     // docs/p5d-conflict-world-design.md §A "Arriving late"; rule 13.
-    const merc_contracts = @import("merc_contracts.zig");
     const campaign_backup = @import("campaign_backup.zig");
     const digest = @import("digest.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87102 });
@@ -1779,7 +1829,6 @@ test "a merc company takes its position on its close day and is refused TooLateT
 test "the NPC entry refuses a lance, a player company, a deployed, returning or dissolved company and its own outfit's other side, each changing nothing, and another outfit's other side refuses nothing" {
     // docs/p5d-conflict-world-design.md §A "Both sides" per outfit (decision
     // D16), §D; decision R11b-D4; rule 13.
-    const merc_contracts = @import("merc_contracts.zig");
     const campaign_backup = @import("campaign_backup.zig");
     const digest = @import("digest.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87103 });
@@ -1840,7 +1889,6 @@ test "the NPC entry refuses a lance, a player company, a deployed, returning or 
 test "an NPC hire draws its kind among the aggressor's and the player's terms on .politics with neutral relations, priced off its own outfit's operating cost and not the difficulty, and leaves .market alone" {
     // docs/p5d-conflict-world-design.md §D "The draw is on .politics";
     // decisions R11b-D1, R11b-D2; rule 71's asymmetric twins.
-    const merc_contracts = @import("merc_contracts.zig");
     const campaign_backup = @import("campaign_backup.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87104 });
     defer gs.deinit();
@@ -1913,7 +1961,6 @@ test "an NPC hire draws its kind among the aggressor's and the player's terms on
 
 test "an NPC hire moves its base HQ's funds by the advance and signing bonus less the freight at the full rate, with no ledger row or line and the player's funds untouched" {
     // Decisions R11b-D4, R11b-D9.
-    const merc_contracts = @import("merc_contracts.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87105 });
     defer gs.deinit();
     const id = try merc_contracts.conflictForTest(&gs);
@@ -1936,7 +1983,6 @@ test "an NPC hire moves its base HQ's funds by the advance and signing bonus les
 test "an NPC hire changes nothing, its contract id and .politics included, when any allocation fails" {
     // Rules 12, 69: the hire's one fallible step, the contract map's room,
     // is prepared before its first mutation (the contract's insertion).
-    const merc_contracts = @import("merc_contracts.zig");
     const digest = @import("digest.zig");
     var failures: usize = 0;
     var i: usize = 0;

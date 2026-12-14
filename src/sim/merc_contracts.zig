@@ -5,7 +5,10 @@
 //! side hires merc companies as contracts of the player's type through the
 //! player's acceptance (`contract_control.hireMercCompany`); each travels,
 //! arrives, is paid, completes and goes home by the player's travel,
-//! arrival, payday, completion and recall cores, quietly. The companies on
+//! arrival, payday, completion and recall cores, quietly, and below half
+//! strength past the grace window is breached by the player's
+//! combat-ineffectiveness clock (`contract_control.checkEffectiveness`;
+//! decision U2), a player holding the other side told. The companies on
 //! station for a side are that side's forces present (§A "The opposing
 //! force is built from records", P5d.1k): `forcesPresent` is the one owner
 //! the battle routing, the resolution sum, the rival overlay and the
@@ -49,7 +52,10 @@ const rivals = @import("rivals.zig");
 /// none, which no loaded campaign holds, has neither. No step writes a
 /// ledger row or news item, and none a log line but an arrival's
 /// late-arrival notice to a player holding the other side of its conflict
-/// (`runArrivals`; decision R11b-D9, §A "Briefing honesty"). Each step and
+/// (`runArrivals`; decision R11b-D9, §A "Briefing honesty"); the other NPC
+/// contract line is the leaving notice of a contract breached as
+/// combat-ineffective, which the player's clock writes
+/// (`contract_control.checkEffectiveness`, `leavingNoticeText`). Each step and
 /// each hire is failure-atomic; the advance command's campaign backup keeps
 /// the day atomic (rule 17).
 pub fn runDaily(gs: *GameState) !void {
@@ -117,6 +123,18 @@ pub fn arrivalNoticeText(alloc: std.mem.Allocator, gs: *const GameState, id: typ
     const world = planet.find(c.planet_key) orelse return error.CorruptSave;
     const employer = faction_mod.find(c.employer_key) orelse return error.CorruptSave;
     return std.fmt.allocPrint(alloc, "{s} reaches {s} for {s}: {s}", .{ company.unit_name, world.name, employer.name, try politics.causeText(alloc, gs, conflict) });
+}
+
+/// The leaving notice's sentence (§D "Release": a company dropping out of
+/// the forces present is logged with its cause; decision U3): "<company>
+/// leaves <world>: combat-ineffective", the company's `unit_name` as stored
+/// and the contract's world by name, for a contract breached on station as
+/// combat-ineffective (`contract_control.checkEffectiveness`). Into
+/// `alloc`. `CorruptSave` for a company or world no record or table holds.
+pub fn leavingNoticeText(alloc: std.mem.Allocator, gs: *const GameState, id: types.MercCompanyId, c: *const contract_mod.Contract) ![]const u8 {
+    const company = gs.merc_companies.get(id) orelse return error.CorruptSave;
+    const world = planet.find(c.planet_key) orelse return error.CorruptSave;
+    return std.fmt.allocPrint(alloc, "{s} leaves {s}: combat-ineffective", .{ company.unit_name, world.name });
 }
 
 /// One NPC contract on station for a side of a conflict (§A "The opposing
@@ -1018,6 +1036,320 @@ test "advance_day over an NPC arrival and its notice to an opposing player posit
     const expected = digest.stateHash(&reference);
 
     var gs = GameState.init(outer.allocator(), .{ .seed = 87011 });
+    _ = try setup.of(&gs);
+    var index: usize = 0;
+    while (true) : (index += 1) {
+        const before = digest.stateHash(&gs);
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+        gs.arena.child_allocator = failing.allocator();
+        const result = commands.execute(&gs, .advance_day);
+        gs.arena.child_allocator = outer.allocator();
+        if (result) |_| {
+            try std.testing.expectEqual(expected, digest.stateHash(&gs));
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+        }
+    }
+    try std.testing.expect(index > 0);
+}
+
+/// Conflict `id`'s first candidate (`firstCandidateForTest`) hired
+/// (`contract_control.hireMercCompany`, which commits its whole fieldable
+/// line) and brought on station today (`contract_control.arrive`). Tests
+/// only.
+fn onStationHireForTest(gs: *GameState, id: types.ConflictId) !struct { company: types.MercCompanyId, contract: types.ContractId } {
+    const company = firstCandidateForTest(gs, id).?;
+    const cid = try contract_control.hireMercCompany(gs, id, rivals.mercCompanyForce(gs, company).?);
+    contract_control.arrive(gs, gs.contracts.getPtr(cid).?);
+    std.debug.assert(gs.contracts.get(cid).?.committed_bv > 0);
+    return .{ .company = company, .contract = cid };
+}
+
+/// Every unit of merc company `id` without its crew, so it fields nothing
+/// (`readiness.unitOperational`); each unit's pilot is kept in `seats`, in
+/// campaign unit order, when given. Tests only.
+fn unseatForTest(gs: *GameState, id: types.MercCompanyId, seats: ?*std.ArrayListUnmanaged(types.PersonId)) !void {
+    for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, id)) {
+        if (seats) |kept| try kept.append(std.testing.allocator, u.pilot);
+        u.pilot = .none;
+    };
+}
+
+/// Everything of the player's an NPC contract's clock must leave alone:
+/// the log, ledger, news, treasury, reputation, cooling, standing and
+/// people. Tests only.
+const PlayerQuietForTest = struct {
+    log: usize,
+    ledger: usize,
+    news: usize,
+    funds: types.CBills,
+    reputation: i32,
+    cooling: usize,
+    standing: u64,
+    people: u64,
+
+    fn of(gs: *GameState) PlayerQuietForTest {
+        var standing = std.hash.Wyhash.init(0);
+        @import("digest.zig").update(&standing, gs.faction_standing);
+        return .{
+            .log = gs.event_log.items.len,
+            .ledger = gs.ledger.transactions.items.len,
+            .news = gs.news_items.count(),
+            .funds = gs.funds,
+            .reputation = gs.reputation,
+            .cooling = gs.faction_cooling.items.len,
+            .standing = standing.final(),
+            .people = playerPeopleHashForTest(gs),
+        };
+    }
+};
+
+test "an NPC contract on station below half its committed strength opens the player's grace window quietly, recovering clears it quietly, and past the window it is breached by the player's recall rule, leaving the forces present and unpaid" {
+    // docs/p5d-conflict-world-design.md §L principle 3, §D "Release";
+    // decision U2; ARCH §7 "Breach clause".
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87012 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    const hire = try onStationHireForTest(&gs, id);
+    const root = rivals.mercCompanyForce(&gs, hire.company).?;
+    const quiet = PlayerQuietForTest.of(&gs);
+    var seats: std.ArrayListUnmanaged(types.PersonId) = .empty;
+    defer seats.deinit(std.testing.allocator);
+
+    // Below the floor: the window opens today, with no line.
+    try unseatForTest(&gs, hire.company, &seats);
+    try contract_control.checkEffectiveness(&gs);
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index), gs.contracts.get(hire.contract).?.ineffective_since);
+    try std.testing.expectEqual(quiet, PlayerQuietForTest.of(&gs));
+    // Its crews back the next day: the window clears, with no line.
+    var i: usize = 0;
+    for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, hire.company)) {
+        u.pilot = seats.items[i];
+        i += 1;
+    };
+    gs.clock.advance();
+    try contract_control.checkEffectiveness(&gs);
+    try std.testing.expectEqual(@as(?u32, null), gs.contracts.get(hire.contract).?.ineffective_since);
+    try std.testing.expectEqual(quiet, PlayerQuietForTest.of(&gs));
+
+    // Below again: the window runs `grace_days` on station, then breaches.
+    gs.clock.advance();
+    try unseatForTest(&gs, hire.company, null);
+    const opened = gs.clock.day_index;
+    try contract_control.checkEffectiveness(&gs);
+    while (gs.clock.day_index + 1 < opened + contract_control.grace_days) {
+        gs.clock.advance();
+        try contract_control.checkEffectiveness(&gs);
+        try std.testing.expectEqual(contract_mod.ContractStatus.active, gs.contracts.get(hire.contract).?.status);
+        try std.testing.expectEqual(@as(?u32, opened), gs.contracts.get(hire.contract).?.ineffective_since);
+    }
+    gs.clock.advance();
+    const today = gs.clock.day_index;
+    const clawback = contract_control.breachClawback(&gs, gs.contracts.getPtr(hire.contract).?);
+    try std.testing.expect(clawback > 0);
+    const funds = try rivals.mercCompanyFunds(&gs, hire.company);
+    const home_day = today + contract_control.returnDays(&gs, root, gs.contracts.get(hire.contract).?.planet_key).?;
+    const hired = aggressorHires(&gs, id);
+    try contract_control.checkEffectiveness(&gs);
+    const breached = gs.contracts.get(hire.contract).?;
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, breached.status);
+    try std.testing.expectEqual(@as(?u32, today), breached.breach_day);
+    try std.testing.expectEqual(funds - clawback, try rivals.mercCompanyFunds(&gs, hire.company));
+    try std.testing.expectEqual(@as(?u32, home_day), gs.force(root).?.return_eta_day);
+    try std.testing.expect(!rivals.mercCompanyOnContract(&gs, hire.company));
+    try std.testing.expectEqual(quiet, PlayerQuietForTest.of(&gs));
+    {
+        const present = try forcesPresent(&gs, std.testing.allocator, id, .aggressor, today);
+        defer std.testing.allocator.free(present);
+        try std.testing.expectEqual(@as(usize, 0), present.len);
+        const known = try forcesKnown(&gs, std.testing.allocator, id, .aggressor, today);
+        defer std.testing.allocator.free(known);
+        try std.testing.expectEqual(@as(usize, 0), known.len);
+    }
+    // The side still counts the contract it backed, so it hires no one in
+    // its place, and no payday credits it.
+    try std.testing.expectEqual(hired, aggressorHires(&gs, id));
+    const after = try rivals.mercCompanyFunds(&gs, hire.company);
+    gs.clock.advance();
+    while (!gs.clock.date.isPayday()) gs.clock.advance();
+    try runDaily(&gs);
+    try std.testing.expectEqual(hired, aggressorHires(&gs, id));
+    try std.testing.expectEqual(after, try rivals.mercCompanyFunds(&gs, hire.company));
+}
+
+test "an NPC contract breached as combat-ineffective tells each player position on the other side of its conflict, once, naming the company as stored, its world and the cause, and no position on its side, in another conflict or closed" {
+    // docs/p5d-conflict-world-design.md §D "Release"; decisions U3, K4,
+    // R11b-D9. Rule 41 applies where the log is drawn, so a name carrying
+    // control characters reaches the log as stored text.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87013 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    const hire = try onStationHireForTest(&gs, id);
+    gs.merc_companies.getPtr(hire.company).?.unit_name = "Iron\x1b[31m\nHand\x7f";
+    const k = gs.conflicts.get(id).?;
+    const other = for (gs.conflicts.values()) |*s| {
+        if (s.id != id) break s.id;
+    } else return error.TestUnexpectedResult;
+    const in_transit = try playerPositionForTest(&gs, id, .defender, .transit);
+    const on_station = try playerPositionForTest(&gs, id, .defender, .active);
+    _ = try playerPositionForTest(&gs, id, .aggressor, .active);
+    _ = try playerPositionForTest(&gs, other, .defender, .active);
+    _ = try playerPositionForTest(&gs, id, .defender, .completed);
+    try unseatForTest(&gs, hire.company, null);
+    gs.contracts.getPtr(hire.contract).?.ineffective_since = gs.clock.day_index;
+    for (0..contract_control.grace_days) |_| gs.clock.advance();
+    const log = gs.event_log.items.len;
+    const news_count = gs.news_items.count();
+    const ledger = gs.ledger.transactions.items.len;
+    try contract_control.checkEffectiveness(&gs);
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, gs.contracts.get(hire.contract).?.status);
+    var notices: usize = 0;
+    for (gs.event_log.items[log..]) |entry| notices += @intFromBool(std.mem.indexOf(u8, entry.text, "[opposition]") != null);
+    try std.testing.expectEqual(@as(usize, 2), notices);
+    var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer scratch.deinit();
+    const want = try std.fmt.allocPrint(scratch.allocator(), "[opposition] {s} leaves {s}: combat-ineffective", .{ "Iron\x1b[31m\nHand\x7f", planet.find(k.planet_key).?.name });
+    const told = [_]types.ContractId{ in_transit, on_station };
+    var seen: usize = 0;
+    for (gs.event_log.items[log..]) |entry| {
+        if (std.mem.indexOf(u8, entry.text, "[opposition]") == null) continue;
+        const held = told[seen];
+        seen += 1;
+        try std.testing.expectEqual(state_mod.LogCategory.contract, entry.category);
+        try std.testing.expectEqual(held, entry.contract);
+        try std.testing.expectEqual(gs.contracts.get(held).?.assigned_company, entry.company);
+        try std.testing.expect(std.mem.endsWith(u8, entry.text, want));
+    }
+    try std.testing.expectEqual(news_count, gs.news_items.count());
+    try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+}
+
+test "the clock judges only a merc company's contract on station: on two worlds only the mauled company's contract breaches, and a company off contract or a contract in transit is never judged" {
+    // Rule 71: two NPC positions on two conflicts on two worlds, only one
+    // company mauled; a mauled company with no contract and a mauled
+    // company still in transit stand beside them.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87014 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    const mauled = try onStationHireForTest(&gs, id);
+    const world = gs.conflicts.get(id).?.planet_key;
+    const far = for (gs.conflicts.values()) |*s| {
+        if (!std.mem.eql(u8, s.planet_key, world) and conflict_mod.sideFaction(s, .defender) != null) break s.id;
+    } else return error.TestUnexpectedResult;
+    // A company in transit to the first world, the next it would hire.
+    const travelling = firstCandidateForTest(&gs, id).?;
+    const transit = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, travelling).?);
+    try std.testing.expectEqual(contract_mod.ContractStatus.transit, gs.contracts.get(transit).?.status);
+    try std.testing.expect(gs.contracts.get(transit).?.committed_bv > 0);
+    var spare: [2]types.MercCompanyId = undefined;
+    var n: usize = 0;
+    for (gs.merc_companies.keys()) |company| {
+        if (n == spare.len) break;
+        if (rivals.mercCompanyOnContract(&gs, company)) continue;
+        spare[n] = company;
+        n += 1;
+    }
+    if (n < spare.len) return error.TestUnexpectedResult;
+    // The sound company on the far world, its committed line all it fields;
+    // the idle company on no contract.
+    const sound = try onStationForTest(&gs, spare[0], far, .defender);
+    gs.contracts.getPtr(sound).?.committed_bv = contract_control.fieldableBv(&gs, rivals.mercCompanyForce(&gs, spare[0]).?);
+    try std.testing.expect(gs.contracts.get(sound).?.committed_bv > 0);
+    const idle = spare[1];
+    for ([_]types.MercCompanyId{ mauled.company, travelling, idle }) |company| try unseatForTest(&gs, company, null);
+    const idle_funds = try rivals.mercCompanyFunds(&gs, idle);
+    const travelling_funds = try rivals.mercCompanyFunds(&gs, travelling);
+    const sound_funds = try rivals.mercCompanyFunds(&gs, spare[0]);
+
+    for (0..contract_control.grace_days + 1) |_| {
+        try contract_control.checkEffectiveness(&gs);
+        gs.clock.advance();
+    }
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, gs.contracts.get(mauled.contract).?.status);
+    for ([_]types.ContractId{ sound, transit }, [_]contract_mod.ContractStatus{ .active, .transit }) |cid, status| {
+        const c = gs.contracts.get(cid).?;
+        try std.testing.expectEqual(status, c.status);
+        try std.testing.expectEqual(@as(?u32, null), c.ineffective_since);
+        try std.testing.expectEqual(@as(?u32, null), c.breach_day);
+    }
+    try std.testing.expectEqual(sound_funds, try rivals.mercCompanyFunds(&gs, spare[0]));
+    try std.testing.expectEqual(travelling_funds, try rivals.mercCompanyFunds(&gs, travelling));
+    try std.testing.expect(!rivals.mercCompanyOnContract(&gs, idle));
+    try std.testing.expectEqual(idle_funds, try rivals.mercCompanyFunds(&gs, idle));
+}
+
+test "with an NPC contract served the window the same day, the player's own employer notice stop and lines are those of a twin without it" {
+    // The player's branch of the clock is unchanged (ARCH §7 "Breach
+    // clause"); the notice stop reads only the player's contracts.
+    const campaign_backup = @import("campaign_backup.zig");
+    const checklist = @import("checklist.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87015 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    const hire = try onStationHireForTest(&gs, id);
+    // A player position with nothing in its line against what it committed.
+    const held = try playerPositionForTest(&gs, id, .defender, .active);
+    gs.contracts.getPtr(held).?.committed_bv = 1_000;
+    try @import("tick.zig").clearHolds(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var twins: [2]GameState = .{ try campaign_backup.take(&gs), try campaign_backup.take(&gs) };
+    defer for (&twins) |*g| campaign_backup.discard(g);
+    try unseatForTest(&twins[0], hire.company, null);
+    var stops: [2]?checklist.Stop = undefined;
+    var lines: [2][]const state_mod.LogEntry = undefined;
+    for (&twins, &stops, &lines) |*g, *stop, *added| {
+        const watch = try checklist.watchDay(arena.allocator(), g);
+        const log = g.event_log.items.len;
+        try contract_control.checkEffectiveness(g);
+        stop.* = checklist.advanceStop(g, &watch);
+        added.* = g.event_log.items[log..];
+    }
+    try std.testing.expectEqual(@as(?u32, twins[0].clock.day_index), twins[0].contracts.get(hire.contract).?.ineffective_since);
+    try std.testing.expectEqual(@as(?u32, null), twins[1].contracts.get(hire.contract).?.ineffective_since);
+    try std.testing.expectEqual(stops[1], stops[0]);
+    try std.testing.expectEqual(checklist.StopReason.employer_notice, stops[0].?.reason);
+    try std.testing.expectEqual(held, stops[0].?.contract);
+    try std.testing.expectEqual(@as(usize, 1), lines[0].len);
+    try std.testing.expectEqual(lines[1].len, lines[0].len);
+    for (lines[0], lines[1]) |a, b| {
+        try std.testing.expectEqualStrings(b.text, a.text);
+        try std.testing.expectEqual(held, a.contract);
+    }
+}
+
+test "advance_day over an NPC contract's combat-ineffective breach and its notice to an opposing player position leaves the campaign unchanged at every allocation failure, and the retry is the unfailed day" {
+    // Rules 11, 17, 69: the breach and its log line are one compound step
+    // whose notice is prepared before the breach's first change.
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer outer.deinit();
+    const setup = struct {
+        fn of(g: *GameState) !types.ContractId {
+            const id = try conflictForTest(g);
+            const hire = try onStationHireForTest(g, id);
+            try unseatForTest(g, hire.company, null);
+            g.contracts.getPtr(hire.contract).?.ineffective_since = g.clock.day_index;
+            for (0..contract_control.grace_days - 1) |_| g.clock.advance();
+            _ = try playerPositionForTest(g, id, .defender, .transit);
+            try @import("tick.zig").clearHolds(g);
+            return hire.contract;
+        }
+    };
+    var reference = GameState.init(outer.allocator(), .{ .seed = 87016 });
+    const cid = try setup.of(&reference);
+    const log = reference.event_log.items.len;
+    _ = try commands.execute(&reference, .advance_day);
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, reference.contracts.get(cid).?.status);
+    var notices: usize = 0;
+    for (reference.event_log.items[log..]) |entry| notices += @intFromBool(std.mem.indexOf(u8, entry.text, "[opposition]") != null and std.mem.indexOf(u8, entry.text, "combat-ineffective") != null);
+    try std.testing.expectEqual(@as(usize, 1), notices);
+    const expected = digest.stateHash(&reference);
+
+    var gs = GameState.init(outer.allocator(), .{ .seed = 87016 });
     _ = try setup.of(&gs);
     var index: usize = 0;
     while (true) : (index += 1) {

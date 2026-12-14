@@ -325,7 +325,8 @@ campaign log records each rival merc company's founding and its dissolution,
 with the reason. Rival companies pay the same monthly bills you do (their
 people, their hulls, their base) and fold the way you would, when even
 selling everything and borrowing to the limit could not cover their debts;
-a company that folds while hired walks out on its contract. Losing its meks
+a company that folds while hired walks out on its contract, as does one
+held below half strength on its contract (below). Losing its meks
 alone does not end a company. A company that has lost its hulls stays in the world, out of the fight, and buys
 back toward strength with the money it has above its reserve. A damaged
 company with parts within reach repairs itself back to strength; one whose
@@ -353,7 +354,7 @@ travels to the world and home again the way yours do, arrives when your
 company would on the same route, and is paid by the same terms (an advance,
 a signing bonus less its share of the freight, then the monthly net while it
 is on station), all quietly: nothing reaches your ledger or news, and
-nothing reaches your log unless it arrives against you (below). A company
+nothing reaches your log unless it arrives or leaves against you (below). A company
 that arrives too late is not hired. Its sheet on the Merc companies report
 shows where it is — on its way, on the contract's world, or home — and the
 contract it is on.
@@ -369,7 +370,12 @@ the Contracts screen and the offer on the board each name the companies on
 the other side that you know of: those on the world, and those on their way
 with the day they are due once their hire is known. When a company arrives
 on the world while you hold the other side of its war, the campaign log
-says who arrived, for whom and why; it does not stop the clock. The war's
+says who arrived, for whom and why; it does not stop the clock. A hired
+company is held to the same half-strength rule as yours: below half the
+strength it brought for two weeks, it is in breach and walks out on its
+contract, paying back its share of the advance, and leaves the world. Its
+side hires no one in its place. Against you, the campaign log says which
+company left and why; it does not stop the clock. The war's
 outcome counts the strength of every company on the world for each side on
 the day it is decided, beside the house forces.
 
@@ -434,7 +440,10 @@ hold the ground for a better roll and heavier losses, or pull back early
 and give up the field on a draw. Vehicles fight on their crews' vehicle
 gunnery and driving, not on MechWarrior skills. A company with nothing
 fit to field concedes the engagement: a defeat, scored and reported like
-any other, and its after-action report holds the turn until read. A
+any other, and its after-action report holds the turn until read. It
+concedes even when the enemy has nothing to field either: a fight nobody
+turned up for is never a win. A company with only its fighters fit still
+takes the enemy's forfeit. A
 mauled company can buy a local replacement off the contract world's board
 with its local funds — the treasury still cannot teleport. Assault-class
 structure needs a proper regional bay; the rest of the outfit's growth has

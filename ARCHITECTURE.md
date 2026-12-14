@@ -348,11 +348,15 @@ cheap, copyable, and impossible to mix up.
   commits a company). The companies on station for a side of a conflict
   are its forces present (`merc_contracts.forcesPresent`): the player's
   opposition on the other side of that conflict (§7 "The enemy line") and
-  a term of its resolution sum (§5 "Conflict"). The one line an NPC
-  contract writes is the late-arrival notice: arriving while the player
-  holds the other side of its conflict, it logs one `.contract` line per
-  such player position naming who, for whom and why
-  (`merc_contracts.runArrivals`). The loader admits a contract on a
+  a term of its resolution sum (§5 "Conflict"). The lines an NPC contract
+  writes are the late-arrival notice and the leaving notice: arriving
+  while the player holds the other side of its conflict, it logs one
+  `.contract` line per such player position naming who, for whom and why
+  (`merc_contracts.runArrivals`); breached on station as
+  combat-ineffective (§7 "Victory conditions & contract control") while
+  the player holds the other side, one such line per position names the
+  company, its world and the cause (`merc_contracts.leavingNoticeText`).
+  The loader admits a contract on a
   merc company's root company force only in its hire's shape (no board,
   arc, operation, actor, rival, officer arc or situation, a backing
   conflict, an undissolved company while it runs), never an offer, at most
@@ -1045,7 +1049,10 @@ An engagement with nobody fit to put in the line is **conceded**
 other, a lost battle and a battle fought in the stats, and
 `tuning.battle.score.concede` scored through `recordBattle` (victory
 points at the usual rate). The after-action sheet shows what was given
-up.
+up. This holds when the enemy forfeits too: with no weather drawn, the line
+is judged with flight permitted, and nobody fit concedes, so an engagement
+with nothing fielded on either side is never a victory; a forfeit while
+someone is fit stays a bloodless win.
 
 **Who holds the field keeps the wrecks** (12D.3, CamOps salvage): on a lost
 field every hull wrecked there must be dragged off (salvage lance, trucks,
@@ -1095,7 +1102,16 @@ the field, or recall it early — recall and combat-ineffectiveness (fieldable
 BV under half the committed force, with a grace window to buy local
 replacements from local funds) trigger the **breach clause**: pro-rated
 advance clawback, forfeited remainder, reputation loss, and a cooling
-period with that employer's faction.
+period with that employer's faction. The combat-ineffectiveness clock
+(`contract_control.checkEffectiveness`) is one rule for every contract on
+station, the player's and every merc company's (docs/p5d-conflict-world-design.md
+§L principle 3, decision U2): the same floor, committed snapshot, grace
+window and `ineffective_since`. A merc company's window opens and clears
+with no line or stop, and past it the contract is breached by
+`contract_control.breachMercCompanyContract` (§9.8), the company leaving
+the forces present that day; a player holding the other side of its
+conflict gets one `[opposition]` line (decision U3). Until then a company
+that fields nothing is passed over in the routing (decision K3).
 
 Each engagement resolves in an isolated operation workspace, including concession,
 forfeit, casualties, salvage, prisoners, completion, reports, decisions, automatic
@@ -1574,7 +1590,11 @@ breached contract still counts toward its side's hires (R11b-D3), so the
 side hires no one in its place. A breached contract is not on station, so
 the folded company leaves the conflict's forces present that day and the
 player's next engagement there meets the next company present or the house
-force (§7 "Who the enemy is"). The breach and the sales
+force (§7 "Who the enemy is"). The same breach ends a contract on station
+whose company stays below half its committed strength past the player's
+grace window (`contract_control.checkEffectiveness`; decision U2), with the
+same omissions but for the one `[opposition]` line to a player holding the
+other side (decision U3). The breach and the sales
 commit before the staged dissolution in both `commitDissolutions` and the
 direct `liquidateMercCompany`. A dissolution liquidates and spawns one
 replacement as before, and its line reads `dissolved: bankrupt`; the direct
@@ -1993,7 +2013,10 @@ company.
 combat-ineffectiveness with no affordable local replacements — costs a
 pro-rated slice of the advance back, forfeits remaining payments, −2
 reputation, and a cooling period with the employer's faction (their offers
-run thinner and cheaper for about a year).
+run thinner and cheaper for about a year). The combat-ineffectiveness clock
+runs for every outfit's contract on station; a merc company's breach
+carries the clawback from its base's funds and none of the player's other
+effects (`contract_control.breachMercCompanyContract`, §9.8).
 
 **Solvency is one rule per outfit** (decision P6;
 docs/p5d-conflict-world-design.md §L principle 3, R12). `treasury` owns it,

@@ -18188,6 +18188,55 @@ test "merc company contracts in transit, on station and completed, and a company
     try expectCurrentRoundTripForTest(store, &loaded);
 }
 
+test "a merc company contract with its grace window open saves and loads whole, plays on through its combat-ineffective breach as the never-saved campaign does, and the breached contract saves and loads whole" {
+    // docs/p5d-conflict-world-design.md decision U2; rules 46, 53, 70. The
+    // window is the contract's existing `ineffective_since`; its committed
+    // strength stands at three times what the company fields, so the clock
+    // runs out unanswered.
+    const commands = @import("../sim/commands.zig");
+    const contract_control = @import("../sim/contract_control.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87304 });
+    defer gs.deinit();
+    const ids = try npcContractsCampaignForTest(&gs);
+    const c = gs.contracts.getPtr(ids[1]).?;
+    c.committed_bv = 3 * contract_control.fieldableBv(&gs, c.assigned_company);
+    try std.testing.expect(c.committed_bv > 0);
+    c.ineffective_since = gs.clock.day_index;
+    const breach_day = gs.clock.day_index + contract_control.grace_days;
+
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try saveAsNewForTest(store, &gs);
+    try expectCurrentRoundTripForTest(store, &gs);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(@as(?u32, gs.clock.day_index), loaded.contracts.get(ids[1]).?.ineffective_since);
+    // The window is in the digest: another opening day is another campaign.
+    const hash = digest.stateHash(&gs);
+    gs.contracts.getPtr(ids[1]).?.ineffective_since = null;
+    try std.testing.expect(digest.stateHash(&gs) != hash);
+    gs.contracts.getPtr(ids[1]).?.ineffective_since = gs.clock.day_index;
+
+    // Both play on through the breach.
+    while (gs.clock.day_index < breach_day) {
+        for ([_]*GameState{ &gs, &loaded }) |g| {
+            try @import("../sim/tick.zig").clearHolds(g);
+            _ = try commands.execute(g, .{ .advance_days = 1 });
+        }
+        try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    }
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, loaded.contracts.get(ids[1]).?.status);
+    try std.testing.expectEqual(@as(?u32, breach_day), loaded.contracts.get(ids[1]).?.breach_day);
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try store.save(&loaded);
+    try expectCurrentRoundTripForTest(store, &loaded);
+    var reloaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer reloaded.deinit();
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&loaded, &reloaded, &difference) orelse "");
+}
+
 test "a dissolved merc company's breached contract with its skeleton on the road home, beside overdrawn and bankrupt companies, saves and loads whole, and plays on through a payday's bills, a fold and the return as the never-saved campaign does" {
     // docs/p5d-conflict-world-design.md R12-D1, R12-D3, R12-D4; rules 46,
     // 53, 70.

@@ -368,9 +368,11 @@ pub const ForeignOutfitForTest = struct {
 ///   capacity, the contract-world board, payday, end of term, warnings);
 /// - `closed`, on the second: a completed tour with victory points (the
 ///   rating, history and worked worlds).
-/// In play, the NPC owners (`merc_contracts.runDaily`) move them: the one in
-/// transit arrives tomorrow, and the active one completes at its end day and
-/// its company starts home.
+/// In play, the NPC owners move them: the one in transit arrives tomorrow
+/// (`merc_contracts.runDaily`), and the active one, far below its committed
+/// strength, is breached as combat-ineffective when the grace window the
+/// next day's clock opens runs out, before its end day
+/// (`contract_control.checkEffectiveness`), and its company starts home.
 pub const ForeignContractsForTest = struct {
     pub const Which = enum { transit, active, closed };
     const count = @typeInfo(Which).@"enum".fields.len;
@@ -800,12 +802,14 @@ pub fn playerProjectionForTest(alloc: std.mem.Allocator, gs: *GameState) !GameSt
 }
 
 /// `fc`'s contracts in `gs` on day `today`, moved from the shape `inserted`
-/// held on day `start` by the NPC owners alone (`merc_contracts.runDaily`):
-/// the one in transit on station from `start + 1` for its term, its company
-/// on its world; the active one completed on its end day, its company on
-/// the road home by the recall travel rule (`contract_control.returnDays`
-/// from that world), or home once that road ends by `today`; the closed one
-/// as it went in. The window ends inside the arrived one's term.
+/// held on day `start` by the NPC owners alone: the one in transit on
+/// station from `start + 1` for its term (`merc_contracts.runDaily`), its
+/// company on its world; the active one, its grace window opened on
+/// `start + 1`, breached `grace_days` later, before its end day
+/// (`contract_control.checkEffectiveness`), its company on the road home by
+/// the recall travel rule (`contract_control.returnDays` from that world),
+/// or home once that road ends by `today`; the closed one as it went in.
+/// The window ends inside the arrived one's term and after the breach.
 pub fn expectForeignContractsEvolvedForTest(gs: *GameState, fc: ForeignContractsForTest, inserted: [3]contract_mod.Contract, start: u32, today: u32) !void {
     const contract_control = @import("contract_control.zig");
     const digest = @import("digest.zig");
@@ -817,9 +821,13 @@ pub fn expectForeignContractsEvolvedForTest(gs: *GameState, fc: ForeignContracts
     try std.testing.expectEqual(@as(?u32, term_end), arrived.end_day);
     try std.testing.expectEqualStrings(arrived.planet_key, gs.force(arrived.assigned_company).?.location_planet.?);
     const released = gs.contracts.get(fc.id(.active)).?;
-    try std.testing.expectEqual(contract_mod.ContractStatus.completed, released.status);
+    const breach_day = start + 1 + contract_control.grace_days;
+    try std.testing.expect(breach_day < inserted[1].end_day.? and breach_day <= today);
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, released.status);
+    try std.testing.expectEqual(@as(?u32, start + 1), released.ineffective_since);
+    try std.testing.expectEqual(@as(?u32, breach_day), released.breach_day);
     const company = gs.force(released.assigned_company).?;
-    const home_day = inserted[1].end_day.? + contract_control.returnDays(gs, released.assigned_company, released.planet_key).?;
+    const home_day = breach_day + contract_control.returnDays(gs, released.assigned_company, released.planet_key).?;
     try std.testing.expectEqual(if (today >= home_day) null else @as(?u32, home_day), company.return_eta_day);
     try std.testing.expectEqual(@as(?[]const u8, null), company.location_planet);
     var closed_then = std.hash.Wyhash.init(0);
@@ -880,10 +888,12 @@ pub fn holdGrowthForTest(gs: *GameState) !void {
 /// may heal its wounded. A also holds another outfit's contracts
 /// (`ForeignContractsForTest`) on the player's contract world and conflict
 /// side (galatea, unbacked, at home): they change only by the NPC owners
-/// (`merc_contracts.runDaily`): the one in transit is on station from
-/// tomorrow for its term, the active one completed on its end day with its
-/// company sent home by the recall travel rule, the closed one as it went
-/// in; and no ledger row, log line, decision, battle report or
+/// (`merc_contracts.runDaily`, the clock's NPC branch in
+/// `contract_control.checkEffectiveness`): the one in transit is on station
+/// from tomorrow for its term, the active one breached as combat-ineffective
+/// when its grace window runs out with its company sent home by the recall
+/// travel rule, the closed one as it went in; and no ledger row, log line,
+/// decision, battle report or
 /// contract-world listing names them or their companies; the rating and the
 /// payday projection read as B's. Both twins hold their merc companies back
 /// from hire for the window (`holdHiresForTest`): A's are committed and

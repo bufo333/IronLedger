@@ -343,12 +343,20 @@ A package has one primary invariant or subsystem outcome.
   other side is announced by a campaign-log notice naming who, for whom
   and why; conflict resolution counts the present companies' strength
   (R11b-D10); no schema step.
-- [ ] P5d.5 NPC contract and battle parity, minus the opposition route met by
-  P5d.1k: NPC companies on a contract fight with their own units, choose
-  doctrine-based withdrawals, concede or breach when unable to field, and
-  never produce
-  zero-vs-zero victories; a rival met as opposing force is named in the
-  briefing and AAR and its standing moves. Needs P5d.1k.
+- [x] P5d.5a unable to field: an engagement in which you field nobody
+  is conceded even when the enemy fields nobody, so no engagement with
+  nothing fielded on either side is a victory; the player's
+  combat-ineffectiveness clock (`contract_control.checkEffectiveness`)
+  runs for every NPC contract on station, quietly, and past the grace
+  window breaches it by the player's recall rule with the player's own
+  effects omitted (`breachMercCompanyContract`), so the company leaves
+  the forces present that day; a player holding the other side gets one
+  `[opposition]` line; no schema step.
+- [ ] P5d.5 NPC contract and battle parity, minus the opposition route
+  met by P5d.1k and the unable-to-field rule met by P5d.5a: NPC
+  companies on a contract fight with their own units, choose
+  doctrine-based withdrawals; a rival met as opposing force is named in
+  the briefing and AAR and its standing moves. Needs P5d.5a.
 - [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
   and escalation hires as NPC company contracts, each with a cause. Needs
   P5d.1k.
