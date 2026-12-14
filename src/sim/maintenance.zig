@@ -1524,7 +1524,7 @@ fn damageForTest(gs: *GameState, u: *unit_mod.Unit) !void {
     try gs.addStock(site, "armor", 1);
 }
 
-test "a merc company's unit costs its base HQ exactly what the player's identical unit costs the ledger, slot for slot and hour for hour, weekly and in the push" {
+test "a merc company's unit costs its base HQ exactly what the player's identical unit costs the ledger, slot for slot and hour for hour, weekly and in the push, with its funds below its reserve floor" {
     for ([_]bool{ false, true }) |push| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 7701 });
         defer gs.deinit();
@@ -1546,6 +1546,12 @@ test "a merc company's unit costs its base HQ exactly what the player's identica
             gs.person(gs.unit(uid).?.tech).?.weekly_hours = 200;
         }
         try std.testing.expectEqual(techWeeklyHoursAvailable(&gs, gs.person(tech).?), techWeeklyHoursAvailable(&gs, gs.person(gs.unit(theirs[0]).?.tech).?));
+        // Its funds a C-bill below its reserve floor: repairs are recovery
+        // and spend within funds alone (docs/p5d-conflict-world-design.md
+        // R13-D2, §L9).
+        const floor = try rivals.mercCompanyReserveFloor(&gs, id);
+        try std.testing.expect(floor > 1);
+        (try rivals.mercCompanyBase(&gs, id)).funds = floor - 1;
 
         const ledger_before = gs.ledger.balance();
         const funds_before = try rivals.mercCompanyFunds(&gs, id);

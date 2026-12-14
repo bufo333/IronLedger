@@ -2050,8 +2050,10 @@ test "a merc company pays for a wreck's fabricated component and its depot rebui
     }
 }
 
-test "a merc company's weekly repairs queue a standing unit's structural damage at its base bay; on the bench it is owned but not fieldable, and it comes back whole, rolled on .rivals alone" {
-    // docs/p5d-conflict-world-design.md R8, R8-D4; rule 57.
+test "a merc company's weekly repairs queue a standing unit's structural damage at its base bay with its funds below its reserve floor; on the bench it is owned but not fieldable, and it comes back whole and paid for, rolled on .rivals alone" {
+    // docs/p5d-conflict-world-design.md R8, R8-D4, R13-D2 (bay work is
+    // recovery and spends within funds alone, below the reserve floor);
+    // rule 57.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 8503 });
     defer gs.deinit();
     var npc: [1]types.UnitId = undefined;
@@ -2062,10 +2064,15 @@ test "a merc company's weekly repairs queue a standing unit's structural damage 
     };
     try gs.addStock(.{ .hq = base }, try destroyStructureForTest(&gs, npc[0], "la."), 1);
     gs.clock.day_index = 7;
+    const floor = try mercCompanyReserveFloor(&gs, id);
+    try std.testing.expect(floor > 1);
+    gs.hqs.getPtr(base).?.funds = floor - 1;
     const owned = mercCompanyHullCounts(&gs, id).meks;
     const streams = gs.rng;
     try @import("maintenance.zig").runWeeklyService(&gs);
     try std.testing.expectEqual(base, jobOnForTest(&gs, npc[0]).?.hq);
+    const job_cost = jobOnForTest(&gs, npc[0]).?.cost;
+    try std.testing.expect(job_cost > 0);
     try hq_ops.runDaily(&gs);
     const u = gs.unit(npc[0]).?;
     try std.testing.expectEqual(unit.UnitStatus.repairing, u.status);
@@ -2075,6 +2082,8 @@ test "a merc company's weekly repairs queue a standing unit's structural damage 
     try std.testing.expectEqual(unit.UnitStatus.ready, u.status);
     for (u.slots.items) |s| if (s.class == .structure) try std.testing.expectEqual(unit.PartCondition.ok, s.condition);
     try std.testing.expect(countsTowardStrength(&gs, u));
+    // The rebuild was paid out of funds that stood below the floor.
+    try std.testing.expect(floor - 1 - gs.hqs.getPtr(base).?.funds >= job_cost);
     for (std.enums.values(rng_mod.Stream)) |stream| if (stream != .rivals) try std.testing.expectEqual(streams.encode(stream), gs.rng.encode(stream));
 }
 
@@ -2509,8 +2518,10 @@ fn listingIndexForTest(gs: *const GameState, id: types.ListingId) ?usize {
     return null;
 }
 
-test "a merc company buys a part off its own board from the cheapest listing its funds cover, ties in board order, and never a black-market, unavailable or other board's listing" {
-    // docs/p5d-conflict-world-design.md R9b-D2; rules 3, 22, 23.
+test "a merc company buys a part off its own board from the cheapest listing its funds cover, below its reserve floor too, ties in board order, and never a black-market, unavailable or other board's listing" {
+    // docs/p5d-conflict-world-design.md R9b-D2, R13-D2 (parts are recovery
+    // and spend within funds alone, below the reserve floor); rules 3, 22,
+    // 23.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 9601 });
     defer gs.deinit();
     var npc: [1]types.UnitId = undefined;
@@ -2527,7 +2538,9 @@ test "a merc company buys a part off its own board from the cheapest listing its
     _ = try partListingForTest(&gs, base, "ppc", 250, 1, 0);
     _ = try partListingForTest(&gs, base, "mlas", 50, 1, 0);
     try std.testing.expectEqual(listingIndexForTest(&gs, cheapest), try mercCompanyPartListing(&gs, id, "ppc", day));
-    // A C-bill short of the cheapest, nothing qualifies.
+    // A C-bill short of the cheapest, nothing qualifies; at its price, far
+    // below the reserve floor, it does.
+    try std.testing.expect(try mercCompanyReserveFloor(&gs, id) > 250);
     gs.hqs.getPtr(base).?.funds = 249;
     try std.testing.expectEqual(@as(?usize, null), try mercCompanyPartListing(&gs, id, "ppc", day));
     gs.hqs.getPtr(base).?.funds = 250;

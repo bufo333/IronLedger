@@ -18037,10 +18037,10 @@ test "a promoted, a demoted and a pressed merc company save and load whole, the 
     gs.merc_companies.getPtr(promoted).?.band_since_day = day - 3;
     gs.merc_companies.getPtr(demoted).?.band_key = "band_1_2";
     gs.merc_companies.getPtr(demoted).?.band_since_day = day - 2;
-    // The pressed company: the first band_3 company home with no fighter and
-    // more line units than its ladder keeps, so its first sale is a line
-    // unit.
-    const keep = @as(usize, @import("../domain/tuning.zig").t.generation.npc_min_viable_lances) * @import("../domain/force.zig").lance_size;
+    // The pressed company: the first band_3 company not on its own contract,
+    // with no fighter and more line units than its ladder keeps, so its
+    // first sale is a line unit.
+    const keep = @as(usize, @import("../domain/tuning.zig").t.generation.npc_min_viable_lances) * force_mod.lance_size;
     const pressed = for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
         if (company.dissolved_day != 0 or !std.mem.eql(u8, company.band_key, "band_3") or rivals_m.mercCompanyOnContract(&gs, id)) continue;
         const counts = rivals_m.mercCompanyHullCounts(&gs, id);

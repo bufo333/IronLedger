@@ -345,8 +345,9 @@ fn prepareLifecycleLog(gs: *GameState, alloc: std.mem.Allocator, actions: []cons
 ///    is liquidated and replaced, in one commit. No sold hull reaches any
 ///    board, so no buyer in step 4 sees one (R10-D1).
 /// 3. The cash-pressure ladder (`merc_growth.runLadder`): every company now
-///    active, in id order, that is below zero and home sells through the
-///    player's sale owner until its funds are back at zero (R13-D3). The
+///    active, in id order, that is below zero and not out on its own
+///    contract (`rivals.mercCompanyOnContract`) sells through the player's
+///    sale owner until its funds are back at zero (R13-D3). The
 ///    fold was judged in step 2, so no ladder sale undoes or causes one
 ///    this pass.
 /// 4. Buys: every company now active, replacements included, in id order,
@@ -3081,10 +3082,11 @@ test "a monthly pass bills, folds, sells down the ladder, buys and upgrades, cre
     try std.testing.expectEqual(today, demoted.band_since_day);
 }
 
-test "a promoted company keeps its base as built and then buys by its new band's air rule; a demoted one is a band lower; both are logged" {
+test "a promoted company writes its one [merc] line, keeps its base as built and then buys by its new band's air rule" {
     // docs/p5d-conflict-world-design.md §L8, R13-D5, R13-D6, R13-D9, P3. A
     // band_3 company at its line earns no fighter; promoted to band_4 at a
-    // pass, it buys one at the next.
+    // pass, it buys one at the next. A demotion's band and line are the
+    // monthly pass-order test's (its pressed company).
     const a = std.testing.allocator;
     var gs = GameState.init(a, .{ .seed = 13301 });
     defer gs.deinit();
@@ -3215,32 +3217,45 @@ fn recoveryCompanyForTest(gs: *GameState, id: u32, name: []const u8, world_key: 
     return company_id;
 }
 
-test "a damaged solvent company with supply is back at its line, crewed, whole and at full armour within six months and stays whole six more, while its twin with no reachable supply waits on its parts, undissolved and holding its units" {
+/// The two companies of the §L9 recovery fixture and the twin's base site.
+const RecoveryPair = struct { supplied: types.MercCompanyId, twin: types.MercCompanyId, twin_site: types.Site };
+
+/// The §L9 recovery fixture, built on `gs`: a commander and two
+/// `recoveryCompanyForTest` companies on unequal bases, the supplied one
+/// (id 1) on Luthien, its warehouse with room, and its twin (id 2) on
+/// Dieron, its warehouse filled past capacity with PPCs, a part no KGC-0000
+/// carries, so no catalogue order can be placed to it (`sites.orderRoom`).
+/// Both are crewed, teched and staffed as the monthly crew pass leaves them,
+/// so their bays and repairs work from the first week.
+fn recoveryPairForTest(gs: *GameState) !RecoveryPair {
+    _ = try founding.createCommander(gs, "T", .LC, .line_officer);
+    const supplied = try recoveryCompanyForTest(gs, 1, "Supplied Co", test_base);
+    const twin = try recoveryCompanyForTest(gs, 2, "Stranded Co", "dieron");
+    try crewCompaniesForTest(gs);
+    const twin_site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(gs, twin).? };
+    while (sites_mod.orderRoom(gs, twin_site, "ac20") != null) try gs.addStock(twin_site, "ppc", 50);
+    return .{ .supplied = supplied, .twin = twin, .twin_site = twin_site };
+}
+
+test "a damaged solvent company with supply is back at its line, crewed, whole and at full armour within six months and stays whole six more, while its twin with no reachable supply waits on its parts, undissolved and holding its units, and neither's money reaches the other or the player" {
     // docs/p5d-conflict-world-design.md §L9 (the recovery invariant and its
     // proof obligation), R13-D7, R13-D8; rule 71. Two band_3 companies of
-    // sixteen KGC-0000s, damaged alike (`recoveryCompanyForTest`), on
-    // unequal bases: the supplied one on Luthien, its warehouse with room;
-    // the twin on Dieron, its warehouse over capacity, so no catalogue order
-    // can be placed to it (`sites.orderRoom`), and an AC/20 is no staple, so
-    // only an order could bring it. Neither has any battle. Both are held
-    // from hire by their ready day and are rich beyond their bills, so no
-    // ladder sale, fold or band change moves them; a KGC-0000 has no
-    // higher-BV mek to upgrade to and band_3 earns no fighter, so nothing
-    // they buy can damage them again. The bound is six months.
+    // sixteen KGC-0000s, damaged alike, on unequal bases
+    // (`recoveryPairForTest`); an AC/20 is no staple, so only an order could
+    // bring the twin one. Neither has any battle. Both are held from hire by
+    // their ready day and are rich beyond their bills, so no ladder sale,
+    // fold or band change moves them; a KGC-0000 has no higher-BV mek to
+    // upgrade to and band_3 earns no fighter, so nothing they buy can damage
+    // them again. The bound is six months.
     const commands = @import("commands.zig");
     const tick = @import("tick.zig");
     const bound_months = 6;
     var gs = GameState.init(std.testing.allocator, .{ .seed = 13304 });
     defer gs.deinit();
-    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
-    const supplied = try recoveryCompanyForTest(&gs, 1, "Supplied Co", test_base);
-    const twin = try recoveryCompanyForTest(&gs, 2, "Stranded Co", "dieron");
-    // Both crewed, teched and staffed as the monthly crew pass leaves them,
-    // so their bays and repairs work from the first week.
-    try crewCompaniesForTest(&gs);
-    const twin_site: types.Site = .{ .hq = rivals.mercCompanyBaseHq(&gs, twin).? };
-    // A part no KGC-0000 carries fills it past capacity.
-    while (sites_mod.orderRoom(&gs, twin_site, "ac20") != null) try gs.addStock(twin_site, "ppc", 50);
+    const pair = try recoveryPairForTest(&gs);
+    const supplied = pair.supplied;
+    const twin = pair.twin;
+    const twin_site = pair.twin_site;
     var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer scratch.deinit();
     for ([_]types.MercCompanyId{ supplied, twin }) |id| try std.testing.expectEqual(rivals.RepairState.awaiting_parts, try rivals.mercCompanyRepairState(scratch.allocator(), &gs, id));
@@ -3278,13 +3293,35 @@ test "a damaged solvent company with supply is back at its line, crewed, whole a
         }
     }
     try std.testing.expect(whole_month.? <= bound_months);
-    // No order was ever placed to the twin's base, and neither company's
-    // base was ever the destination of the other's order.
+    // No order was ever placed to the twin's base: no supply could reach it.
     for (gs.part_orders.items) |o| try std.testing.expect(!std.meta.eql(o.dest, twin_site));
     for ([_]types.MercCompanyId{ supplied, twin }) |id| try std.testing.expectEqual(@as(u32, 0), gs.merc_companies.get(id).?.dissolved_day);
     try std.testing.expectEqualStrings(test_band, gs.merc_companies.get(supplied).?.band_key);
     // Recovery is quiet: no `[merc]` line in the whole run.
     for (gs.event_log.items[log_before..]) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.text, "[merc] ") == null);
+
+    // Neither company's money reaches the other or the player: the same run
+    // with each company's funds raised by its own unequal sum (bills, depot
+    // work, repairs, the parts and armour lines and the crew pass all spend
+    // alike, both far above every price) ends with each company's funds
+    // exactly its own sum above the first run's, and with those sums taken
+    // back, every hashed value, the player's included, equal to it.
+    const raised = [2]types.CBills{ 1_000_000, 3_000_000 };
+    var other = GameState.init(std.testing.allocator, .{ .seed = 13304 });
+    defer other.deinit();
+    const other_pair = try recoveryPairForTest(&other);
+    for ([_]types.MercCompanyId{ other_pair.supplied, other_pair.twin }, raised) |id, sum| (try rivals.mercCompanyBase(&other, id)).funds += sum;
+    while (other.clock.day_index < gs.clock.day_index) {
+        try tick.clearHolds(&other);
+        _ = try commands.execute(&other, .advance_day);
+    }
+    for ([_]types.MercCompanyId{ supplied, twin }, raised) |id, sum| {
+        try std.testing.expectEqual(try rivals.mercCompanyFunds(&gs, id) + sum, try rivals.mercCompanyFunds(&other, id));
+        (try rivals.mercCompanyBase(&other, id)).funds -= sum;
+    }
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &other, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&other));
 }
 
 /// No listing on any board has id `id`.

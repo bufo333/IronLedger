@@ -313,13 +313,13 @@ buys the better mek and sells its weakest, one a month. The upper tiers earn
 an air lance: a "4 skull" or "5 skull" company buys fighters once its line
 is full and it can afford them beside its reserve; the lower tiers buy none,
 and keep any they already have. A company short of cash sells instead: when
-its cash goes below zero and it is home, it sells its fighters and spare
-vehicles first, then the wrecks it was keeping, then its cheapest line
-units, until its cash is back at zero, never below two lances. A company
-that completes contracts without breaking one, holds its tier six months and
-stays at strength with its reserve in hand rises a tier; one forced to sell
-its line drops one. Its base stays as it was built. The log records each
-rise and fall; its sales, upgrades and fighter buys are quiet.
+its cash goes below zero and it is not out on a contract, it sells its
+fighters and spare vehicles first, then the wrecks it was keeping, then its
+cheapest line units, until its cash is back at zero, never below two lances.
+A company that completes contracts without breaking one, holds its tier six
+months and stays at strength with its reserve in hand rises a tier; one
+forced to sell its line drops one. Its base stays as it was built. The log
+records each rise and fall; its sales, upgrades and fighter buys are quiet.
 Wrecks on a field you held but claimed nothing from are struck off. The
 campaign log records each rival merc company's founding and its dissolution,
 with the reason. Rival companies pay the same monthly bills you do (their

@@ -820,11 +820,12 @@ pub const Tuning = struct {
         /// `line_lances` (checked in `merc_band`). // TUNE
         npc_min_viable_lances: u8,
         /// C-bills a merc company keeps above its reserve floor beyond an
-        /// upgrade's price (`merc_growth.upgradePick`; R13-D4). // TUNE
+        /// upgrade's price (`merc_growth.upgradePick`; R13-D4), at least 0.
+        /// // TUNE
         npc_upgrade_margin_cbills: types.CBills,
         /// C-bills a merc company keeps above its reserve floor beyond a
         /// fighter's price (`rivals.mercCompanyHullPick`; earned air,
-        /// R13-D5). // TUNE
+        /// R13-D5), at least 0. // TUNE
         npc_air_margin_cbills: types.CBills,
         /// Most upgrades a merc company makes in one monthly pass, in
         /// upgrades per month (`merc_growth.upgradeCompany`; R13-D4). // TUNE
