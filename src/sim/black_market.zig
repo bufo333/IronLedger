@@ -142,8 +142,10 @@ pub fn makeDispersedListing(
 /// keeps its destroyed units as wrecks (ARCHITECTURE.md §5 "Ownership"), so
 /// its source is not representable here.
 ///
-/// Called by battle.resolveEngagement after writeHullCombatRecords, only on
-/// a faction or `PER` pool and only on a lost field. At that point each hull
+/// Called by the battle's conclusion, the player's engagement's or an NPC
+/// contract's (ARCHITECTURE.md §7 "NPC engagements"), after
+/// writeHullCombatRecords, only on a faction or `PER` pool and only on a
+/// field the house holds. At that point each hull
 /// in `wrecks` is pool-removed, `.active`, owned by faction `source_faction`,
 /// and in no roster — the limbo state §3.1 describes. This function gives
 /// every such hull exactly one terminal disposition:
@@ -152,9 +154,10 @@ pub fn makeDispersedListing(
 ///   - The remainder transfer to `.market` and surface as dispersed
 ///     black-market listings on worlds other than the battle world.
 ///
-/// Draw order (rule 6 / .battle stream): recovery split is in pool order
-/// (no draw); for each dispersed hull in order: (a) draw world index, then
-/// (b) draw delay.
+/// Draw order (rule 6), on the stream the battle's caller selects (rule
+/// 57; `.battle` for the player's engagement, `.rivals` for an NPC
+/// contract's): recovery split is in pool order (no draw); for each
+/// dispersed hull in order: (a) draw world index, then (b) draw delay.
 ///
 /// Reserve every destination the rule can touch for up to `max_wrecks`
 /// hulls. The faction's roster must already exist for a pool-path battle.
@@ -174,7 +177,7 @@ pub fn prepareEnemyWreckDispersal(
 
 /// Give each lost-field wreck exactly one terminal disposition. Callers must
 /// first reserve destinations with `prepareEnemyWreckDispersal`; this commit
-/// consumes `.battle` draws only for dispersed hulls and cannot allocate.
+/// consumes draws on `stream` only for dispersed hulls and cannot allocate.
 pub fn commitEnemyWreckDispersal(
     gs: *GameState,
     wrecks: []const types.HullInstanceId,
@@ -182,6 +185,7 @@ pub fn commitEnemyWreckDispersal(
     battle_day: u32,
     battle_planet_key: []const u8,
     rng: *rng_mod.Rng,
+    stream: rng_mod.Stream,
 ) void {
     if (wrecks.len == 0) return;
 
@@ -224,9 +228,9 @@ pub fn commitEnemyWreckDispersal(
 
     // Dispersal: transfer to .market and build a black-market listing.
     for (dispersed) |hid| {
-        // Draw: world index, then delay (documented draw order — rule 6 / .battle stream).
-        const widx = rng.random(.battle).uintLessThan(usize, worlds_len);
-        const delay = rng.random(.battle).intRangeAtMost(
+        // Draw: world index, then delay (documented draw order — rule 6).
+        const widx = rng.random(stream).uintLessThan(usize, worlds_len);
+        const delay = rng.random(stream).intRangeAtMost(
             u32,
             tuning.market.black_market_delay_days_min,
             tuning.market.black_market_delay_days_max,
@@ -269,9 +273,10 @@ pub fn disperseEnemyWrecks(
     battle_day: u32,
     battle_planet_key: []const u8,
     rng: *rng_mod.Rng,
+    stream: rng_mod.Stream,
 ) !void {
     try prepareEnemyWreckDispersal(gs, alloc, wrecks.len, source_faction);
-    commitEnemyWreckDispersal(gs, wrecks, source_faction, battle_day, battle_planet_key, rng);
+    commitEnemyWreckDispersal(gs, wrecks, source_faction, battle_day, battle_planet_key, rng, stream);
 }
 
 /// Single owner of the monthly pirate black-market draw (rule 20/76/77;
@@ -538,7 +543,7 @@ test "disperseEnemyWrecks: recovers up to capacity, disperses the remainder to o
     std.mem.copyForwards(types.HullInstanceId, buf[0..n], wrecks[0..n]);
 
     var rng = rng_mod.Rng.init(7201);
-    try disperseEnemyWrecks(&gs, gs.allocator(), buf[0..n], faction_key, battle_day, battle_planet, &rng);
+    try disperseEnemyWrecks(&gs, gs.allocator(), buf[0..n], faction_key, battle_day, battle_planet, &rng, .battle);
 
     // Check recovered hulls.
     const roster = gs.faction_rosters.get(faction_key).?;
@@ -602,7 +607,7 @@ test "disperseEnemyWrecks: every pool wreck reaches exactly one terminal disposi
     defer testing.allocator.free(wrecks);
 
     var rng = rng_mod.Rng.init(7202);
-    try disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng);
+    try disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng, .battle);
 
     // Verify: no hull in the input is still owner==.faction while absent from roster.
     const roster = gs.faction_rosters.get(faction_key).?;
@@ -675,7 +680,7 @@ test "disperseEnemyWrecks: a failing allocator leaves stateHash unchanged" {
         gs.arena.child_allocator = failing.allocator();
 
         var rng = rng_mod.Rng.init(7203 + @as(u64, i));
-        if (disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng)) |_| {
+        if (disperseEnemyWrecks(&gs, gs.allocator(), wrecks, faction_key, battle_day, battle_planet, &rng, .battle)) |_| {
             // Success: state must have changed.
             try testing.expect(digest.stateHash(&gs) != before);
             break;

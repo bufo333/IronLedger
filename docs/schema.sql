@@ -1302,7 +1302,7 @@ CREATE TABLE hull_combat_record (
     cid             INTEGER NOT NULL,
     hull_instance_id INTEGER NOT NULL,                  -- -> hull_instance.id (validated)
     ord             INTEGER NOT NULL,                   -- stable insertion order
-    battle_id       INTEGER NOT NULL DEFAULT 0,         -- BattleId backlink; validated when nonzero
+    battle_id       INTEGER NOT NULL DEFAULT 0,         -- BattleId backlink; validated when nonzero; 0 for an NPC contract's engagement, which has no report
     contract_id     INTEGER NOT NULL DEFAULT 0,         -- ContractId backlink; not validated
     kills           INTEGER NOT NULL DEFAULT 0,         -- kills credited this engagement
     hits_taken      INTEGER NOT NULL DEFAULT 0,         -- count of HullHit rows for this unit

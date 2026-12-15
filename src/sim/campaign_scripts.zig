@@ -359,15 +359,21 @@ pub const ForeignOutfitForTest = struct {
 /// contracts, leave the first company's `ForeignOutfitForTest` holdings
 /// where they are. Each is on the world and conflict side given (a player
 /// contract's) and in a state a player contract rule acts on:
-/// - `transit`, on the third company: an opposed raid arriving tomorrow
-///   (arrival, interdiction, the payday projection);
-/// - `active`, on the second: an opposed raid on station with no
-///   engagement scheduled, far below its committed strength, its attrition
-///   objective met, employer support terms, a monthly net and a term ending
-///   in `active_term_days` (scheduling, events, effectiveness, command
-///   capacity, the contract-world board, payday, end of term, warnings);
+/// - `transit`, on the third company: a garrison arriving tomorrow
+///   (arrival, the payday projection);
+/// - `active`, on the second: a garrison on station with no engagement
+///   scheduled, far below its committed strength, its attrition objective
+///   met, employer support terms, a monthly net and a term ending in
+///   `active_term_days` (events, effectiveness, command capacity, the
+///   contract-world board, payday, end of term, warnings);
 /// - `closed`, on the second: a completed tour with victory points (the
 ///   rating, history and worked worlds).
+/// Each is garrison work with no opposing force, so it faces no threat
+/// (`Contract.facesNoThreat`) and fights no engagement: an NPC contract
+/// that fights moves world state the player's systems share (the house
+/// roster it meets, the wrecks dispersed to the black market), and those
+/// engagements' isolation from the player is `battle`'s own twin
+/// (ARCHITECTURE.md §7 "NPC engagements").
 /// In play, the NPC owners move them: the one in transit arrives tomorrow
 /// (`merc_contracts.runDaily`), and the active one, far below its committed
 /// strength, is breached as combat-ineffective when the grace window the
@@ -406,7 +412,7 @@ pub const ForeignContractsForTest = struct {
         const day = gs.clock.day_index;
         try gs.contracts.ensureUnusedCapacity(alloc, count);
         for (std.enums.values(Which)) |which| {
-            var c: contract_mod.Contract = .{ .id = fx.id(which), .kind = .objective_raid, .employer_key = "LC", .enemy_key = "DC", .planet_key = planet_key, .terms = .{ .length_months = 3, .base_pay_month = 400_000, .overhead_pct = 50 }, .monthly_net = 300_000, .enemy_lances = 2, .enemy_lance_bv = 4_000, .enemy_lance_tons = 200, .conflict_id = conflict, .side = side };
+            var c: contract_mod.Contract = .{ .id = fx.id(which), .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "DC", .planet_key = planet_key, .terms = .{ .length_months = 3, .base_pay_month = 400_000, .overhead_pct = 50 }, .monthly_net = 300_000, .conflict_id = conflict, .side = side };
             switch (which) {
                 .transit => {
                     c.status = .transit;

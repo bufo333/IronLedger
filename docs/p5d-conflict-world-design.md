@@ -664,8 +664,8 @@ beside a known company a rival on the contract names, that rival and its
 status (`rivals.statusFor`), forecasting no next opponent (V3). The link
 still routes no battle and commits no company; only the rival's standing
 moves. Schema v90 adds the report's columns; a v89 report met nobody, the
-documented compatibility value (`migrateV89ToV90`). NPC-vs-NPC engagements
-remain P5d.5; doctrine-based withdrawal landed in P5d.5c.
+documented compatibility value (`migrateV89ToV90`). Doctrine-based
+withdrawal landed in P5d.5c and NPC-vs-NPC engagements in P5d.5d.
 
 *Landed in P5d.5c:* doctrine-based withdrawal (W1–W3). A merc company's
 line fights under the rules of engagement its doctrine picks
@@ -688,6 +688,44 @@ after-action sheet name a company's ROE other than standard, and each rolled
 phase line its term (W3). No new number or draw. Schema v91 adds the three
 columns; every v90 opposing line fought at standard, the exact
 compatibility value (`migrateV90ToV91`).
+
+*Landed in P5d.5d:* NPC engagements (X1–X5). Every active contract that
+faces a threat fights engagements, every outfit's alike
+(`battle.fightsEngagements`), scheduled by `nextBattleGap` on its
+engagement stream: `.battle` for the player's, `.rivals` for another
+outfit's (`battle.engagementStream`; X1), so an NPC contract's fighting
+never moves the player's dice. Another outfit's engagement whose day has
+come is fought in the battle-resolution phase, before the effectiveness
+clock, in contract order, each in its own staged engagement published with
+its next schedule; it never holds the turn, and the contact window, the
+stops and the battle order command stay the player's. It meets what the
+player's routing gives its side (`battle.opforPool`, X1): the companies on
+station on the other side of its conflict in turn, each with its own units
+(NPC-vs-NPC), else the house or local force or the PER roster, never the
+player's company; the abstraction, a forfeit or a line with nobody fit to
+field fights nothing and changes only the next schedule. Its line is its
+company's combat lances by the player's side owner, the player's field
+logistics not applied (no reload census or spend, every working mount fed,
+parts supply at its default; X2, as R11b-D4 leaves lift and straight
+support unapplied), under its doctrine's ROE (W2) and the course the
+unattended orders give (`battle_phases.defaultOrder`; X3), with no
+artillery and no Edge. In a fixed draw order on `.rivals` it leaves (X4)
+the opposition's losses, the hits on its own line (casualties included,
+with no MASH lance and outside the player's statistics), hull combat
+records naming no battle and crediting no kill, custody (whoever holds the
+field keeps its own wrecks seated; a merc company's unit destroyed on a
+field the other side holds is struck off with its hull finalized, as no
+NPC side salvages; a pool's destroyed hulls are finalized on a field the
+contract's line holds and recovered or dispersed by the P4 rule on one the
+house holds), the contract's `battles_fought` and `casualties`, and each
+fighting company's repair push. Nothing else, and nothing the player sees
+but through the company sheet, the `against` line and the leaving notice a
+beaten company's breach writes (X5). Only aggressor sides hire today, so
+in play an NPC contract meets the defender's house or local force; company
+against company is reached once defender sides hire (P5d.1l), with no
+further rule. No new number, table row, verb, screen or stream; no schema
+step: every value lies in an existing column or record the loader already
+admits.
 
 ## §E Garrison and cadre: the threat that chooses to come (D3)
 
@@ -1284,7 +1322,8 @@ notes change, except where marked.
   route by P5d.1k; concession and breach when unable to field are met by
   P5d.5a (U1–U3); the rival met as opposing force named with its standing
   moving is met by P5d.5b (V1–V4); doctrine-based withdrawal is met by
-  P5d.5c (W1–W3); it remains for NPC-vs-NPC.
+  P5d.5c (W1–W3); NPC contracts fighting their own engagements, NPC-vs-NPC
+  included, are met by P5d.5d (X1–X5), which completes it.
 - **P5d.6–P5d.7** have no dependency and keep their place.
 - **P5f.2** (rival bids set the clock) depends on P5d.1o.
 - **P5g.2** (field-HQ charter from the local house): the charter's grantor is
@@ -1361,7 +1400,8 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.5a** unable to field (landed) | An engagement in which the player fields nobody is conceded even when the enemy forfeits (U1); the player's combat-ineffectiveness clock runs for every NPC contract on station and past the grace window breaches it by `breachMercCompanyContract` (U2), with one `[opposition]` line to a player holding the other side (U3); no schema step | 1k, U1–U3 | regression first (nothing fielded on either side was a victory); asymmetric two-world locality (rule 71); breach and notice failure atomicity (rule 69) |
 | **P5d.5b** the rival met (landed) | A battle report records the merc company an engagement met and the rival on the contract that names it (`rivals.opposingRival`, V1), a concession after the company was drawn included (V4); the rival's standing moves by the operation scale through the battle's combat band (V2); the AAR, the after-action sheet and the `against` line name them (V3); schema v90 with its v89 → v90 migration | 5a, V1–V4 | asymmetric two-world locality (rule 71); staged-rival isolation and publication, failure atomicity (rule 69); v89 fixture, per-step failure and refusal tests (rule 51) |
 | **P5d.5c** doctrine-based withdrawal (landed) | A merc company the player meets fights under the ROE its doctrine picks (`rivals.mercCompanyStandingRoe`), its employer's integrated command forcing hold, through the one `battle.effectiveRoe` (W2) and the player's ROE rules: its roll counts against the player's rolls and a lost fight costs its line that ROE's share, the field the player's rule (W1); the AAR and the after-action sheet name it (W3); schema v91 with its v90 → v91 migration | 5b, W1–W3 | owner table and plain-shift rule tests; replay under the recorded ROE; asymmetric two-world locality (rule 71); failure atomicity (rule 69); v90 fixture, per-step failure and refusal tests (rule 51) |
-| **P5d.5** (existing) | Parity as its entry, minus the opposition route met by 1k, the unable-to-field rule met by 5a, the rival met by 5b and the doctrine-based withdrawal met by 5c: an NPC company on a contract fights its own engagements with its own units (NPC-vs-NPC) | 5c | as its entry |
+| **P5d.5d** NPC engagements (landed) | Every NPC contract on station that faces a threat fights its own engagements on the player's schedule, in the daily tick on `.rivals` (X1), against what the player's routing gives its side (`battle.opforPool`: the companies on station on the other side in turn, NPC-vs-NPC, else the house or local force), its line by the player's side owner without the player's field logistics (X2), under its doctrine's ROE and the unattended orders (X3); hits, casualties, custody, records, counters and each company's repair push by the player's owners and nothing else (X4), quietly (X5); no schema step | 5c, X1–X5 | schedule and no-hold tests; fixed-seed course and per-hit replay; custody both ways; NPC-vs-NPC fixture; nothing-to-fight; quiet twin; asymmetric two-world locality (rule 71); failure atomicity and the advance backup (rules 17, 69); save, load and continue (rule 70) |
+| **P5d.5** (complete) | Parity as its entry: the opposition route met by 1k, the unable-to-field rule by 5a, the rival met by 5b, the doctrine-based withdrawal by 5c and NPC contracts fighting their own engagements with their own units (NPC-vs-NPC) by 5d | 5d | as its entry |
 | **P5d content expansion** | Corpus growth toward the §H target; data only | 1d, 1n | corpus report |
 
 No increment needs another increment's unlanded state beyond its listed
@@ -1393,7 +1433,7 @@ removed.
 
 | Requirement | Section | Increment(s) |
 | --- | --- | --- |
-| Direction 1 — each company keeps its own roster | §D, §L | 4b (band roster target); R2 (its units in its own force); 1k (a present company fights with its own units) |
+| Direction 1 — each company keeps its own roster | §D, §L | 4b (band roster target); R2 (its units in its own force); 1k (a present company fights with its own units); P5d.5d (landed: an NPC contract fights its own engagements with its own units, NPC-vs-NPC included, X1–X5) |
 | Direction 2 — contracts come from employer-backed conflicts | §B, §C | 1e (conflicts); 1f (offers only from conflicts) |
 | Direction 3 — garrison/cadre exception | §E | 1f (`stability` postings); 1m (threat emerges later) |
 | Direction 4 — no post-acceptance counter-hire | §A, §D "Rival overlay" | 1k (counter-hire deleted) |
@@ -2217,6 +2257,48 @@ whose design depends on a different choice is re-planned.
     include the term). *Alternatives:* also each known company's doctrine
     ROE in the `against` line; also the company and its ROE on the battle
     screen at the contact pause.
+- **X1 to X5 — NPC engagements. John's choices (the P5d.5d plan's
+  recommendations):**
+  - *X1 — whom an NPC contract's engagement meets.* Exactly what the
+    player's routing gives its side (`battle.opforPool`): the companies on
+    station on the other side of its conflict in turn (NPC-vs-NPC), else
+    the house or local force, else nothing; never the player's company, who
+    meets companies in its own engagements. Every draw of it, its schedule
+    and its wounds' injury dice included, is on `.rivals`, the merc
+    companies' stream. *Alternatives:* companies only, no house-force fights
+    (nothing would fight before P5d.1l); also the player's company on the
+    other side, fought without orders.
+  - *X2 — how its line fights.* The player's side owner on its company
+    force, with the player's field logistics not applied: no reload census
+    or spend, every working mount fed, parts supply at its default, as
+    R11b-D4 leaves lift and straight support unapplied to NPC contracts.
+    *Alternatives:* the side owner unchanged, so every ballistic and missile
+    mount is silenced (NPC companies stock no reloads) and the parts-shortage
+    penalty applies; the enemy-line rule on both sides (a drawn subset at
+    chassis BV × condition and the posted quality).
+  - *X3 — its orders.* The unattended script (`battle_phases.defaultOrder`),
+    its doctrine speaking through its ROE only (W2). *Alternative:*
+    doctrine-chosen orders (aggressive pursues, cautious withdraws at
+    contact), W1's alternative, as its own item.
+  - *X4 — what an NPC engagement leaves.* Hits and casualties on both lines;
+    custody (whoever holds the field keeps its own wrecks seated; a merc
+    company's unit destroyed on a field the other side holds is struck off
+    and its hull finalized, as no NPC side salvages; a pool's destroyed
+    hulls finalized on a field the NPC holds and recovered or dispersed by
+    the P4 rule on one the house holds); hull combat records with no battle
+    and no kill; the contract's `battles_fought` and `casualties`; both
+    companies' repair pushes. Not applied: score, victory points, attrition
+    and early completion (an NPC contract ends at its end day, R11b-D6),
+    experience, kills, awards, morale, fatigue (W1: no NPC morale),
+    prisoners, salvage, battle-loss compensation, reload spend, statistics.
+    *Alternatives:* the holder takes the other side's wrecks as its own units
+    (NPC salvage); a house that holds the field disperses a company's wrecks
+    too; NPC score and victory points.
+  - *X5 — what the player sees.* Nothing new: the effects show through the
+    company sheet's strength and repair state, the `against` line and U3's
+    leaving notice (the R11b-D9 and R12-D6 pattern). *Alternatives:* an
+    `[opposition]` line to a player holding the other side when an opposing
+    company fights; a Newswire item per NPC engagement in reach.
 
 ## Implementation choices (planner-owned; not decisions for John)
 
@@ -2229,7 +2311,9 @@ Each increment plan may refine these under the contract:
 - markets-phase order: the monthly NPC policy pass keeps its place in
   `tick.runMarkets`, by `MercCompanyId` (rule 17);
 - draws only on existing `.rivals` and `.market` for §L; `.politics` only for
-  the political chain;
+  the political chain; an NPC contract's engagements, their schedule
+  included, draw only `.rivals`, the shared battle owners taking the stream
+  from the engagement that starts the fight (P5d.5d, X1);
 - one schema step per state-adding increment, numbered at its own base;
 - exact TUI keys, query row shapes and log wording per increment against
   `docs/tui.md` and rule 39.
@@ -2293,6 +2377,7 @@ Each increment plan may refine these under the contract:
 - Strategic map, territorial ownership change, or scripted canon timeline
   (unless D7 picks them).
 - Desktop OS notifications.
-- NPC-vs-NPC tactical battles (P5d.5 scope).
+- NPC-vs-NPC battles with orders, a report or a battle screen: an NPC
+  engagement is fought unattended and quietly (P5d.5d, X3, X5).
 - Mid-jump reversal of an NPC company's travel; NPC interception en route.
 - NPC artillery before D29 and its own architecture plan.

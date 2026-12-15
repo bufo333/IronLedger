@@ -2106,7 +2106,7 @@ matter until something does.
   roster, choose doctrine-based withdrawals, concede or breach when unable to
   field, and never produce zero-vs-zero victories. Added rule: a rival met as
   opposing force is named in the briefing and the after-action report, and its
-  standing moves. Delivered so far: P5d.5a unable to field (an engagement in
+  standing moves. Delivered: P5d.5a unable to field (an engagement in
   which the player fields nobody is conceded even when the enemy forfeits, so
   nothing fielded on either side is never a victory; the player's
   combat-ineffectiveness clock runs for every NPC contract on station,
@@ -2119,7 +2119,7 @@ matter until something does.
   drawn included; the AAR and the after-action sheet name both, the rival's
   standing moving each engagement by the operation scale through the
   battle's combat band; the battle orders and the active contract name the
-  rival beside its company; schema v90 with its v89 → v90 migration), and
+  rival beside its company; schema v90 with its v89 → v90 migration),
   P5d.5c doctrine-based withdrawal (a merc company the player meets fights
   under the rules of engagement its doctrine picks — aggressive and
   honorable hold, attritional standard, cautious and opportunist cautious —
@@ -2128,8 +2128,19 @@ matter until something does.
   rolls and a lost fight costs its line that ROE's share, the field staying
   the player's rule; the AAR and the after-action sheet name a company's ROE
   other than standard and each rolled phase's enemy ROE term; schema v91
-  with its v90 → v91 migration). Remaining: own-roster fighting of NPC
-  contracts and NPC-vs-NPC engagements.
+  with its v90 → v91 migration), and P5d.5d NPC engagements (every NPC
+  contract on station that faces a threat fights its own engagements on
+  the player's schedule, in the daily tick on the merc companies' `.rivals`
+  stream, against what the player's routing gives its side — the companies
+  on station on the other side in turn, each with its own units
+  (NPC-vs-NPC), else the house or local force — its line by the player's
+  side owner without the player's field logistics, under its doctrine's
+  ROE and the unattended orders; hits, casualties, wreck custody and each
+  company's repair push by the player's owners, quietly; no schema step).
+  Only aggressor sides hire today, so in play an NPC contract meets the
+  defender's house or local force; company against company is reached
+  once defender sides hire (P5d.1l), with no further code. P5d.5 is
+  complete.
 - P5d.6 Employer patience: breaches and refused integrated-command mandates
   lower a house's willingness to post to the outfit. A house can drop the
   outfit from its board for a period; the Contracts screen shows the reason

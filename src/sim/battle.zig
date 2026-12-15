@@ -1,11 +1,13 @@
-//! Battle resolution (Stage 7, P5b; ARCH §7). Adaptation of MekHQ's ACAR.
-//! Combat-class contracts schedule engagements every few weeks; each holds
-//! the turn when its day comes and is fought in phases under the
-//! commander's orders (`battle_phases`), from what the campaign built: BV
+//! Battle resolution (Stage 7, P5b, P5d.5d; ARCH §7). Adaptation of MekHQ's
+//! ACAR. Combat-class contracts schedule engagements every few weeks; the
+//! player's holds the turn when its day comes and is fought in phases under
+//! the commander's orders (`battle_phases`), from what the campaign built: BV
 //! and crew skill, machine condition, fatigue and morale, the support
 //! echelon, and recon. Damage lands on real part slots, casualties go to
 //! the infirmary, salvage and battle-loss comp hit the ledger, and the AAR
 //! names the reasons. Legibility over drama: a loss should trace to causes.
+//! Another outfit's contract fights its own engagements in the daily tick,
+//! through the same owners, quietly (ARCH §7 "NPC engagements").
 
 const std = @import("std");
 const tuning = @import("../domain/tuning.zig").t;
@@ -42,6 +44,7 @@ const artillery_battle = @import("artillery_battle.zig");
 const battle_phases = @import("battle_phases.zig");
 const battle_phase = @import("../domain/battle_phase.zig");
 const commands = @import("commands.zig");
+const rng_mod = @import("rng.zig");
 
 /// Salvage trucks (SVT-1) a company can work a battlefield: operational
 /// (fit crew, not parked or busy) SVT-1s only (ARCH §9.3 active capability).
@@ -80,16 +83,41 @@ pub fn estimatedKills(destroyed_bv: i64) u32 {
 }
 
 /// Days between engagements: ~2/month with variance; garrison work sees
-/// a probe every six weeks or so.
-fn nextBattleGap(gs: *GameState, c: *const contract_mod.Contract) u32 {
-    if (c.kind.isGarrisonClass()) return tuning.battle.garrison_probe_base_days + @as(u32, gs.rng.roll2d6(.battle)) * tuning.battle.garrison_probe_die_days;
+/// a probe every six weeks or so. One 2d6 on `stream`, the contract's
+/// engagement stream (`engagementStream`).
+fn nextBattleGap(rng: *rng_mod.Rng, stream: rng_mod.Stream, c: *const contract_mod.Contract) u32 {
+    if (c.kind.isGarrisonClass()) return tuning.battle.garrison_probe_base_days + @as(u32, rng.roll2d6(stream)) * tuning.battle.garrison_probe_die_days;
     // Command rights set the tempo: integrated employers pick fights.
-    const base: i32 = @as(i32, @intCast(tuning.battle.gap_base_days)) + @as(i32, gs.rng.roll2d6(.battle)) + c.terms.command_rights.gapDelta();
+    const base: i32 = @as(i32, @intCast(tuning.battle.gap_base_days)) + @as(i32, rng.roll2d6(stream)) + c.terms.command_rights.gapDelta();
     return @intCast(@max(min_gap_days, base));
 }
 
 /// The shortest gap between engagements on a non-garrison contract.
 pub const min_gap_days: u32 = 3;
+
+/// The stream every draw of contract `c`'s engagements is on, its schedule
+/// included (rule 57; ARCHITECTURE.md §7 "Fixed dice"): `.battle` for the
+/// player's, `.rivals`, the merc companies' stream, for another outfit's
+/// (docs/p5d-conflict-world-design.md decision X1), so an NPC contract's
+/// fighting never moves the player's dice. Pure.
+fn engagementStream(gs: *const GameState, c: *const contract_mod.Contract) rng_mod.Stream {
+    return if (gs.contractOwnedByPlayer(c)) .battle else .rivals;
+}
+
+/// The streams the hits of an engagement draw on (`applyHits`): the hit,
+/// severity and wound rolls on `battle`, the injury dice
+/// (`medical.inflict`) on `medical`. The engagement's caller selects them
+/// (rule 57).
+const HitStreams = struct {
+    battle: rng_mod.Stream,
+    medical: rng_mod.Stream,
+
+    /// The player's engagement: `.battle` and `.medical`.
+    const player: HitStreams = .{ .battle = .battle, .medical = .medical };
+    /// An NPC contract's engagement: every draw on `.rivals`, its wounds'
+    /// injury dice included (decision X1).
+    const npc: HitStreams = .{ .battle = .rivals, .medical = .rivals };
+};
 
 /// Days until the contract's next engagement; null when none is scheduled
 /// and for another outfit's contract, which has no contact window, stop or
@@ -163,38 +191,57 @@ fn opposingRoe(gs: *GameState, c: *const contract_mod.Contract, resolution: Pool
     return record.opposing_roe;
 }
 
-/// An active player contract with someone to fight. Garrison work fights
-/// too (ARCH §8): the enemy probes the perimeter, but garrison work with no
-/// opposing force has nothing to probe with (`Contract.facesNoThreat`).
-/// Another outfit's contract is never scheduled, due or started
-/// (`GameState.contractOwnedByPlayer`; ARCHITECTURE.md §5 "Ownership").
-fn fightsEngagements(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    if (c.status != .active or !gs.contractOwnedByPlayer(c)) return false;
+/// An active contract with someone to fight, every outfit's alike
+/// (ARCHITECTURE.md §7 "NPC engagements"; docs/p5d-conflict-world-design.md
+/// decision X1). Garrison work fights too (ARCH §8): the enemy probes the
+/// perimeter, but garrison work with no opposing force has nothing to probe
+/// with (`Contract.facesNoThreat`). A contract in transit or closed fights
+/// nothing.
+fn fightsEngagements(c: *const contract_mod.Contract) bool {
+    if (c.status != .active) return false;
     return !c.facesNoThreat();
 }
 
-/// battle_resolution phase, daily: schedule the first engagement of each
-/// active combat-class contract. An engagement whose day arrives is not
-/// fought here: it holds the turn (`engagementDue`) until the commander
-/// fights it with battle orders, after that day's tick (ARCH §6 step 8).
+/// battle_resolution phase, daily (ARCH §6 step 8). First, each contract
+/// that fights engagements (`fightsEngagements`) and has none scheduled is
+/// given its first, every outfit's on its own stream
+/// (`scheduleNextEngagement`). Then each NPC contract whose engagement has
+/// come due (`npcEngagementDue`) fights it, in contract order, each in its
+/// own staged engagement published on its own (`fightNpcEngagement`). The
+/// player's engagement whose day arrives is not fought here: it holds the
+/// turn (`engagementDue`) until the commander fights it with battle orders,
+/// after that day's tick; an NPC engagement never holds it. An error after
+/// an earlier NPC engagement published leaves that one in place; the
+/// advance command's campaign backup restores the day (rule 17).
 pub fn runDaily(gs: *GameState) !void {
+    for (gs.contracts.values()) |*c| {
+        if (!fightsEngagements(c) or c.next_battle_day != null) continue;
+        try scheduleNextEngagement(gs, c);
+    }
+    // Published engagements replace contract values in place and add no
+    // contract, so the ids stay in order and each is read fresh.
     var index: usize = 0;
     while (index < gs.contracts.count()) : (index += 1) {
         const id = gs.contracts.keys()[index];
-        const c = gs.contracts.getPtr(id).?;
-        if (!fightsEngagements(gs, c) or c.next_battle_day != null) continue;
-        var scheduling = gs.*;
-        const next = std.math.add(u32, gs.clock.day_index, nextBattleGap(&scheduling, c)) catch return error.OutOfRange;
-        gs.rng = scheduling.rng;
-        c.next_battle_day = next;
+        if (npcEngagementDue(gs, gs.contracts.getPtr(id).?)) try fightNpcEngagement(gs, id);
     }
 }
 
-/// The contract's scheduled engagement has come due and waits on the
-/// commander: it holds the turn (`checklist.turnHold`) until the final
-/// phase publishes and the next engagement is scheduled.
+/// The player's contract's scheduled engagement has come due and waits on
+/// the commander: it holds the turn (`checklist.turnHold`) until the final
+/// phase publishes and the next engagement is scheduled. Never another
+/// outfit's (`GameState.contractOwnedByPlayer`; `npcEngagementDue`).
 pub fn engagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    if (!fightsEngagements(gs, c)) return false;
+    if (!gs.contractOwnedByPlayer(c) or !fightsEngagements(c)) return false;
+    const day = c.next_battle_day orelse return false;
+    return gs.clock.day_index >= day;
+}
+
+/// Another outfit's contract's scheduled engagement has come due: the
+/// battle-resolution phase fights it the same day (`runDaily`), with no
+/// hold, stop or order of the player's. Pure.
+fn npcEngagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool {
+    if (gs.contractOwnedByPlayer(c) or !fightsEngagements(c)) return false;
     const day = c.next_battle_day orelse return false;
     return gs.clock.day_index >= day;
 }
@@ -366,10 +413,16 @@ fn fightOrders(gs: *GameState, id: types.ContractId, orders: []const battle_phas
     }
 }
 
-/// The next engagement after one is fought, at its RNG position after the
-/// battle's own draws.
+/// Schedules contract `c`'s next engagement `nextBattleGap` days from today
+/// on its engagement stream (`engagementStream`): the first one, and the
+/// next after one is fought, at its RNG position after the battle's own
+/// draws. The draw is made on a copy of the streams and committed with the
+/// day, so `error.OutOfRange` (a day past the calendar) changes nothing.
 fn scheduleNextEngagement(gs: *GameState, c: *contract_mod.Contract) !void {
-    c.next_battle_day = std.math.add(u32, gs.clock.day_index, nextBattleGap(gs, c)) catch return error.OutOfRange;
+    var rng = gs.rng;
+    const next = std.math.add(u32, gs.clock.day_index, nextBattleGap(&rng, engagementStream(gs, c), c)) catch return error.OutOfRange;
+    gs.rng = rng;
+    c.next_battle_day = next;
 }
 
 const SideState = struct {
@@ -383,6 +436,20 @@ const SideState = struct {
     /// Working selected mounts per munition family, prepared before battle RNG.
     family_mounts: std.StringArrayHashMapUnmanaged(u32) = .empty,
     silenced_mounts: u32 = 0,
+    /// The player's field logistics apply to this line: its reloads are
+    /// counted and spent from its field stores, a mount they cannot feed is
+    /// silenced, and its parts supply reads those stores. False for an NPC
+    /// contract's line, which keeps no field stores of the player's kind:
+    /// every working mount fires and its parts supply stands at the
+    /// default (docs/p5d-conflict-world-design.md decision X2, as R11b-D4
+    /// leaves lift and straight support unapplied to NPC contracts).
+    field_logistics: bool = true,
+
+    fn deinit(self: *SideState, alloc: std.mem.Allocator) void {
+        self.family_mounts.deinit(alloc);
+        self.ammo_reserved.deinit(alloc);
+        self.engaged.deinit(alloc);
+    }
 };
 
 /// A ton of a munition family feeds this many mounts for one engagement
@@ -452,8 +519,23 @@ fn playerSideIn(gs: *GameState, alloc: std.mem.Allocator, c: *const contract_mod
 /// Reserves the entire player battle-line and ammunition census before the
 /// battle stream advances. Weather then determines which reserved slots fly.
 fn preparePlayerSide(gs: *GameState, alloc: std.mem.Allocator, c: *const contract_mod.Contract) !SideState {
-    const mods = companyMods(gs, c);
-    var side: SideState = .{ .mods = mods, .site = .{ .company = c.assigned_company } };
+    return prepareLine(gs, alloc, c, true);
+}
+
+/// An NPC contract's line (docs/p5d-conflict-world-design.md decision X2):
+/// its company's combat lances by the player's side owner, reserved as
+/// `preparePlayerSide` reserves them, with the player's field logistics not
+/// applied (`SideState.field_logistics`).
+fn prepareNpcSide(gs: *GameState, alloc: std.mem.Allocator, c: *const contract_mod.Contract) !SideState {
+    return prepareLine(gs, alloc, c, false);
+}
+
+/// The line of contract `c`'s company, its storage reserved before the
+/// engagement's stream advances, with or without the player's field
+/// logistics (`SideState.field_logistics`).
+fn prepareLine(gs: *GameState, alloc: std.mem.Allocator, c: *const contract_mod.Contract, field_logistics: bool) !SideState {
+    const mods = companyMods(gs, c, field_logistics);
+    var side: SideState = .{ .mods = mods, .site = .{ .company = c.assigned_company }, .field_logistics = field_logistics };
     const company = gs.force(c.assigned_company) orelse return side;
 
     var unit_capacity: usize = 0;
@@ -491,15 +573,18 @@ fn populatePlayerSide(gs: *GameState, c: *const contract_mod.Contract, env: terr
     }
 
     // Count only the selected line's working ballistic/missile mounts, then
-    // decide how many each family's stock can feed this fight.
-    @import("field_supply.zig").munitionMountsForUnitsPrepared(&side.family_mounts, gs, side.engaged.items);
-    var fit = side.family_mounts.iterator();
-    while (fit.next()) |entry| {
-        const mounts = entry.value_ptr.*;
-        const need = @import("field_supply.zig").tonsPerBattle(mounts);
-        const have = gs.stockCount(side.site, entry.key_ptr.*);
-        const use = @min(need, have);
-        side.ammo_reserved.putAssumeCapacity(entry.key_ptr.*, use);
+    // decide how many each family's stock can feed this fight. A line
+    // without the player's field logistics counts and reserves nothing.
+    if (side.field_logistics) {
+        @import("field_supply.zig").munitionMountsForUnitsPrepared(&side.family_mounts, gs, side.engaged.items);
+        var fit = side.family_mounts.iterator();
+        while (fit.next()) |entry| {
+            const mounts = entry.value_ptr.*;
+            const need = @import("field_supply.zig").tonsPerBattle(mounts);
+            const have = gs.stockCount(side.site, entry.key_ptr.*);
+            const use = @min(need, have);
+            side.ammo_reserved.putAssumeCapacity(entry.key_ptr.*, use);
+        }
     }
 
     for (company.children.items) |child_id| {
@@ -546,6 +631,8 @@ fn addLancePower(gs: *GameState, c: *const contract_mod.Contract, lance: *const 
         for (u.slots.items) |slot| {
             if (slot.class != .weapon or slot.condition != .ok) continue;
             mounts += 1;
+            // Without the player's field logistics every working mount fires.
+            if (!side.field_logistics) continue;
             const ammo_key = part_mod.munitionFor(slot.part_key) orelse continue;
             const family_mounts = side.family_mounts.get(ammo_key) orelse 0;
             const reserved = side.ammo_reserved.get(ammo_key) orelse 0;
@@ -588,14 +675,16 @@ fn addLancePower(gs: *GameState, c: *const contract_mod.Contract, lance: *const 
 }
 
 /// The campaign-state modifiers: every field a lever the player pulled (or
-/// didn't) long before the shooting started.
-fn companyMods(gs: *GameState, c: *const contract_mod.Contract) autoresolve.CampaignMods {
+/// didn't) long before the shooting started. Without the player's field
+/// logistics (`SideState.field_logistics`) the parts supply stands at its
+/// default.
+fn companyMods(gs: *GameState, c: *const contract_mod.Contract, field_logistics: bool) autoresolve.CampaignMods {
     var mods: autoresolve.CampaignMods = .{};
 
     // Supply state: the company's own field stores — spares on
     // hand, and whether the mess has been feeding people.
     const site: types.Site = .{ .company = c.assigned_company };
-    mods.supply_parts = gs.stockCount(site, part_mod.structure_key) > 0 or gs.stockCount(site, "armor") > 0;
+    if (field_logistics) mods.supply_parts = gs.stockCount(site, part_mod.structure_key) > 0 or gs.stockCount(site, "armor") > 0;
     const shortage = if (gs.force(c.assigned_company)) |f| f.supply_shortage_days else 0;
     mods.supply_provisions = shortage == 0;
 
@@ -662,7 +751,8 @@ const PoolResolution = union(enum) {
     abstraction, // no would-be pool
 };
 
-/// The pool player contract `c`'s engagement today draws from, in order:
+/// The pool contract `c`'s engagement today draws from, the player's or an
+/// NPC contract's alike (ARCHITECTURE.md §7 "NPC engagements"), in order:
 /// the abstraction when nothing is seeded; then the NPC companies on
 /// station on the other side of `c`'s conflict
 /// (`merc_contracts.forcesPresent`), each fighting with its own units, the
@@ -811,18 +901,19 @@ fn moveMetRival(gs: *GameState, report: *const battle_report.BattleReport) !void
     rivals.commitAdjustRival(gs, try rivals.adjustRival(gs, report.rival, report.rival_standing_delta, cause));
 }
 
-/// Fisher-Yates partial draw of n hulls from the filtered candidate list.
-/// Uses gs.rng .battle stream. Returns the first n drawn ids in caller-owned
-/// scratch space. Fallible: propagates OOM from the scratch allocation. Does
-/// not mutate any gs collection — selection only.
-fn drawOpforHulls(gs: *GameState, alloc: std.mem.Allocator, candidates: []const types.HullInstanceId, n: usize) ![]types.HullInstanceId {
+/// Fisher-Yates partial draw of n hulls from the filtered candidate list,
+/// on `stream`, the engagement's (`engagementStream`). Returns the first n
+/// drawn ids in caller-owned scratch space. Fallible: propagates OOM from
+/// the scratch allocation. Does not mutate any gs collection — selection
+/// only.
+fn drawOpforHulls(gs: *GameState, alloc: std.mem.Allocator, candidates: []const types.HullInstanceId, n: usize, stream: rng_mod.Stream) ![]types.HullInstanceId {
     // Copy into resolution scratch, then partial Fisher-Yates for n picks.
     var buf = try alloc.alloc(types.HullInstanceId, candidates.len);
     @memcpy(buf, candidates);
     var i: usize = 0;
     while (i < n) : (i += 1) {
         const remaining = buf.len - i;
-        const j = i + gs.rng.random(.battle).uintLessThan(usize, remaining);
+        const j = i + gs.rng.random(stream).uintLessThan(usize, remaining);
         const tmp = buf[i];
         buf[i] = buf[j];
         buf[j] = tmp;
@@ -854,17 +945,19 @@ const HitSide = struct {
         return .{ .has_mash_lance = side.mods.has_mash_lance, .counts_campaign_losses = true };
     }
 
-    /// A merc company's line: no MASH lance, and its losses are not the
+    /// A merc company's line, opposing the player's or fighting its own
+    /// contract's engagement: no MASH lance, and its losses are not the
     /// player's.
-    const enemy: HitSide = .{ .has_mash_lance = false, .counts_campaign_losses = false };
+    const merc_company: HitSide = .{ .has_mash_lance = false, .counts_campaign_losses = false };
 };
 
 /// Damage the engagement did to one line's hulls and crews, the player's
-/// or a merc company's drawn units alike: one pass per hit on the `.battle`
-/// stream, each picking a uniform target of `engaged` and rolling severity
-/// into armour, a mounted slot, a possible kill with its cause and the
-/// crew's fate (a unit with no crew has none). Appends a `HullHit` per hit
-/// that reaches a live unit and returns the tally the player's losses line
+/// or a merc company's units alike: one pass per hit on `streams.battle`,
+/// each picking a uniform target of `engaged` and rolling severity into
+/// armour, a mounted slot, a possible kill with its cause and the crew's
+/// fate (a unit with no crew has none; `battle_casualties.apply`, its
+/// injury dice on `streams.medical`). Appends a `HullHit` per hit that
+/// reaches a live unit and returns the tally the player's losses line
 /// reads. CamOps/AtB damage and crew-casualty rules; `tuning.battle` holds
 /// every threshold.
 fn applyHits(
@@ -873,17 +966,18 @@ fn applyHits(
     engaged: []const types.UnitId,
     hits: u32,
     hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
+    streams: HitStreams,
 ) !Tally {
     const tb = tuning.battle;
     var tally: Tally = .{};
     for (0..hits) |_| {
-        const uid = engaged[gs.rng.random(.battle).uintLessThan(usize, engaged.len)]; // uniform pick of hit target
+        const uid = engaged[gs.rng.random(streams.battle).uintLessThan(usize, engaged.len)]; // uniform pick of hit target
         const u = gs.unit(uid) orelse continue;
         if (u.status == .destroyed) continue;
         // Dodge: one hit in three aimed at this hull misses. // TUNE
-        if (gs.person(u.pilot)) |dp| if (dp.has("dodge") and gs.rng.random(.battle).uintLessThan(u8, 3) == 0) continue;
+        if (gs.person(u.pilot)) |dp| if (dp.has("dodge") and gs.rng.random(streams.battle).uintLessThan(u8, 3) == 0) continue;
 
-        const severity = gs.rng.roll2d6(.battle);
+        const severity = gs.rng.roll2d6(streams.battle);
         const hit_ch = chassis_mod.find(u.chassis_key);
         var rec: battle_report.HullHit = .{
             .unit = uid,
@@ -899,7 +993,7 @@ fn applyHits(
 
         var ammo_hit = false;
         if (severity >= tb.slot_hit_severity and u.slots.items.len > 0) {
-            const slot = &u.slots.items[gs.rng.random(.battle).uintLessThan(usize, u.slots.items.len)]; // uniform pick of damaged slot
+            const slot = &u.slots.items[gs.rng.random(streams.battle).uintLessThan(usize, u.slots.items.len)]; // uniform pick of damaged slot
             slot.condition = if (slot.condition == .ok) .damaged else .destroyed;
             ammo_hit = slot.class == .ammo;
             rec.slot = slot.slot_key;
@@ -912,7 +1006,7 @@ fn applyHits(
         if (severity >= tb.kill_severity or (u.armor_pct == 0 and severity >= tb.kill_armorless_severity) or cooked_off) {
             // How it died decides what the rebuild needs.
             var cause: unit_mod.WreckCause = if (ammo_hit) .ammo else if (severity >= tb.kill_severity) .engine else .cored;
-            if (cause.needsEngine() and @as(i32, gs.rng.roll2d6(.battle)) <= tuning.loss.scrap_target + gs.diff().scrap_mod) cause = .scrap;
+            if (cause.needsEngine() and @as(i32, gs.rng.roll2d6(streams.battle)) <= tuning.loss.scrap_target + gs.diff().scrap_mod) cause = .scrap;
             u.markWreckedBy(cause); // destroyed, with the structure to show for it
             rec.cause = cause;
             tally.destroyed += 1;
@@ -921,7 +1015,7 @@ fn applyHits(
             tally.damage_value += @divTrunc(u.purchase_price, 2);
         }
 
-        const casualty = try battle_casualties.apply(gs, u.pilot, severity, side.has_mash_lance);
+        const casualty = try battle_casualties.apply(gs, u.pilot, severity, side.has_mash_lance, streams.battle, streams.medical);
         rec.crew = casualty.outcome;
         rec.crew_name = casualty.name;
         tally.wounded += casualty.wounded;
@@ -1078,21 +1172,22 @@ const FieldLoss = struct {
 /// ROE `enemy_roe` (`opposingRoe`) and its term
 /// (`battle_phases.enemyRoeRoll`) among them. Consumes no draw
 /// that depends on orders, so every course of orders sees the same setup.
-/// Pool-path .battle draws: scenario → eligible artillery accuracy. Without
-/// eligible artillery the accuracy draw is absent. No variance draw on the
-/// pool path; force size is already reflected by drawOpforHulls (garrison
-/// via drawSize) and pool depletion/exclusion.
-fn openEngagement(gs: *GameState, c: *const contract_mod.Contract, player: *const SideState, env: terrain_mod.Environment, enemy_bv_override: ?i64, enemy_roe: force_mod.Roe, artillery_result: *?battle_report.ArtilleryResult) Setup {
+/// Pool-path draws on `stream`, the engagement's (`engagementStream`):
+/// scenario → eligible artillery accuracy. Without eligible artillery the
+/// accuracy draw is absent. No variance draw on the pool path; force size
+/// is already reflected by drawOpforHulls (garrison via drawSize) and pool
+/// depletion/exclusion.
+fn openEngagement(gs: *GameState, c: *const contract_mod.Contract, player: *const SideState, env: terrain_mod.Environment, enemy_bv_override: ?i64, enemy_roe: force_mod.Roe, artillery_result: *?battle_report.ArtilleryResult, stream: rng_mod.Stream) Setup {
     // What kind of fight this is (AtB scenario table): it scales
     // the enemy, tilts the roll, weights the score and decides what a
     // held field is worth.
-    const scenario = @import("../domain/scenario.zig").roll(&gs.rng, .battle, c.kind);
+    const scenario = @import("../domain/scenario.zig").roll(&gs.rng, stream, c.kind);
 
     // Pool path: enemy BV is the sum of drawn-hull BVs (passed in); skip the
     // variance 2d6 draw, garrison-probe divisor, and attrition clamp.
     // Abstraction path: the existing engagementEnemyBv / variance / divisor / clamp behaviour.
     const enemy_bv: i64 = if (enemy_bv_override) |ov| ov else blk: {
-        const variance: types.Bp = (@as(types.Bp, gs.rng.roll2d6(.battle)) - 7) * 500;
+        const variance: types.Bp = (@as(types.Bp, gs.rng.roll2d6(stream)) - 7) * 500;
         var bv = engagementEnemyBv(c, player.bv, variance, scenario.enemy_bp, gs.diff().enemy_bp);
         // A garrison probe is a lance or so of the enemy's, not the lot.
         if (c.kind.isGarrisonClass() and c.hasOpfor()) bv = @divTrunc(bv * @min(tuning.battle.garrison_probe_lances, c.enemy_lances), c.enemy_lances);
@@ -1416,9 +1511,10 @@ fn writeHullCombatRecords(
     if (merc.units.len == 0) for (opfor_outcomes) |oc| {
         if (oc == .destroyed or oc == .combat_ineffective) opfor_record_count += 1;
     };
-    // RESERVE: widen to cover both player and opfor records (only fallible step).
+    // RESERVE: widen to cover both lines' records (only fallible step).
     try gs.hull_combat_records.ensureUnusedCapacity(alloc, engaged.len + opfor_record_count);
-    // COMMIT (infallible from here): player records first.
+    // COMMIT (infallible from here): the records of the line whose
+    // engagement it is first, the player's or an NPC contract's.
     for (engaged) |uid| {
         const u = gs.unit(uid) orelse continue;
         if (u.hull_instance_id == .none) continue;
@@ -1474,13 +1570,15 @@ fn writeHullCombatRecords(
 /// The merc line's records, after the reservation in
 /// `writeHullCombatRecords` (infallible): each drawn unit gets the record
 /// the player's units get, folded from the enemy hit log. Whoever holds the
-/// field keeps the wrecks (ARCHITECTURE.md §5 "Ownership"). When the player
-/// holds it (`held_field`), a destroyed unit is struck off (`gs.removeUnit`),
-/// an ordered removal, so the remaining order of future draws holds, and its
-/// hull's final disposition belongs to the salvage owners, as a destroyed
-/// faction hull's does. When the company holds it, a destroyed unit stays
-/// its unit as `applyHits` left it: a `.destroyed` wreck in its lance seat,
-/// which `Unit.standsInLine` keeps out of every later draw.
+/// field keeps the wrecks (ARCHITECTURE.md §5 "Ownership"). When the line
+/// whose engagement it is holds it (`held_field`), a destroyed unit is
+/// struck off (`gs.removeUnit`), an ordered removal, so the remaining order
+/// of future draws holds, and its hull's final disposition belongs to the
+/// player's salvage owners, as a destroyed faction hull's does, or, in an
+/// NPC contract's engagement, to `concludeNpcEngagement`. When the company
+/// holds it, a destroyed unit stays its unit as `applyHits` left it: a
+/// `.destroyed` wreck in its lance seat, which `Unit.standsInLine` keeps out
+/// of every later draw.
 fn commitMercLineRecords(gs: *GameState, drawn: []const types.HullInstanceId, merc: MercLine, held_field: bool, report_id: types.BattleId, contract_id: types.ContractId) void {
     for (drawn, merc.units) |hid, uid| {
         const record = foldHullRecord(hid, uid, 0, merc.hit_log, report_id, contract_id);
@@ -1838,7 +1936,7 @@ fn fightStaged(gs: *GameState, c: *contract_mod.Contract, orders: Orders, resolu
 /// random streams right after them: the battle record's opposing ROE and
 /// the lever availability a pause shows, and for a test the command's
 /// course to compare with `battle_phases.run` and its consequences' draws.
-const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice, rng_after_dice: @import("rng.zig").Rng };
+const Observed = struct { inputs: battle_phases.Inputs, dice: battle_phases.Dice, rng_after_dice: rng_mod.Rng };
 
 /// A verdict a test forces on a finished course before its consequences:
 /// who holds the field, how many hits the enemy line takes and, when set,
@@ -1860,7 +1958,7 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     defer player.family_mounts.deinit(gs.scratch());
     defer player.ammo_reserved.deinit(gs.scratch());
     defer player.engaged.deinit(gs.scratch());
-    const opposition = (try drawOpposition(gs, c, resolution_alloc)) orelse {
+    const opposition = (try drawOpposition(gs, c, resolution_alloc, .battle)) orelse {
         // No weather is drawn when the enemy forfeits, so the line is
         // judged with flight permitted: a fit fighter fields. Nobody fit
         // concedes, so nothing fielded on either side is never a victory.
@@ -1887,8 +1985,8 @@ fn fightStagedObserved(gs: *GameState, c: *contract_mod.Contract, orders: Orders
     }
 
     var artillery_result = try artillery_battle.snapshot(gs, c, .not_ready);
-    const setup = openEngagement(gs, c, &player, env, opposition.enemy_bv_override, enemy_roe, &artillery_result);
-    const dice = battle_phases.Dice.draw(&gs.rng);
+    const setup = openEngagement(gs, c, &player, env, opposition.enemy_bv_override, enemy_roe, &artillery_result, .battle);
+    const dice = battle_phases.Dice.draw(&gs.rng, .battle);
     const inputs = setup.inputs(player.engaged.items.len, opposition.drawn_units.len, leverAvailability(gs, c, env.groundsAir()));
     if (observed) |out| out.* = .{ .inputs = inputs, .dice = dice, .rng_after_dice = gs.rng };
     var final = switch (try courseOf(inputs, dice, orders)) {
@@ -1951,6 +2049,178 @@ fn courseOf(inputs: battle_phases.Inputs, dice: battle_phases.Dice, orders: Orde
     }
 }
 
+/// What an NPC contract's engagement came to (`fightNpcStaged`).
+const NpcEngagement = enum {
+    /// Fought, its consequences applied to the staged workspace.
+    fought,
+    /// Nothing to fight: the workspace is discarded.
+    nothing,
+};
+
+/// Fights NPC contract `id`'s due engagement (ARCHITECTURE.md §7 "NPC
+/// engagements"; docs/p5d-conflict-world-design.md decisions X1–X5) in its
+/// own staged engagement (`battle_preparation.Engagement`) and publishes it
+/// with its next engagement scheduled (`scheduleNextEngagement`), as the
+/// player's engagement publishes. When it has nothing to fight
+/// (`fightNpcStaged`) the workspace is discarded and only its next schedule
+/// changes. Quiet (decision X5): no report, log line, ledger row, news
+/// item, decision, stop or player statistic. Failure changes nothing.
+fn fightNpcEngagement(gs: *GameState, id: types.ContractId) !void {
+    return fightNpcEngagementObserved(gs, id, gs.scratch(), null, null);
+}
+
+/// `fightNpcEngagement` with its staging backed by `backing`, reporting
+/// what the engagement brought to its phases through `observed` and, in a
+/// test, forcing `forced` on its finished course.
+fn fightNpcEngagementObserved(gs: *GameState, id: types.ContractId, backing: std.mem.Allocator, observed: ?*?Observed, forced: ?ForcedVerdict) !void {
+    var engagement = try battle_preparation.Engagement.init(gs, backing);
+    defer engagement.deinit();
+    const staged = &engagement.view;
+    const c = staged.contracts.getPtr(id) orelse return error.UnknownContract;
+    switch (try fightNpcStaged(staged, c, backing, observed, forced)) {
+        .nothing => return scheduleNextEngagement(gs, gs.contracts.getPtr(id).?),
+        .fought => {},
+    }
+    try scheduleNextEngagement(staged, c);
+    var publication = try engagement.prepare(gs);
+    publication.commit(gs, staged);
+}
+
+/// Fights NPC contract `c`'s engagement in the staged workspace `gs`, every
+/// draw on `.rivals` (decision X1), in the player's order: the opposition
+/// routed for its side (`drawOpposition`, `opforPool`: the merc companies
+/// on station on the other side of its conflict in turn, each with its own
+/// units, else the house or local force, never the player's company), its
+/// ROE (`opposingRoe`), the weather, its own line (`prepareNpcSide`,
+/// decision X2) under its doctrine's ROE (`effectiveRoe`), the setup, the
+/// phase dice and the course the unattended orders give
+/// (`battle_phases.defaultOrder`, decision X3), then its consequences
+/// (`concludeNpcEngagement`). The line brings no artillery and spends no
+/// Edge, which decision X4's list of what an NPC engagement leaves does
+/// not hold. `.nothing`, its workspace to be discarded, for the
+/// abstraction, a forfeit, or a line with nobody fit to field (decision
+/// K3).
+fn fightNpcStaged(gs: *GameState, c: *contract_mod.Contract, resolution_backing: std.mem.Allocator, observed: ?*?Observed, forced: ?ForcedVerdict) !NpcEngagement {
+    var resolution_scratch = std.heap.ArenaAllocator.init(resolution_backing);
+    defer resolution_scratch.deinit();
+    const resolution_alloc = resolution_scratch.allocator();
+    var line = try prepareNpcSide(gs, gs.scratch(), c);
+    defer line.deinit(gs.scratch());
+    const opposition = (try drawOpposition(gs, c, resolution_alloc, .rivals)) orelse return .nothing;
+    if (opposition.resolution == .abstraction) return .nothing;
+    const enemy_roe = try opposingRoe(gs, c, opposition.resolution);
+    const env: terrain_mod.Environment = blk: {
+        const world = planet_mod.find(c.planet_key) orelse break :blk .{};
+        const t = terrain_mod.terrainOf(world);
+        break :blk .{ .terrain = t, .weather = terrain_mod.rollWeather(&gs.rng, .rivals, t) };
+    };
+    populatePlayerSide(gs, c, env, &line);
+    if (line.engaged.items.len == 0) return .nothing;
+    var no_artillery: ?battle_report.ArtilleryResult = null;
+    var setup = openEngagement(gs, c, &line, env, opposition.enemy_bv_override, enemy_roe, &no_artillery, .rivals);
+    setup.edge_pilot = .none;
+    const dice = battle_phases.Dice.draw(&gs.rng, .rivals);
+    const inputs = setup.inputs(line.engaged.items.len, opposition.drawn_units.len, leverAvailability(gs, c, env.groundsAir()));
+    if (observed) |out| out.* = .{ .inputs = inputs, .dice = dice, .rng_after_dice = gs.rng };
+    // The unattended script answers every pause, so the course finishes.
+    var final = (try courseOf(inputs, dice, .unattended)).finished;
+    if (forced) |verdict| {
+        final.held_field = verdict.held_field;
+        final.enemy_hits = verdict.enemy_hits;
+        if (verdict.player_hits) |hits| final.hits = hits;
+    }
+    try concludeNpcEngagement(gs, c, &line, opposition, final, resolution_alloc);
+    return .fought;
+}
+
+/// A finished NPC engagement's consequences, applied to the staged
+/// workspace in their fixed order on `.rivals` (ARCHITECTURE.md §7 "NPC
+/// engagements"; docs/p5d-conflict-world-design.md decision X4): the
+/// opposition's losses (`enemyLosses`), then the hits on the contract's own
+/// line (`applyHits`, casualties included, with no MASH lance and outside
+/// the player's statistics); one hull combat record per hull that fought or
+/// fell, naming no battle and crediting no kill (`writeHullCombatRecords`);
+/// custody, whoever holds the field keeping its own wrecks in their seats:
+/// a merc company's unit destroyed on a field the other side holds is
+/// struck off and its hull finalized, as no NPC side salvages
+/// (`strikeOffWreck`), a faction or PER pool's destroyed hulls finalized on
+/// a field the contract's line holds and recovered or dispersed by the P4
+/// rule on one the house holds (`black_market.commitEnemyWreckDispersal`);
+/// the contract's `battles_fought` and `casualties`; and each fighting
+/// company's repair push (`maintenance.mercCompanyRepairPush`), its own
+/// first. Nothing else: no score, victory points, attrition, early
+/// completion, experience, kill, award, morale, fatigue, prisoner, salvage,
+/// compensation, reload spend, report, log line or statistic.
+fn concludeNpcEngagement(
+    gs: *GameState,
+    c: *contract_mod.Contract,
+    line: *const SideState,
+    opposition: Opposition,
+    final: battle_phases.Final,
+    resolution_alloc: std.mem.Allocator,
+) !void {
+    // `npcEngagementDue` admits another outfit's contract only.
+    const own = switch (gs.contractOutfit(c)) {
+        .merc_company => |id| id,
+        .player => unreachable,
+    };
+    const day = gs.clock.day_index;
+    var enemy_hit_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+    defer enemy_hit_log.deinit(gs.scratch());
+    const losses = try enemyLosses(gs, resolution_alloc, opposition, final, &enemy_hit_log, .npc);
+    var hit_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+    defer hit_log.deinit(gs.scratch());
+    const tally = try applyHits(gs, .merc_company, line.engaged.items, final.hits, &hit_log, .npc);
+    // The opposing hulls destroyed on the field, listed before the records
+    // strike a merc company's units off.
+    var wrecks: std.ArrayListUnmanaged(types.HullInstanceId) = .empty;
+    try wrecks.ensureTotalCapacity(resolution_alloc, opposition.drawn.len);
+    for (opposition.drawn, losses.outcomes) |hid, oc| if (oc == .destroyed) wrecks.appendAssumeCapacity(hid);
+    try writeHullCombatRecords(
+        gs,
+        gs.allocator(),
+        line.engaged.items,
+        losses.outcomes,
+        opposition.drawn,
+        .none,
+        c.id,
+        &.{},
+        hit_log.items,
+        opposition.resolution,
+        .{ .units = opposition.drawn_units, .hit_log = enemy_hit_log.items },
+        final.held_field,
+    );
+    if (final.held_field) {
+        // The opposing merc company's destroyed units are already struck
+        // off (`commitMercLineRecords`); every opposing wreck is final.
+        for (wrecks.items) |hid| gs.finalizeDestroyedWreck(hid, day);
+    } else {
+        for (hit_log.items) |h| if (h.destroyed) strikeOffWreck(gs, h.unit, day);
+        // A faction or PER pool's lost-field dispersal was prepared by
+        // `drawOpposition`; an opposing merc company keeps its wrecks.
+        if (dispersalFaction(opposition.resolution)) |faction| if (wrecks.items.len > 0) {
+            var rng_copy = gs.rng;
+            black_market.commitEnemyWreckDispersal(gs, wrecks.items, faction, day, c.planet_key, &rng_copy, .rivals);
+            gs.rng = rng_copy;
+        };
+    }
+    c.battles_fought +|= 1;
+    c.casualties +|= tally.wounded +| tally.kia;
+    try @import("maintenance.zig").mercCompanyRepairPush(gs, own);
+    const met = metCompany(opposition.resolution);
+    if (met != .none) try @import("maintenance.zig").mercCompanyRepairPush(gs, met);
+}
+
+/// Strikes merc unit `uid`, destroyed on a field the other side holds, off
+/// its company (`GameState.removeUnit`) and finalizes its hull
+/// (`GameState.finalizeDestroyedWreck`, the interval closing on `day`): no
+/// NPC side salvages (docs/p5d-conflict-world-design.md decision X4).
+fn strikeOffWreck(gs: *GameState, uid: types.UnitId, day: u32) void {
+    const hull = gs.unit(uid).?.hull_instance_id;
+    gs.removeUnit(uid);
+    gs.finalizeDestroyedWreck(hull, day);
+}
+
 /// The opposition an engagement draws (`opforPool`): the routing, and on
 /// the pool path the hulls fielded and their summed fielded BV
 /// (`drawnHullBv`).
@@ -1990,10 +2260,12 @@ fn mercUnitOfHull(gs: *GameState, company: types.MercCompanyId, hull: types.Hull
 /// all before weather.
 /// Null when the enemy forfeits: its faction or PER pool is absent or
 /// empty, or every remaining hull of it was combat-ineffective earlier on
-/// this contract; the caller then concedes if nobody of the player's is
-/// fit, else books the forfeit. A merc company's damaged unit is drawn
-/// again, as a damaged player hull still fights.
-fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator) !?Opposition {
+/// this contract; the caller then concedes if nobody of its line is fit,
+/// else books the forfeit (the player's), or fights nothing (an NPC
+/// contract's). A merc company's damaged unit is drawn again, as a damaged
+/// player hull still fights. The hull draw is on `stream`, the
+/// engagement's (`engagementStream`).
+fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_alloc: std.mem.Allocator, stream: rng_mod.Stream) !?Opposition {
     const resolution = try opforPool(gs, c, resolution_alloc);
     var draw_candidates: []const types.HullInstanceId = &.{};
     var filtered_candidates: ?[]types.HullInstanceId = null;
@@ -2055,7 +2327,7 @@ fn drawOpposition(gs: *GameState, c: *const contract_mod.Contract, resolution_al
         },
     }
 
-    const drawn = try drawOpforHulls(gs, resolution_alloc, draw_candidates, draw_count);
+    const drawn = try drawOpforHulls(gs, resolution_alloc, draw_candidates, draw_count, stream);
     // A merc company's pool was read from its units in this draw
     // (`mercPoolHulls`) and nothing has changed them since, so each drawn
     // hull is one of its units'.
@@ -2106,7 +2378,7 @@ fn concludeEngagement(
     // Every enemy hit that reached a drawn merc unit, for its combat record.
     var enemy_hit_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
     defer enemy_hit_log.deinit(gs.scratch());
-    const opfor_result = try enemyLosses(gs, resolution_alloc, opposition, final, &enemy_hit_log);
+    const opfor_result = try enemyLosses(gs, resolution_alloc, opposition, final, &enemy_hit_log, .player);
     const opfor_outcomes = opfor_result.outcomes;
 
     // A faction or PER pool's lost-field wreck disposition commits after
@@ -2246,22 +2518,24 @@ fn concludeEngagement(
 /// `Opposition.drawn`, and the chassis BV of the hulls destroyed.
 const EnemyLosses = struct { outcomes: []opfor.OpforHullOutcome, destroyed_bv: i64 };
 
-/// The enemy line's losses at their fixed position in the `.battle` stream,
-/// after the phase dice and before the player's hits. A merc company's
-/// drawn units take `final.enemy_hits` through the player's per-hit rules
-/// (`applyHits`, every hit that lands appended to `enemy_hit_log`), and the
-/// destroyed ones are its losses. A faction or PER pool rolls one outcome
-/// per drawn hull (`opforOutcomes`). Abstraction path: nothing is drawn and
-/// nothing lost.
+/// The opposing line's losses at their fixed position in the engagement's
+/// stream (`streams.battle`), after the phase dice and before the hits on
+/// the line whose engagement it is. A merc company's drawn units take
+/// `final.enemy_hits` through the player's per-hit rules (`applyHits`,
+/// every hit that lands appended to `enemy_hit_log`), and the destroyed
+/// ones are its losses. A faction or PER pool rolls one outcome per drawn
+/// hull (`opforOutcomes`). Abstraction path: nothing is drawn and nothing
+/// lost.
 fn enemyLosses(
     gs: *GameState,
     alloc: std.mem.Allocator,
     opposition: Opposition,
     final: battle_phases.Final,
     enemy_hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
+    streams: HitStreams,
 ) !EnemyLosses {
-    if (opposition.drawn_units.len == 0) return opforOutcomes(gs, alloc, opposition.drawn, final.outcome, final.enemy_loss_bonus_pct);
-    _ = try applyHits(gs, .enemy, opposition.drawn_units, final.enemy_hits, enemy_hit_log);
+    if (opposition.drawn_units.len == 0) return opforOutcomes(gs, alloc, opposition.drawn, final.outcome, final.enemy_loss_bonus_pct, streams.battle);
+    _ = try applyHits(gs, .merc_company, opposition.drawn_units, final.enemy_hits, enemy_hit_log, streams);
     const outcomes = try alloc.alloc(opfor.OpforHullOutcome, opposition.drawn.len);
     var destroyed_bv: i64 = 0;
     for (opposition.drawn, opposition.drawn_units, outcomes) |hid, uid, *oc| {
@@ -2271,13 +2545,13 @@ fn enemyLosses(
     return .{ .outcomes = outcomes, .destroyed_bv = destroyed_bv };
 }
 
-/// A faction or PER pool: one outcome per drawn hull, a pursuit widening
-/// the destroyed band, and the BV of the hulls destroyed.
-fn opforOutcomes(gs: *GameState, alloc: std.mem.Allocator, drawn: []const types.HullInstanceId, outcome: autoresolve.Outcome, loss_bonus_pct: u8) !EnemyLosses {
+/// A faction or PER pool: one outcome per drawn hull on `stream`, a
+/// pursuit widening the destroyed band, and the BV of the hulls destroyed.
+fn opforOutcomes(gs: *GameState, alloc: std.mem.Allocator, drawn: []const types.HullInstanceId, outcome: autoresolve.Outcome, loss_bonus_pct: u8, stream: rng_mod.Stream) !EnemyLosses {
     const outcomes = try alloc.alloc(opfor.OpforHullOutcome, drawn.len);
     var destroyed_bv: i64 = 0;
     for (drawn, outcomes) |hid, *oc| {
-        oc.* = opfor.hullOutcomePursued(&gs.rng, .battle, outcome, loss_bonus_pct);
+        oc.* = opfor.hullOutcomePursued(&gs.rng, stream, outcome, loss_bonus_pct);
         if (oc.* != .destroyed) continue;
         const inst = gs.hull_instances.getPtr(hid) orelse continue;
         if (chassis_mod.find(inst.base_key)) |ch| destroyed_bv += ch.bv;
@@ -2313,7 +2587,7 @@ fn fieldLosses(
     artillery_result: *?battle_report.ArtilleryResult,
     hit_log: *std.ArrayListUnmanaged(battle_report.HullHit),
 ) !Field {
-    const tally = try applyHits(gs, .player(player), player.engaged.items, final.hits, hit_log);
+    const tally = try applyHits(gs, .player(player), player.engaged.items, final.hits, hit_log, .player);
     var damage_value = tally.damage_value;
     const carrier_hit = try artillery_battle.applyExposure(gs, artillery_result, final.hit_pct, player.mods.has_mash_lance);
     var combined_wrecks: i64 = 0;
@@ -2743,7 +3017,7 @@ fn publishEngagement(gs: *GameState, c: *contract_mod.Contract, report: battle_r
     // the rule (rule 76). A merc company's wrecks stay its units.
     if (dispersalFaction(t.opposition.resolution)) |faction| if (!held_field and t.destroyed_wrecks.len > 0) {
         var rng_copy = gs.rng;
-        black_market.commitEnemyWreckDispersal(gs, t.destroyed_wrecks, faction, gs.clock.day_index, c.planet_key, &rng_copy);
+        black_market.commitEnemyWreckDispersal(gs, t.destroyed_wrecks, faction, gs.clock.day_index, c.planet_key, &rng_copy, .battle);
         gs.rng = rng_copy;
     };
 }
@@ -3206,7 +3480,7 @@ test "pool draw scratch buffer is reclaimed between resolutions" {
         {
             var resolution_scratch = std.heap.ArenaAllocator.init(fixed.allocator());
             defer resolution_scratch.deinit();
-            const drawn = try drawOpforHulls(&gs, resolution_scratch.allocator(), &candidates, 2);
+            const drawn = try drawOpforHulls(&gs, resolution_scratch.allocator(), &candidates, 2, .battle);
             try std.testing.expectEqual(@as(usize, 2), drawn.len);
         }
     }
@@ -3459,16 +3733,16 @@ test "air cover is a fighter that can fly, not an empty wing" {
         .monthly_net = 300_000,
     });
     const c = gs.contracts.getPtr(@enumFromInt(1)).?;
-    try std.testing.expect(!companyMods(&gs, c).has_air_cover);
+    try std.testing.expect(!companyMods(&gs, c, true).has_air_cover);
     const wing = try gs.createForce("Air Wing", .air_company, co);
     const lance = try gs.createForce("1st Air Lance", .air_lance, wing);
-    try std.testing.expect(!companyMods(&gs, c).has_air_cover); // an empty wing
+    try std.testing.expect(!companyMods(&gs, c, true).has_air_cover); // an empty wing
     const fighter = try gs.addUnit("SPR-H5");
     try toe.moveUnitToForce(&gs, fighter, lance);
-    try std.testing.expect(!companyMods(&gs, c).has_air_cover); // no pilot
+    try std.testing.expect(!companyMods(&gs, c, true).has_air_cover); // no pilot
     const pilot = try gs.hirePerson("Ace", "Ito", .aero_pilot);
     try crew.assignSlot(&gs, fighter, .pilot, pilot);
-    try std.testing.expect(companyMods(&gs, c).has_air_cover);
+    try std.testing.expect(companyMods(&gs, c, true).has_air_cover);
 }
 
 test "a salvage claim becomes a wreck in transit to the depot pool and parts crated home; the wreck lands" {
@@ -3559,9 +3833,9 @@ test "integrated command sends training lances to fight and pulls the scouts' re
     // Tempo: integrated fights come sooner on average.
     var sum_i: u32 = 0;
     var sum_n: u32 = 0;
-    for (0..20) |_| sum_i += nextBattleGap(&gs, c);
+    for (0..20) |_| sum_i += nextBattleGap(&gs.rng, .battle, c);
     c.terms.command_rights = .independent;
-    for (0..20) |_| sum_n += nextBattleGap(&gs, c);
+    for (0..20) |_| sum_n += nextBattleGap(&gs.rng, .battle, c);
     try std.testing.expect(sum_i < sum_n);
 }
 
@@ -4153,7 +4427,7 @@ test "support lances grant their modifiers only while a hull is ready and crewed
     var gs = GameState.init(std.testing.allocator, .{ .seed = 7003 });
     defer gs.deinit();
     const f = try @import("contract_events.zig").damagedCompanyForTest(&gs, 0);
-    const before = companyMods(&gs, f.c);
+    const before = companyMods(&gs, f.c, true);
     try std.testing.expect(before.has_mash_lance and before.has_salvage_lance);
     var it = gs.units.iterator();
     while (it.next()) |e| {
@@ -4163,7 +4437,7 @@ test "support lances grant their modifiers only while a hull is ready and crewed
             if (gs.person(u.pilot)) |driver| driver.status = .wounded; // nobody to drive it
         };
     }
-    const after = companyMods(&gs, f.c);
+    const after = companyMods(&gs, f.c, true);
     try std.testing.expect(!after.has_mash_lance);
     try std.testing.expect(!after.has_salvage_lance);
     try std.testing.expect(after.has_security_lance == before.has_security_lance);
@@ -4353,7 +4627,7 @@ test "fighter loss and recovery retain its hull instance without duplication" {
     var hits: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
     defer hits.deinit(gs.scratch());
     const engaged = [_]types.UnitId{fighter};
-    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits);
+    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits, .player);
     try std.testing.expectEqual(@as(usize, 1), hits.items.len);
     try std.testing.expectEqualStrings("SPR-H5", hits.items[0].chassis_key);
     try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction, .{}, true);
@@ -4378,7 +4652,7 @@ test "vehicle battle damage writes the linked hull combat record" {
     var hits: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
     defer hits.deinit(gs.scratch());
     const engaged = [_]types.UnitId{vehicle};
-    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits);
+    _ = try applyHits(&gs, .player(&.{}), &engaged, 1, &hits, .player);
     try std.testing.expectEqual(@as(usize, 1), hits.items.len);
     try writeHullCombatRecords(&gs, gs.allocator(), &engaged, &.{}, &.{}, @enumFromInt(1), @enumFromInt(1), &.{}, hits.items, .abstraction, .{}, true);
     try std.testing.expectEqual(@as(usize, 1), gs.hull_combat_records.items.len);
@@ -5699,7 +5973,7 @@ test "pool draw stages hull BV before weather and remains deterministic" {
     var staged_state = gs1;
     var staged_scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer staged_scratch.deinit();
-    const staged_drawn = try drawOpforHulls(&staged_state, staged_scratch.allocator(), pool_ids1, pool_ids1.len);
+    const staged_drawn = try drawOpforHulls(&staged_state, staged_scratch.allocator(), pool_ids1, pool_ids1.len, .battle);
     for (staged_drawn) |drawn_id| {
         var found = false;
         for (pool_ids1) |pool_id| {
@@ -6283,7 +6557,7 @@ test "a merc hull bought off its base HQ's board is drawn into battle the day it
     try testing.expectEqualSlices(types.HullInstanceId, &.{bought}, try rivals.mercCompanyHullsForTest(&gs, gs.allocator(), id));
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
-    const drawn = (try drawOpposition(&gs, c, arena.allocator())).?;
+    const drawn = (try drawOpposition(&gs, c, arena.allocator(), .battle)).?;
     try testing.expectEqualSlices(types.HullInstanceId, &.{bought}, drawn.drawn);
 }
 
@@ -6451,13 +6725,13 @@ test "a merc company's drawn units take the enemy hits through the player's per-
         var replay = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer replay.deinit();
         const observed = try observeEngagementForTest(&gs, c.id);
-        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(c.id).?, arena.allocator(), .battle)).?;
         try testing.expectEqual(opposition.drawn_units.len, observed.inputs.enemy_engaged);
         const final = (try courseOf(observed.inputs, observed.dice, .unattended)).finished;
         replay.view.rng = observed.rng_after_dice;
         var log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
         defer log.deinit(replay.view.scratch());
-        _ = try applyHits(&replay.view, .enemy, opposition.drawn_units, final.enemy_hits, &log);
+        _ = try applyHits(&replay.view, .merc_company, opposition.drawn_units, final.enemy_hits, &log, .player);
         try testing.expect(log.items.len <= final.enemy_hits);
 
         const hulls_lost = gs.stats.hulls_lost;
@@ -6534,7 +6808,7 @@ test "a merc unit damaged in battle keeps its damage, is drawn again on the cont
     {
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
-        const first = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        const first = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator(), .battle)).?;
         try testing.expectEqual(@as(usize, 4), first.drawn.len);
         try testing.expectEqual(lct_bv * 4, first.enemy_bv_override.?);
     }
@@ -6554,7 +6828,7 @@ test "a merc unit damaged in battle keeps its damage, is drawn again on the cont
     try testing.expect(rec.contract_id == c.id and !rec.destroyed and rec.hits_taken > 0);
     var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
     defer staged.deinit();
-    const next = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+    const next = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator(), .battle)).?;
     // The company's whole line stands within one draw, so every unit is drawn.
     try testing.expect(std.mem.indexOfScalar(types.UnitId, next.drawn_units, damaged) != null);
     var expected_bv: i64 = 0;
@@ -6591,11 +6865,11 @@ test "whoever holds the field keeps the merc company's wrecks" {
         var replay = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer replay.deinit();
         const observed = try observeEngagementForTest(&gs, c.id);
-        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(c.id).?, a)).?;
+        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(c.id).?, a, .battle)).?;
         replay.view.rng = observed.rng_after_dice;
         var log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
         defer log.deinit(replay.view.scratch());
-        _ = try applyHits(&replay.view, .enemy, opposition.drawn_units, verdict.enemy_hits, &log);
+        _ = try applyHits(&replay.view, .merc_company, opposition.drawn_units, verdict.enemy_hits, &log, .player);
 
         const units_before = gs.units.count();
         const counters_before = .{ gs.next_unit_id, gs.next_force_id, gs.next_listing_id, gs.next_hull_instance_id };
@@ -6782,7 +7056,7 @@ test "a merc company's kept wreck is out of play: never drawn, not counted, and 
         try testing.expectEqual(lct_bv * @as(i64, @intCast(crewed.items.len)), rivals.mercCompanyFieldableBv(&gs, company));
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
-        const next = try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, a);
+        const next = try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, a, .battle);
         if (crewed.items.len == 0) {
             try testing.expect(next == null);
             break;
@@ -6821,7 +7095,7 @@ test "a present merc company that folds walks out on its contract and leaves the
     {
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
-        const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+        const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator(), .battle)).?;
         try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = company }), drawn.resolution.pool.owner);
     }
     (try rivals.mercCompanyBase(&gs, company)).funds = -1_000_000_000;
@@ -6832,7 +7106,7 @@ test "a present merc company that folds walks out on its contract and leaves the
 
     var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
     defer staged.deinit();
-    const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator())).?;
+    const drawn = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(c.id).?, arena.allocator(), .battle)).?;
     try testing.expectEqualStrings(c.enemy_key, drawn.resolution.pool.owner.faction);
     for (drawn.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, house, hid) != null);
     try testing.expect(drawn.drawn.len > 0);
@@ -6932,7 +7206,7 @@ test "only the world a merc company is on station on meets it: the other world's
         var staged = try battle_preparation.Engagement.init(g, testing.allocator);
         defer staged.deinit();
         const b = staged.view.contracts.getPtr(f.b).?;
-        const opposition = (try drawOpposition(&staged.view, b, a)).?;
+        const opposition = (try drawOpposition(&staged.view, b, a, .battle)).?;
         try testing.expectEqualStrings(b.enemy_key, opposition.resolution.pool.owner.faction);
         try testing.expect(opposition.drawn.len > 0);
         drawn.* = opposition.drawn;
@@ -6942,7 +7216,7 @@ test "only the world a merc company is on station on meets it: the other world's
     {
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
-        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(f.a).?, a)).?;
+        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(f.a).?, a, .battle)).?;
         try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = f.company }), opposition.resolution.pool.owner);
         try testing.expect(opposition.drawn_units.len > 0);
         for (opposition.drawn_units) |uid| try testing.expect(rivals.ownedByMercCompany(gs.unit(uid).?.outfit, f.company));
@@ -6997,7 +7271,7 @@ test "a merc company in transit to the world does not fight, and from its arriva
     {
         var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer staged.deinit();
-        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator())).?;
+        const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator(), .battle)).?;
         for (opposition.drawn) |hid| try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, house, hid) != null);
     }
     gs.clock.advance();
@@ -7009,7 +7283,7 @@ test "a merc company in transit to the world does not fight, and from its arriva
     try testing.expectEqual(@as(hull_instance_for_pool.HullOwner, .{ .merc_company = company }), try routedOwnerForTest(&gs, gs.contracts.getPtr(id).?));
     var staged = try battle_preparation.Engagement.init(&gs, testing.allocator);
     defer staged.deinit();
-    const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator())).?;
+    const opposition = (try drawOpposition(&staged.view, staged.view.contracts.getPtr(id).?, arena.allocator(), .battle)).?;
     for (opposition.drawn_units) |uid| try testing.expect(rivals.ownedByMercCompany(gs.unit(uid).?.outfit, company));
 }
 
@@ -7362,12 +7636,12 @@ test "a merc company fights under its doctrine's ROE: the term in its inputs and
         // after the phase dice.
         var replay = try battle_preparation.Engagement.init(&gs, testing.allocator);
         defer replay.deinit();
-        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(id).?, arena.allocator())).?;
+        const opposition = (try drawOpposition(&replay.view, replay.view.contracts.getPtr(id).?, arena.allocator(), .battle)).?;
         const final = (try courseOf(observed.inputs, observed.dice, .unattended)).finished;
         replay.view.rng = observed.rng_after_dice;
         var log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
         defer log.deinit(replay.view.scratch());
-        _ = try applyHits(&replay.view, .enemy, opposition.drawn_units, final.enemy_hits, &log);
+        _ = try applyHits(&replay.view, .merc_company, opposition.drawn_units, final.enemy_hits, &log, .player);
 
         const records_before = gs.hull_combat_records.items.len;
         try resolveEngagement(&gs, gs.contracts.getPtr(id).?);
@@ -8467,4 +8741,758 @@ test "an unattended engagement pulls no lever: its operation commits no reserve 
     const op = leverOpForTest(&gs, id);
     try std.testing.expect(!op.reserve_committed and op.interventions.items.len == 0);
     try std.testing.expectEqual(capacity, gs.contracts.getPtr(id).?.command_capacity);
+}
+
+// ------------------------------------------------------------------
+// NPC engagements (ARCHITECTURE.md §7 "NPC engagements";
+// docs/p5d-conflict-world-design.md decisions X1–X5)
+
+/// A campaign created on day 1 by the `create_commander` command, its
+/// faction rosters and production merc companies seeded, with no company
+/// of the player's. Tests only.
+fn npcCampaignForTest(gs: *GameState) !void {
+    gs.clock.day_index = 1;
+    _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+}
+
+/// A merc company on station and the contract it fights on.
+const NpcOnStationForTest = struct { company: types.MercCompanyId, contract: types.ContractId };
+
+/// A merc company of `n` LCT-1V units of doctrine `doctrine`
+/// (`mercPoolCompanyForTest`), naming the replacement band as every NPC
+/// policy and a save require, on station today for `side` of `conflict`
+/// (`merc_contracts.onStationForTest`), each unit with a tech of its own and
+/// `armor_tons` of armour where its push takes its parts
+/// (`mercTechsForTest`). Tests only.
+fn npcOnStationForTest(gs: *GameState, n: usize, doctrine: rival_mod.RivalDoctrine, conflict: types.ConflictId, side: contract_mod.ConflictSide, armor_tons: u32) !NpcOnStationForTest {
+    const company = try mercPoolCompanyForTest(gs, n);
+    gs.merc_companies.getPtr(company).?.doctrine = doctrine;
+    gs.merc_companies.getPtr(company).?.band_key = @import("../domain/merc_band.zig").replacementBand().key;
+    const contract = try merc_contracts.onStationForTest(gs, company, conflict, side);
+    try mercTechsForTest(gs, company, armor_tons);
+    return .{ .company = company, .contract = contract };
+}
+
+/// The inputs and dice NPC contract `id`'s engagement fights with from live
+/// state, observed in a discarded workspace; null when it has nothing to
+/// fight. Nothing changes.
+fn observeNpcEngagementForTest(gs: *GameState, id: types.ContractId) !?Observed {
+    var engagement = try battle_preparation.Engagement.init(gs, gs.scratch());
+    defer engagement.deinit();
+    var observed: ?Observed = null;
+    _ = try fightNpcStaged(&engagement.view, engagement.view.contracts.getPtr(id).?, gs.scratch(), &observed, null);
+    return observed;
+}
+
+/// The company NPC contract `id`'s engagement would meet today: the owner
+/// routing gives its side (`opforPool`), read in a discarded workspace;
+/// `.none` for a faction or PER roster.
+fn npcMetForTest(gs: *GameState, id: types.ContractId) !types.MercCompanyId {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    return metCompany(try opforPool(gs, gs.contracts.getPtr(id).?, arena.allocator()));
+}
+
+/// NPC contract `id`'s engagement replayed by hand from live state in a
+/// discarded workspace: the opposition drawn and the weather on `.rivals`,
+/// its line by the player's side owner without field logistics, the course
+/// of `observed` under the unattended orders, then from the stream right
+/// after the phase dice the opposition's losses and the hits on its line.
+/// Slices live in `alloc`.
+const NpcReplayForTest = struct {
+    engaged: []const types.UnitId,
+    engaged_hulls: []const types.HullInstanceId,
+    drawn: []const types.HullInstanceId,
+    outcomes: []const opfor.OpforHullOutcome,
+    own_hits: []const battle_report.HullHit,
+    final: battle_phases.Final,
+};
+
+fn replayNpcEngagementForTest(gs: *GameState, id: types.ContractId, observed: Observed, alloc: std.mem.Allocator) !NpcReplayForTest {
+    var replay = try battle_preparation.Engagement.init(gs, alloc);
+    defer replay.deinit();
+    const view = &replay.view;
+    const c = view.contracts.getPtr(id).?;
+    var line = try prepareNpcSide(view, alloc, c);
+    const opposition = (try drawOpposition(view, c, alloc, .rivals)).?;
+    const terrain = terrain_mod.terrainOf(planet_mod.find(c.planet_key).?);
+    populatePlayerSide(view, c, .{ .terrain = terrain, .weather = terrain_mod.rollWeather(&view.rng, .rivals, terrain) }, &line);
+    const final = (try courseOf(observed.inputs, observed.dice, .unattended)).finished;
+    view.rng = observed.rng_after_dice;
+    var enemy_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+    defer enemy_log.deinit(view.scratch());
+    var own_log: std.ArrayListUnmanaged(battle_report.HullHit) = .empty;
+    defer own_log.deinit(view.scratch());
+    const losses = try enemyLosses(view, alloc, opposition, final, &enemy_log, .npc);
+    _ = try applyHits(view, .merc_company, line.engaged.items, final.hits, &own_log, .npc);
+    const hulls = try alloc.alloc(types.HullInstanceId, line.engaged.items.len);
+    for (line.engaged.items, hulls) |uid, *hid| hid.* = view.unit(uid).?.hull_instance_id;
+    return .{ .engaged = line.engaged.items, .engaged_hulls = hulls, .drawn = opposition.drawn, .outcomes = losses.outcomes, .own_hits = try alloc.dupe(battle_report.HullHit, own_log.items), .final = final };
+}
+
+/// What the player's records hold, for proving an NPC engagement quiet.
+const PlayerRecordsForTest = struct {
+    log: usize,
+    ledger: usize,
+    reports: usize,
+    next_event: u32,
+    stats: @FieldType(GameState, "stats"),
+
+    fn of(gs: *const GameState) PlayerRecordsForTest {
+        return .{ .log = gs.event_log.items.len, .ledger = gs.ledger.transactions.items.len, .reports = gs.battle_reports.kept.items.len, .next_event = gs.event_queue.next_id, .stats = gs.stats };
+    }
+};
+
+test "an NPC contract arriving on station is scheduled that day on the merc companies' stream, and its due engagement is fought in the tick with no hold, no order of the player's and no stop" {
+    const testing = std.testing;
+    const checklist = @import("checklist.zig");
+    const digest = @import("digest.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 5101 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 40);
+    const c = gs.contracts.getPtr(x.contract).?;
+    const today = gs.clock.day_index;
+    // In transit, closed, and garrison work with no opposing force: never
+    // scheduled, nothing drawn.
+    const arrived = c.*;
+    for (0..3) |variant| {
+        c.* = arrived;
+        switch (variant) {
+            0 => c.status = .transit,
+            1 => c.status = .completed,
+            else => c.kind = .garrison_duty,
+        }
+        const unscheduled = digest.stateHash(&gs);
+        try runDaily(&gs);
+        try testing.expectEqual(@as(?u32, null), c.next_battle_day);
+        try testing.expectEqual(unscheduled, digest.stateHash(&gs));
+    }
+    c.* = arrived;
+    // Arrived and facing a threat: its first engagement, one gap away on
+    // `.rivals`; the player's `.battle` stream does not move.
+    var expected = gs.rng;
+    const gap = nextBattleGap(&expected, .rivals, c);
+    const battle_before = gs.rng.encode(.battle);
+    try runDaily(&gs);
+    try testing.expectEqual(@as(?u32, today + gap), c.next_battle_day);
+    try testing.expect(std.meta.eql(expected, gs.rng));
+    try testing.expectEqual(battle_before, gs.rng.encode(.battle));
+    // Due now: nothing of the player's waits on it, and the battle order
+    // naming it is refused with nothing changed.
+    c.next_battle_day = today;
+    try testing.expectEqual(@as(?checklist.Hold, null), checklist.turnHold(&gs));
+    try testing.expectEqual(@as(?types.ContractId, null), dueEngagement(&gs));
+    try testing.expect(!engagementDue(&gs, c));
+    const before = digest.stateHash(&gs);
+    try testing.expectError(error.UnknownContract, commands.execute(&gs, .{ .battle_order = .{ .contract = x.contract, .order = .engage } }));
+    try testing.expectEqual(before, digest.stateHash(&gs));
+    // The next day's tick fights it: no stop, no hold, no report.
+    const result = try commands.execute(&gs, .advance_day);
+    try testing.expectEqual(@as(u32, 1), result.days_advanced);
+    try testing.expect(result.stopped == .none and result.contact == .none);
+    const fought = gs.contracts.getPtr(x.contract).?;
+    try testing.expectEqual(@as(u8, 1), fought.battles_fought);
+    try testing.expect(fought.next_battle_day.? > gs.clock.day_index);
+    try testing.expectEqual(@as(?checklist.Hold, null), checklist.turnHold(&gs));
+    try testing.expectEqual(@as(usize, 0), gs.battle_reports.kept.items.len);
+}
+
+test "an NPC contract's engagement against the house force fights under its doctrine's ROE through the unattended course, its line taking exactly that course's hits on the merc companies' stream, and leaves only its records, counters, push and next schedule" {
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 5201 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 4, .aggressive, galatea, .aggressor, 40);
+    const c = gs.contracts.getPtr(x.contract).?;
+    c.next_battle_day = gs.clock.day_index;
+    try testing.expectEqual(types.MercCompanyId.none, try npcMetForTest(&gs, x.contract));
+    const observed = (try observeNpcEngagementForTest(&gs, x.contract)) orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(rivals.mercCompanyStandingRoe(.aggressive), observed.inputs.roe);
+    try testing.expectEqual(force_mod.Roe.standard, observed.inputs.enemy_roe);
+    try testing.expect(!observed.inputs.edge_available);
+    // The default script's course, pause by pause.
+    var orders: [battle_phases.max_phases]battle_phase.Order = undefined;
+    orders[0] = battle_phases.defaultOrder(null);
+    var n: usize = 1;
+    const scripted: battle_phases.Final = while (true) {
+        switch (try battle_phases.run(observed.inputs, observed.dice, orders[0..n])) {
+            .finished => |f| break f,
+            .paused => |report| {
+                orders[n] = battle_phases.defaultOrder(&report);
+                n += 1;
+            },
+        }
+    };
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const replay = try replayNpcEngagementForTest(&gs, x.contract, observed, arena.allocator());
+    try testing.expectEqualDeep(scripted.phases(), replay.final.phases());
+    try testing.expect(replay.final.hits > 0 and replay.own_hits.len > 0);
+    var wounded: u8 = 0;
+    var kia: u8 = 0;
+    for (replay.own_hits) |h| {
+        if (h.crew.wound != null) wounded += 1;
+        if (h.crew.fate == .kia) kia += 1;
+    }
+
+    const quiet = PlayerRecordsForTest.of(&gs);
+    const records_before = gs.hull_combat_records.items.len;
+    const site = mercSupplySiteForTest(&gs, x.company);
+    const enemy_key = c.enemy_key;
+    try fightNpcEngagement(&gs, x.contract);
+    const records = gs.hull_combat_records.items[records_before..];
+    // Its line took exactly the replayed hits, recorded with no battle and
+    // no kill.
+    for (replay.engaged, replay.engaged_hulls) |uid, hid| {
+        const rec = recordOfHull(records, hid) orelse return error.TestUnexpectedResult;
+        try testing.expectEqualDeep(foldHullRecord(hid, uid, 0, replay.own_hits, .none, x.contract), rec);
+    }
+    // The house hulls drawn rolled their outcomes: a record for each one
+    // destroyed or knocked out, and a destroyed one off the roster.
+    const roster = gs.faction_rosters.get(enemy_key).?;
+    for (replay.drawn, replay.outcomes) |hid, oc| {
+        const rec = recordOfHull(records, hid);
+        if (oc == .surviving) {
+            try testing.expect(rec == null);
+            continue;
+        }
+        try testing.expectEqual(oc == .destroyed, rec.?.destroyed);
+        try testing.expectEqual(types.BattleId.none, rec.?.battle_id);
+        if (oc == .destroyed) try testing.expect(std.mem.indexOfScalar(types.HullInstanceId, roster.items, hid) == null);
+    }
+    try testing.expectEqual(replay.engaged.len + blk: {
+        var n_records: usize = 0;
+        for (replay.outcomes) |oc| n_records += @intFromBool(oc != .surviving);
+        break :blk n_records;
+    }, records.len);
+    const after = gs.contracts.getPtr(x.contract).?;
+    try testing.expectEqual(@as(u8, 1), after.battles_fought);
+    try testing.expectEqual(wounded + kia, after.casualties);
+    try testing.expect(after.next_battle_day.? > gs.clock.day_index);
+    try testing.expectEqual(@as(i32, 0), after.score);
+    try testing.expectEqual(@as(i32, 0), after.victory_points);
+    // Its own techs worked the damage the same night, from its stores.
+    try testing.expect(gs.stockCount(site, "armor") < 40);
+    // Quiet: nothing of the player's records it.
+    try testing.expectEqualDeep(quiet, PlayerRecordsForTest.of(&gs));
+}
+
+test "an NPC line keeps its own wrecks seated on a field it holds and loses them, struck off and finalized, on one the house holds, where the house's wrecks are finalized or recovered and dispersed" {
+    // The house's losses follow the course's outcome, so seeds are tried in
+    // turn until the house loses a hull on each kind of field.
+    for ([_]bool{ true, false }) |held| {
+        errdefer std.debug.print("held: {}\n", .{held});
+        var house_wrecks: usize = 0;
+        var seed: u64 = 5211;
+        while (house_wrecks == 0) : (seed += 1) {
+            if (seed == 5211 + 40) return error.TestUnexpectedResult;
+            house_wrecks += try npcCustodyForTest(seed, held);
+        }
+    }
+}
+
+/// One NPC engagement against the house force at `seed`, its line taking
+/// heavy hits on a field it holds when `held`, else one the house holds;
+/// checks the custody of every hull destroyed on it and that the line lost
+/// one, and returns how many house hulls were destroyed.
+fn npcCustodyForTest(seed: u64, held: bool) !usize {
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = seed });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 8, .attritional, galatea, .aggressor, 0);
+    gs.contracts.getPtr(x.contract).?.next_battle_day = gs.clock.day_index;
+    const own = try rivals.mercCompanyHullsForTest(&gs, testing.allocator, x.company);
+    defer testing.allocator.free(own);
+    const records_before = gs.hull_combat_records.items.len;
+    try fightNpcEngagementObserved(&gs, x.contract, gs.scratch(), null, .{ .held_field = held, .enemy_hits = 0, .player_hits = 40 });
+    var own_wrecks: usize = 0;
+    var house_wrecks: usize = 0;
+    for (gs.hull_combat_records.items[records_before..]) |rec| {
+        if (!rec.destroyed) continue;
+        const hull = gs.hull_instances.get(rec.hull_instance_id).?;
+        const unit = for (gs.units.values()) |u| {
+            if (u.hull_instance_id == rec.hull_instance_id) break u;
+        } else null;
+        if (std.mem.indexOfScalar(types.HullInstanceId, own, rec.hull_instance_id) != null) {
+            own_wrecks += 1;
+            if (held) {
+                try testing.expectEqual(unit_mod.UnitStatus.destroyed, unit.?.status);
+                try testing.expectEqual(hull_instance_for_pool.HullOwner{ .merc_company = x.company }, hull.owner);
+            } else {
+                try testing.expect(unit == null);
+                try testing.expectEqual(hull_instance_for_pool.HullStatus.permanently_destroyed, hull.status);
+                try testing.expectEqual(hull_instance_for_pool.OwnerType.destroyed, std.meta.activeTag(hull.owner));
+            }
+            continue;
+        }
+        house_wrecks += 1;
+        if (held) {
+            try testing.expectEqual(hull_instance_for_pool.HullStatus.permanently_destroyed, hull.status);
+        } else {
+            // Recovered to the roster or dispersed to the black market.
+            try testing.expectEqual(hull_instance_for_pool.HullStatus.active, hull.status);
+            try testing.expect(hull.owner == .market or hull.owner == .faction);
+        }
+    }
+    try testing.expect(own_wrecks > 0);
+    try expectMercUnitMirror(&gs);
+    return house_wrecks;
+}
+
+test "companies on station on both sides of a conflict fight each other's units in turn, each line under its own doctrine's ROE, whoever holds the field keeping its wrecks seated and striking the other's off" {
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 5303 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 12, .aggressive, galatea, .aggressor, 40);
+    const y1 = try npcOnStationForTest(&gs, 8, .cautious, galatea, .defender, 40);
+    const y2 = try npcOnStationForTest(&gs, 3, .attritional, galatea, .defender, 40);
+    const x_hulls = try rivals.mercCompanyHullsForTest(&gs, testing.allocator, x.company);
+    defer testing.allocator.free(x_hulls);
+    const y1_hulls = try rivals.mercCompanyHullsForTest(&gs, testing.allocator, y1.company);
+    defer testing.allocator.free(y1_hulls);
+    const Side = enum { x, y1 };
+    // Forced hits heavy enough to destroy hulls on both lines (a hull takes
+    // about four hits to lose its armour), with X's twelve units and Y1's
+    // undrawn four still fit for the second fight.
+    const fights = [_]struct { contract: types.ContractId, met: types.MercCompanyId, roe: force_mod.Roe, enemy_roe: force_mod.Roe, holder: Side, own_hits: u32, enemy_hits: u32 }{
+        // X meets Y1 first (arrival order, ties by id) and holds the field.
+        .{ .contract = x.contract, .met = y1.company, .roe = .hold, .enemy_roe = .cautious, .holder = .x, .own_hits = 72, .enemy_hits = 40 },
+        // Y1 meets X and loses the field to it.
+        .{ .contract = y1.contract, .met = x.company, .roe = .cautious, .enemy_roe = .hold, .holder = .x, .own_hits = 48, .enemy_hits = 40 },
+    };
+    var x_pushed = false;
+    var y1_pushed = false;
+    for (fights) |fight| {
+        try testing.expectEqual(fight.met, try npcMetForTest(&gs, fight.contract));
+        const observed = (try observeNpcEngagementForTest(&gs, fight.contract)).?;
+        try testing.expectEqual(fight.roe, observed.inputs.roe);
+        try testing.expectEqual(fight.enemy_roe, observed.inputs.enemy_roe);
+        const x_site = mercSupplySiteForTest(&gs, x.company);
+        const y1_site = mercSupplySiteForTest(&gs, y1.company);
+        const x_armor = gs.stockCount(x_site, "armor");
+        const y1_armor = gs.stockCount(y1_site, "armor");
+        const records_before = gs.hull_combat_records.items.len;
+        const own_holds = (fight.holder == .x) == (fight.contract == x.contract);
+        try fightNpcEngagementObserved(&gs, fight.contract, gs.scratch(), null, .{ .held_field = own_holds, .enemy_hits = fight.enemy_hits, .player_hits = fight.own_hits });
+        var x_wrecks: usize = 0;
+        var y1_struck: usize = 0;
+        var x_hit = false;
+        var y1_hit = false;
+        for (gs.hull_combat_records.items[records_before..]) |rec| {
+            try testing.expectEqual(types.BattleId.none, rec.battle_id);
+            try testing.expectEqual(@as(u16, 0), rec.kills);
+            const of_x = std.mem.indexOfScalar(types.HullInstanceId, x_hulls, rec.hull_instance_id) != null;
+            try testing.expect(of_x or std.mem.indexOfScalar(types.HullInstanceId, y1_hulls, rec.hull_instance_id) != null);
+            if (of_x) x_hit = x_hit or rec.hits_taken > 0 else y1_hit = y1_hit or rec.hits_taken > 0;
+            if (!rec.destroyed) continue;
+            const hull = gs.hull_instances.get(rec.hull_instance_id).?;
+            const unit = for (gs.units.values()) |u| {
+                if (u.hull_instance_id == rec.hull_instance_id) break u;
+            } else null;
+            if (of_x) {
+                // X holds: its wrecks stay in their seats.
+                try testing.expectEqual(unit_mod.UnitStatus.destroyed, unit.?.status);
+                x_wrecks += 1;
+            } else {
+                try testing.expect(unit == null);
+                try testing.expectEqual(hull_instance_for_pool.HullStatus.permanently_destroyed, hull.status);
+                y1_struck += 1;
+            }
+        }
+        try testing.expect(x_hit and y1_hit);
+        try testing.expect(x_wrecks > 0 and y1_struck > 0);
+        // Each company's techs worked its surviving damage the same night,
+        // patching armour from its stores.
+        for ([_]struct { company: types.MercCompanyId, site: types.Site, before: u32, pushed: *bool }{
+            .{ .company = x.company, .site = x_site, .before = x_armor, .pushed = &x_pushed },
+            .{ .company = y1.company, .site = y1_site, .before = y1_armor, .pushed = &y1_pushed },
+        }) |line| {
+            const damaged = surviving: for (gs.hull_combat_records.items[records_before..]) |rec| {
+                if (rec.destroyed or rec.armor_lost == 0) continue;
+                for (gs.units.values()) |u| {
+                    if (u.hull_instance_id == rec.hull_instance_id and rivals.ownedByMercCompany(u.outfit, line.company)) break :surviving true;
+                }
+            } else false;
+            if (!damaged) continue;
+            try testing.expect(gs.stockCount(line.site, "armor") < line.before);
+            line.pushed.* = true;
+        }
+        try expectMercUnitMirror(&gs);
+    }
+    try testing.expect(x_pushed and y1_pushed);
+    // X has fought once: its next engagement meets the next company on
+    // station, Y2.
+    try testing.expectEqual(y2.company, try npcMetForTest(&gs, x.contract));
+}
+
+test "an NPC contract with nothing to fight changes only its next schedule: a company fielding nobody, an enemy forfeit and the abstraction" {
+    const testing = std.testing;
+    const digest = @import("digest.zig");
+    for (0..3) |case| {
+        errdefer std.debug.print("case {d}\n", .{case});
+        var gs = GameState.init(testing.allocator, .{ .seed = 5401 });
+        defer gs.deinit();
+        try npcCampaignForTest(&gs);
+        const galatea = try conflictOnForTest(&gs, "galatea");
+        const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 40);
+        const c = gs.contracts.getPtr(x.contract).?;
+        const today = gs.clock.day_index;
+        c.next_battle_day = today;
+        switch (case) {
+            // Every crew member down: nobody fit in the line.
+            0 => for (gs.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, x.company)) {
+                gs.person(u.pilot).?.status = .wounded;
+            },
+            // The house roster exhausted: the enemy forfeits.
+            1 => gs.faction_rosters.getPtr(c.enemy_key).?.clearRetainingCapacity(),
+            // An enemy that keeps no roster: the abstraction.
+            else => c.enemy_key = "CS",
+        }
+        const before = digest.stateHash(&gs);
+        const streams = gs.rng;
+        var expected = gs.rng;
+        const gap = nextBattleGap(&expected, .rivals, c);
+        try fightNpcEngagement(&gs, x.contract);
+        const after = gs.contracts.getPtr(x.contract).?;
+        try testing.expectEqual(@as(?u32, today + gap), after.next_battle_day);
+        try testing.expect(std.meta.eql(expected, gs.rng));
+        after.next_battle_day = today;
+        gs.rng = streams;
+        try testing.expectEqual(before, digest.stateHash(&gs));
+    }
+}
+
+test "an NPC line fields its full power on empty field stores, spends no reloads and keeps its parts supply at the default, where the player's field logistics would silence it" {
+    const testing = std.testing;
+    var gs = GameState.init(testing.allocator, .{ .seed = 5501 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 0);
+    const c = gs.contracts.getPtr(x.contract).?;
+    const site: types.Site = .{ .company = c.assigned_company };
+    var dry = try prepareNpcSide(&gs, testing.allocator, c);
+    defer dry.deinit(testing.allocator);
+    populatePlayerSide(&gs, c, .{}, &dry);
+    try testing.expect(dry.engaged.items.len > 0);
+    try testing.expect(dry.mods.supply_parts);
+    try testing.expectEqual(@as(u32, 0), dry.silenced_mounts);
+    try testing.expectEqual(@as(usize, 0), dry.ammo_reserved.count());
+    // The player's field logistics on the same dry line silence its
+    // ballistic and missile mounts and find no parts.
+    var logistics = try preparePlayerSide(&gs, testing.allocator, c);
+    defer logistics.deinit(testing.allocator);
+    populatePlayerSide(&gs, c, .{}, &logistics);
+    try testing.expect(logistics.silenced_mounts > 0);
+    try testing.expect(logistics.power < dry.power);
+    try testing.expect(!logistics.mods.supply_parts);
+    // Full stores change nothing for the NPC line.
+    for (part_mod.munition_keys) |key| try gs.addStock(site, key, 40);
+    try gs.addStock(site, "armor", 40);
+    var stocked = try prepareNpcSide(&gs, testing.allocator, c);
+    defer stocked.deinit(testing.allocator);
+    populatePlayerSide(&gs, c, .{}, &stocked);
+    try testing.expectEqual(dry.power, stocked.power);
+    try testing.expectEqual(dry.bv, stocked.bv);
+    // And a fight spends none of its reloads.
+    c.next_battle_day = gs.clock.day_index;
+    try fightNpcEngagement(&gs, x.contract);
+    try testing.expectEqual(@as(u8, 1), gs.contracts.getPtr(x.contract).?.battles_fought);
+    for (part_mod.munition_keys) |key| try testing.expectEqual(@as(u32, 40), gs.stockCount(site, key));
+}
+
+test "a campaign whose NPC contract fights over an advance and its twin whose NPC contract faces no threat agree on the player's ledger, log, reports, inbox, statistics, units, people and forces and every stream but the merc companies'" {
+    // docs/p5d-conflict-world-design.md decisions X1, X5. Both twins hold
+    // their merc companies' hires and growth alike
+    // (`campaign_scripts.holdHiresForTest`, `holdGrowthForTest`): a company
+    // worn down by its fights would otherwise buy and hire differently,
+    // which is NPC policy's own isolation, not the engagements'.
+    const testing = std.testing;
+    const campaign_scripts = @import("campaign_scripts.zig");
+    const digest = @import("digest.zig");
+    var twins: [2]GameState = .{ GameState.init(testing.allocator, .{ .seed = 5601 }), GameState.init(testing.allocator, .{ .seed = 5601 }) };
+    defer for (&twins) |*g| g.deinit();
+    var x: NpcOnStationForTest = undefined;
+    for (&twins, 0..) |*g, i| {
+        try npcCampaignForTest(g);
+        _ = try @import("starter_company.zig").generateInto(g, "Alpha");
+        const galatea = try conflictOnForTest(g, "galatea");
+        // The conflict resolves well after the window, so the fights' toll
+        // on the company moves no resolution.
+        merc_contracts.strikeInForTest(g, galatea, 200);
+        x = try npcOnStationForTest(g, 12, .aggressive, galatea, .aggressor, 40);
+        const c = g.contracts.getPtr(x.contract).?;
+        c.next_battle_day = g.clock.day_index + 2;
+        // The twin's contract is garrison work with no opposing force.
+        if (i == 1) c.kind = .garrison_duty;
+        campaign_scripts.holdHiresForTest(g, g.clock.day_index + 60);
+        try campaign_scripts.holdGrowthForTest(g);
+    }
+    for (&twins) |*g| try testing.expectEqual(@as(u32, 28), (try commands.execute(g, .{ .advance_days = 28 })).days_advanced);
+    const a = &twins[0];
+    const b = &twins[1];
+    // A's company fought and was hurt; B's never fought.
+    const fought = a.contracts.get(x.contract).?;
+    try testing.expect(fought.battles_fought > 0 and fought.casualties > 0);
+    try testing.expectEqual(@as(u8, 0), b.contracts.get(x.contract).?.battles_fought);
+    try testing.expectEqualDeep(PlayerRecordsForTest.of(b), PlayerRecordsForTest.of(a));
+    for (a.event_log.items, b.event_log.items) |ea, eb| try testing.expectEqualStrings(eb.text, ea.text);
+    try testing.expectEqual(b.ledger.balance(), a.ledger.balance());
+    try testing.expectEqual(b.event_queue.pending.items.len, a.event_queue.pending.items.len);
+    const player_hash = struct {
+        fn of(gs: *GameState) u64 {
+            var h = std.hash.Wyhash.init(0);
+            for (gs.units.values()) |u| if (u.ownedByPlayer()) digest.update(&h, u);
+            for (gs.people.values()) |p| if (p.ownedByPlayer()) digest.update(&h, p);
+            for (gs.forces.values()) |f| if (f.ownedByPlayer()) digest.update(&h, f);
+            return h.final();
+        }
+    }.of;
+    try testing.expectEqual(player_hash(b), player_hash(a));
+    for (std.enums.values(rng_mod.Stream)) |stream| {
+        errdefer std.debug.print("stream {s}\n", .{@tagName(stream)});
+        if (stream != .rivals) try testing.expectEqual(b.rng.encode(stream), a.rng.encode(stream));
+    }
+}
+
+test "each NPC engagement meets only its own world's opposition: on one world the company on station against it, on the other the house force, and swapping the companies swaps the results" {
+    // Rule 71: two conflicts on two worlds, one with a defender company on
+    // station and one with the house force only, the two aggressor
+    // companies unequal.
+    const testing = std.testing;
+    for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("swapped: {}\n", .{swapped});
+        var gs = GameState.init(testing.allocator, .{ .seed = 5701 });
+        defer gs.deinit();
+        try npcCampaignForTest(&gs);
+        const galatea = try conflictOnForTest(&gs, "galatea");
+        const dyev = try conflictOnForTest(&gs, "dyev");
+        const defender = try npcOnStationForTest(&gs, 4, .cautious, galatea, .defender, 40);
+        const big = try npcOnStationForTest(&gs, 6, .aggressive, if (swapped) dyev else galatea, .aggressor, 40);
+        const small = try npcOnStationForTest(&gs, 3, .attritional, if (swapped) galatea else dyev, .aggressor, 40);
+        const on_galatea = if (swapped) small else big;
+        const on_dyev = if (swapped) big else small;
+        const dyev_enemy = gs.contracts.get(on_dyev.contract).?.enemy_key;
+        try testing.expect(!std.mem.eql(u8, dyev_enemy, gs.contracts.get(on_galatea.contract).?.enemy_key));
+        try testing.expectEqual(defender.company, try npcMetForTest(&gs, on_galatea.contract));
+        try testing.expectEqual(types.MercCompanyId.none, try npcMetForTest(&gs, on_dyev.contract));
+        const digest = @import("digest.zig");
+        const company_hash = struct {
+            fn of(g: *GameState, id: types.MercCompanyId) u64 {
+                var h = std.hash.Wyhash.init(0);
+                for (g.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, id)) digest.update(&h, u);
+                return h.final();
+            }
+        }.of;
+        const roster_hash = struct {
+            fn of(g: *GameState) u64 {
+                var h = std.hash.Wyhash.init(0);
+                for (g.faction_rosters.keys(), g.faction_rosters.values()) |k, r| {
+                    h.update(k);
+                    h.update(std.mem.sliceAsBytes(r.items));
+                }
+                return h.final();
+            }
+        }.of;
+        // Galatea's fight touches its defender company and no roster or
+        // Dyev's company.
+        const rosters = roster_hash(&gs);
+        const dyev_company = company_hash(&gs, on_dyev.company);
+        var defender_units = company_hash(&gs, defender.company);
+        gs.contracts.getPtr(on_galatea.contract).?.next_battle_day = gs.clock.day_index;
+        try fightNpcEngagementObserved(&gs, on_galatea.contract, gs.scratch(), null, .{ .held_field = true, .enemy_hits = 12, .player_hits = 6 });
+        try testing.expect(company_hash(&gs, defender.company) != defender_units);
+        try testing.expectEqual(rosters, roster_hash(&gs));
+        try testing.expectEqual(dyev_company, company_hash(&gs, on_dyev.company));
+        // Dyev's fight meets its own house roster and touches neither
+        // Galatea company nor Galatea's defender's roster.
+        const galatea_enemy = gs.contracts.get(on_galatea.contract).?.enemy_key;
+        const galatea_roster = gs.faction_rosters.get(galatea_enemy).?.items.len;
+        const galatea_company = company_hash(&gs, on_galatea.company);
+        defender_units = company_hash(&gs, defender.company);
+        const dyev_hulls = try rivals.mercCompanyHullsForTest(&gs, testing.allocator, on_dyev.company);
+        defer testing.allocator.free(dyev_hulls);
+        const dyev_roster = try testing.allocator.dupe(types.HullInstanceId, gs.faction_rosters.get(dyev_enemy).?.items);
+        defer testing.allocator.free(dyev_roster);
+        const records_before = gs.hull_combat_records.items.len;
+        gs.contracts.getPtr(on_dyev.contract).?.next_battle_day = gs.clock.day_index;
+        try fightNpcEngagement(&gs, on_dyev.contract);
+        try testing.expectEqual(@as(u8, 1), gs.contracts.get(on_dyev.contract).?.battles_fought);
+        try testing.expectEqual(galatea_company, company_hash(&gs, on_galatea.company));
+        try testing.expectEqual(defender_units, company_hash(&gs, defender.company));
+        try testing.expectEqual(galatea_roster, gs.faction_rosters.get(galatea_enemy).?.items.len);
+        // Every hull it recorded is its own or one of Dyev's house roster.
+        for (gs.hull_combat_records.items[records_before..]) |rec| {
+            const own = std.mem.indexOfScalar(types.HullInstanceId, dyev_hulls, rec.hull_instance_id) != null;
+            try testing.expect(own or std.mem.indexOfScalar(types.HullInstanceId, dyev_roster, rec.hull_instance_id) != null);
+        }
+    }
+}
+
+test "an NPC company beaten below half strength by its engagement opens its window that day and is breached past the grace window, a player holding the other side told once" {
+    // docs/p5d-conflict-world-design.md decisions U2, U3: the engagement in
+    // the battle-resolution phase, the clock right after it.
+    const testing = std.testing;
+    const contract_control_m = @import("contract_control.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 5801 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const galatea = try conflictOnForTest(&gs, "galatea");
+    const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 0);
+    const held = try defendingContractForTest(&gs, co, galatea, .{ .length_months = 6, .base_pay_month = 400_000 });
+    // The player's own engagement falls far past the window.
+    held.next_battle_day = gs.clock.day_index + 200;
+    const c = gs.contracts.getPtr(x.contract).?;
+    c.committed_bv = rivals.mercCompanyFieldableBv(&gs, x.company);
+    c.next_battle_day = gs.clock.day_index;
+    try fightNpcEngagementObserved(&gs, x.contract, gs.scratch(), null, .{ .held_field = false, .enemy_hits = 0, .player_hits = 60 });
+    try contract_control_m.checkEffectiveness(&gs);
+    const opened = gs.clock.day_index;
+    try testing.expectEqual(@as(?u32, opened), gs.contracts.get(x.contract).?.ineffective_since);
+    while (gs.contracts.get(x.contract).?.status == .active) {
+        try testing.expect(gs.clock.day_index < opened + contract_control_m.grace_days);
+        _ = try commands.execute(&gs, .advance_day);
+    }
+    try testing.expectEqual(contract_mod.ContractStatus.breached, gs.contracts.get(x.contract).?.status);
+    try testing.expectEqual(opened + contract_control_m.grace_days, gs.clock.day_index);
+    var notices: usize = 0;
+    for (gs.event_log.items) |e| {
+        if (std.mem.indexOf(u8, e.text, "[opposition]") != null and std.mem.indexOf(u8, e.text, "combat-ineffective") != null) notices += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), notices);
+}
+
+/// A campaign whose NPC engagement is due today, for the failure tests:
+/// against the house force or, when `versus_company`, against a company on
+/// station on the other side.
+fn npcFailureFixtureForTest(gs: *GameState, versus_company: bool) !types.ContractId {
+    try npcCampaignForTest(gs);
+    const galatea = try conflictOnForTest(gs, "galatea");
+    const x = try npcOnStationForTest(gs, 4, .aggressive, galatea, .aggressor, 40);
+    if (versus_company) _ = try npcOnStationForTest(gs, 4, .cautious, galatea, .defender, 40);
+    gs.contracts.getPtr(x.contract).?.next_battle_day = gs.clock.day_index;
+    return x.contract;
+}
+
+test "an NPC engagement failing at every allocation leaves the complete campaign unchanged, and a retry matches the uninterrupted engagement, against the house force and against a company" {
+    // Rule 69: the staged engagement and its publication.
+    const digest = @import("digest.zig");
+    for ([_]bool{ false, true }) |versus_company| {
+        errdefer std.debug.print("versus company: {}\n", .{versus_company});
+        const seed: u64 = 5901;
+        var reference = GameState.init(std.testing.allocator, .{ .seed = seed });
+        defer reference.deinit();
+        const id = try npcFailureFixtureForTest(&reference, versus_company);
+        try fightNpcEngagement(&reference, id);
+        try std.testing.expectEqual(@as(u8, 1), reference.contracts.get(id).?.battles_fought);
+        const expected = digest.stateHash(&reference);
+        var index: usize = 0;
+        var failed: usize = 0;
+        while (true) : (index += 1) {
+            var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+            defer outer.deinit();
+            var gs = GameState.init(outer.allocator(), .{ .seed = seed });
+            _ = try npcFailureFixtureForTest(&gs, versus_company);
+            const before = digest.stateHash(&gs);
+            var failure = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+            gs.arena.state = .{};
+            gs.arena.child_allocator = failure.allocator();
+            defer gs.deinit();
+            if (fightNpcEngagementObserved(&gs, id, failure.allocator(), null, null)) |_| {
+                try std.testing.expectEqual(expected, digest.stateHash(&gs));
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expectEqual(before, digest.stateHash(&gs));
+                failed += 1;
+                gs.arena.child_allocator = outer.allocator();
+                try fightNpcEngagement(&gs, id);
+                try std.testing.expectEqual(expected, digest.stateHash(&gs));
+            }
+        }
+        try std.testing.expect(failed > 0);
+    }
+}
+
+/// Two NPC engagements due on two worlds, the first against the house
+/// force and the second against a defender company whose contract stands
+/// on a lance of it rather than its root company force, a shape no loaded
+/// campaign holds (`store` refuses it): the second's routing reads its ROE
+/// (`mercLineRoe`) and fails `CorruptSave`. Every merc company is held back
+/// from hire (`campaign_scripts.holdHiresForTest`), so the defender, which
+/// stands on no contract of its root force, is not hired before the phase.
+/// Returns the two contracts.
+fn npcSecondFailsForTest(gs: *GameState, due: u32) ![2]types.ContractId {
+    try npcCampaignForTest(gs);
+    const galatea = try conflictOnForTest(gs, "galatea");
+    const skye = try conflictOnForTest(gs, "skye");
+    const first = try npcOnStationForTest(gs, 4, .attritional, galatea, .aggressor, 40);
+    const second = try npcOnStationForTest(gs, 4, .attritional, skye, .aggressor, 40);
+    const defender = try npcOnStationForTest(gs, 4, .attritional, skye, .defender, 40);
+    const root = rivals.mercCompanyForce(gs, defender.company).?;
+    const lance = for (gs.force(root).?.children.items) |child| {
+        if (gs.force(child).?.isCombatLance()) break child;
+    } else return error.TestUnexpectedResult;
+    const misplaced = gs.contracts.getPtr(defender.contract).?;
+    misplaced.assigned_company = lance;
+    misplaced.next_battle_day = due + 100;
+    gs.contracts.getPtr(first.contract).?.next_battle_day = due;
+    gs.contracts.getPtr(second.contract).?.next_battle_day = due;
+    @import("campaign_scripts.zig").holdHiresForTest(gs, due + 100);
+    return .{ first.contract, second.contract };
+}
+
+test "an NPC engagement failing after an earlier one published leaves the advance's campaign unchanged through its backup" {
+    // Rule 17: the battle-resolution phase publishes each NPC engagement on
+    // its own; the advance command's campaign backup restores the day.
+    const testing = std.testing;
+    const digest = @import("digest.zig");
+    // The phase itself: the first engagement publishes, the second fails.
+    var phase = GameState.init(testing.allocator, .{ .seed = 5911 });
+    defer phase.deinit();
+    const ids = try npcSecondFailsForTest(&phase, 1);
+    try testing.expectError(error.CorruptSave, runDaily(&phase));
+    try testing.expectEqual(@as(u8, 1), phase.contracts.get(ids[0]).?.battles_fought);
+    try testing.expectEqual(@as(u8, 0), phase.contracts.get(ids[1]).?.battles_fought);
+    // The advance whose tick runs that phase changes nothing.
+    var gs = GameState.init(testing.allocator, .{ .seed = 5911 });
+    defer gs.deinit();
+    _ = try npcSecondFailsForTest(&gs, 2);
+    const before = digest.stateHash(&gs);
+    try testing.expectError(error.CorruptSave, commands.execute(&gs, .advance_day));
+    try testing.expectEqual(before, digest.stateHash(&gs));
+}
+
+/// A founded campaign's NPC contracts after an engagement between them, for
+/// persistence tests (rules 46, 53, 70): merc company X on station for
+/// Galatea's aggressor and Y for its defender (`mercPoolCompanyForTest`,
+/// each naming the replacement band so a save admits it), X's engagement
+/// fought on a field X holds with both lines taking heavy hits, so X keeps
+/// wrecks in their seats, Y's destroyed units are struck off with their
+/// hulls finalized and every record names no battle; X's next engagement
+/// and Y's first are scheduled. Asserts that shape. Tests only.
+pub fn npcEngagementsFoughtForTest(gs: *GameState) !void {
+    const galatea = try conflictOnForTest(gs, "galatea");
+    const x = try npcOnStationForTest(gs, 12, .aggressive, galatea, .aggressor, 40);
+    const y = try npcOnStationForTest(gs, 8, .cautious, galatea, .defender, 40);
+    try runDaily(gs);
+    const records_before = gs.hull_combat_records.items.len;
+    try fightNpcEngagementObserved(gs, x.contract, gs.scratch(), null, .{ .held_field = true, .enemy_hits = 40, .player_hits = 72 });
+    var seated: usize = 0;
+    var finalized: usize = 0;
+    for (gs.hull_combat_records.items[records_before..]) |rec| {
+        if (rec.battle_id != .none) return error.TestUnexpectedResult;
+        if (!rec.destroyed) continue;
+        if (gs.hull_instances.get(rec.hull_instance_id).?.status == .permanently_destroyed) finalized += 1 else seated += 1;
+    }
+    if (seated == 0 or finalized == 0) return error.TestUnexpectedResult;
+    if (gs.contracts.get(x.contract).?.next_battle_day == null or gs.contracts.get(y.contract).?.next_battle_day == null) return error.TestUnexpectedResult;
 }

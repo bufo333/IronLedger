@@ -28,8 +28,8 @@ const Odds = phase_mod.Odds;
 const NextPhase = phase_mod.NextPhase;
 
 /// The engagement's phase dice, drawn once at a fixed position of the
-/// `.battle` stream, before any draw that depends on orders. Every course of
-/// orders consumes exactly these four 2d6, so an earlier phase is never
+/// engagement's stream, before any draw that depends on orders. Every course
+/// of orders consumes exactly these four 2d6, so an earlier phase is never
 /// re-rolled and the draws after them stay in their order.
 pub const Dice = struct {
     contact: u8,
@@ -39,12 +39,14 @@ pub const Dice = struct {
     /// Pursuit after a held field, or covering the recovery after a lost one.
     pursuit: u8,
 
-    /// Draws contact, decisive, Edge and pursuit, in that order.
-    pub fn draw(rng: *rng_mod.Rng) Dice {
-        const contact = rng.roll2d6(.battle);
-        const decisive = rng.roll2d6(.battle);
-        const edge = rng.roll2d6(.battle);
-        const pursuit = rng.roll2d6(.battle);
+    /// Draws contact, decisive, Edge and pursuit, in that order, on
+    /// `stream`: the one the engagement's caller selects (rule 57; `.battle`
+    /// for the player's engagement, `.rivals` for an NPC contract's).
+    pub fn draw(rng: *rng_mod.Rng, stream: rng_mod.Stream) Dice {
+        const contact = rng.roll2d6(stream);
+        const decisive = rng.roll2d6(stream);
+        const edge = rng.roll2d6(stream);
+        const pursuit = rng.roll2d6(stream);
         return .{ .contact = contact, .decisive = decisive, .edge = edge, .pursuit = pursuit };
     }
 };

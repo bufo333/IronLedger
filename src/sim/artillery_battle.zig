@@ -181,7 +181,7 @@ pub fn applyExposure(gs: *GameState, result: *?report.ArtilleryResult, hit_pct: 
     if (count > 0) {
         const index = candidates[gs.rng.random(.battle).uintLessThan(usize, count)];
         r.struck_seat = r.seats[index].seat;
-        const casualty = try casualties.apply(gs, r.seats[index].person, severity, has_mash);
+        const casualty = try casualties.apply(gs, r.seats[index].person, severity, has_mash, .battle, .medical);
         r.seats[index].outcome = casualty.outcome;
         loss.wounded = casualty.wounded;
         loss.kia = casualty.kia;

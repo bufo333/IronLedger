@@ -5,14 +5,16 @@
 //! side hires merc companies as contracts of the player's type through the
 //! player's acceptance (`contract_control.hireMercCompany`); each travels,
 //! arrives, is paid, completes and goes home by the player's travel,
-//! arrival, payday, completion and recall cores, quietly, and below half
-//! strength past the grace window is breached by the player's
-//! combat-ineffectiveness clock (`contract_control.checkEffectiveness`;
-//! decision U2), a player holding the other side told. The companies on
-//! station for a side are that side's forces present (§A "The opposing
-//! force is built from records", P5d.1k): `forcesPresent` is the one owner
-//! the battle routing, the resolution sum, the rival overlay and the
-//! briefing read.
+//! arrival, payday, completion and recall cores, quietly, fights its own
+//! engagements on station by the player's battle owners
+//! (`battle.runDaily`; ARCHITECTURE.md §7 "NPC engagements", decisions
+//! X1–X5), and below half strength past the grace window is breached by the
+//! player's combat-ineffectiveness clock
+//! (`contract_control.checkEffectiveness`; decision U2), a player holding
+//! the other side told. The companies on station for a side are that
+//! side's forces present (§A "The opposing force is built from records",
+//! P5d.1k): `forcesPresent` is the one owner the battle routing, the
+//! resolution sum, the rival overlay and the briefing read.
 //! No MekHQ counterpart: MekHQ has no persistent NPC companies taking
 //! contracts (docs/mekhq-map.md).
 

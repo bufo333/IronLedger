@@ -359,6 +359,20 @@ that arrives too late is not hired. Its sheet on the Merc companies report
 shows where it is — on its way, on the contract's world, or home — and the
 contract it is on.
 
+A hired company on the world fights its own war there, on the schedule your
+companies keep: the house force or the local garrison it was hired against,
+or the companies the other side has on the world, in turn, just as you
+would meet them — never your company. It fights with its own meks and
+crews, under the rules of engagement its doctrine picks, without your
+ammunition and parts worries, and takes its losses for real: a company
+that keeps the field keeps its wrecks to rebuild, one that loses it loses
+them for good, and its own techs patch what they can that night. You get no
+report and no news of these fights. You see them in the company's sheet,
+which shows it worn down and repairing, in the house forces it thins out,
+and when a company is beaten below half strength and stays there past the
+grace window, it is sent home like yours would be, and if you hold the
+other side you are told it has left.
+
 Who you fight on a contract is whoever the other side has on the world that
 day. The companies the other side hired and that have arrived take turns,
 one a battle, in the order they arrived, each fighting with its own meks and

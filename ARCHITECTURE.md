@@ -348,7 +348,9 @@ cheap, copyable, and impossible to mix up.
   commits a company). The companies on station for a side of a conflict
   are its forces present (`merc_contracts.forcesPresent`): the player's
   opposition on the other side of that conflict (§7 "The enemy line") and
-  a term of its resolution sum (§5 "Conflict"). The lines an NPC contract
+  a term of its resolution sum (§5 "Conflict"). An NPC contract on station
+  fights its own engagements through the player's battle owners, in the
+  daily tick and quietly (§7 "NPC engagements"). The lines an NPC contract
   writes are the late-arrival notice and the leaving notice: arriving
   while the player holds the other side of its conflict, it logs one
   `.contract` line per such player position naming who, for whom and why
@@ -828,11 +830,15 @@ part of the spec:
    type (see §8); scenario generation for combat-class contracts. On the 1st,
    a contract whose arc has situations raises its next due situation in place
    of the monthly roll, drawing no dice (§8 "Situations").
-8. **Battle resolution** — engagements are scheduled; one whose day has come
+8. **Battle resolution** — engagements are scheduled, every outfit's
+   contract on its own stream; the player's engagement whose day has come
    does not resolve here, it **comes due** and holds the turn. The
    commander fights it after the day's tick and before the next turn, so
    that day's phases 9–11 run before the fight; the order that ends it
-   publishes the engagement, its AAR and the next schedule (§7).
+   publishes the engagement, its AAR and the next schedule (§7). An NPC
+   contract's engagement whose day has come is fought here, in contract
+   order, each published on its own with its next schedule, holding
+   nothing (§7 "NPC engagements"); the effectiveness clock runs after it.
 9. **Morale/fatigue update.**
 10. **Finances** — daily accruals; on the 1st: payroll, overhead, HQ upkeep,
     contract payments, loan payments, monthly per-company P&L report.
@@ -898,12 +904,16 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
 
 - **Fixed dice.** Preparation is unchanged (player side, OpFor pool draw,
   weather, the artillery snapshot, the scenario and the salvo). At a fixed
-  position of the `.battle` stream, before any draw that depends on
-  orders, the engagement draws its phase dice once: contact, decisive, the
-  decisive Edge re-roll and pursuit, four 2d6 (`Dice.draw`). Every course
-  of orders consumes exactly that prefix; the enemy line's losses
+  position of the engagement's stream (`.battle` for the player's
+  engagement, `.rivals` for an NPC contract's: `battle.engagementStream`,
+  its schedule included), before any draw that depends on orders, the
+  engagement draws its phase dice once: contact, decisive, the decisive
+  Edge re-roll and pursuit, four 2d6 (`Dice.draw`). Every course of orders
+  consumes exactly that prefix; the enemy line's losses
   (`battle.enemyLosses`), the player's hits, recovery, salvage and
-  prisoners follow in that order. An earlier phase is never re-rolled.
+  prisoners follow in that order. An earlier phase is never re-rolled. The
+  shared owners take the stream from the engagement that starts the fight
+  (rule 57), so an NPC contract's fighting never moves the player's dice.
 - **Contact** (`contactVerdict`): contact die + ratio + conditions + the ROE
   roll in force + the opposing line's ROE term (§7 "The enemy line"); its
   margin over `tuning.battle.phases.par` bands into won,
@@ -998,6 +1008,46 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   shows the enemy's destroyed BV and kills only. A faction or PER pool's
   drawn hulls take no hits: each rolls one outcome
   (`opfor.hullOutcomePursued`, docs/p3c-economy-design.md §8.E).
+- **NPC engagements** (P5d.5d; docs/p5d-conflict-world-design.md decisions
+  X1–X5). Every active contract that faces a threat fights engagements,
+  every outfit's alike (`battle.fightsEngagements`), scheduled by
+  `nextBattleGap` on its engagement stream. Another outfit's engagement
+  whose day has come is fought in the battle-resolution phase, never
+  holding the turn (`engagementDue`, `dueEngagement`, the contact window,
+  the stops and the battle order command stay the player's), in contract
+  order, each in its own staged engagement published with its next
+  schedule (`battle.fightNpcEngagement`). It meets what the player's routing
+  gives its side (`battle.opforPool`): the merc companies on station on the
+  other side of its conflict in turn, each with its own units
+  (NPC-vs-NPC), else the house or local force or the PER roster; never the
+  player's company. Its line is its company's combat lances by the
+  player's side owner with the player's field logistics not applied (no
+  reload census or spend, every working mount fed, parts supply at its
+  default; as R11b-D4 leaves lift and straight support unapplied), under
+  its doctrine's ROE (`effectiveRoe`), with no artillery and no Edge,
+  fought through the course the unattended orders give
+  (`battle_phases.defaultOrder`); the opposing company's line fights under
+  its own ROE as above. The abstraction, a forfeit and a line with nobody
+  fit to field fight nothing: only the next schedule changes. A fought
+  engagement leaves, in a fixed order on `.rivals`: the opposition's losses
+  (a company's units per hit, a pool's outcomes), then the hits on the
+  contract's line (`applyHits`, casualties included, with no MASH lance and
+  outside the player's statistics); one hull combat record per hull that
+  fought or fell, naming no battle and crediting no kill; custody, whoever
+  holds the field keeping its own wrecks in their seats, a merc company's
+  unit destroyed on a field the other side holds struck off with its hull
+  finalized (no NPC side salvages), and a pool's destroyed hulls finalized
+  on a field the contract's line holds or recovered and dispersed by the
+  P4 rule on one the house holds; the contract's `battles_fought` and
+  `casualties`; each fighting company's repair push. Nothing else: no
+  report, log line, ledger row, news item, decision, stop, score, victory
+  points, experience, kills, awards, morale, fatigue, prisoners, salvage or
+  player statistic. The effects show through the company sheet, the
+  `against` line and the effectiveness clock (U2), whose leaving notice
+  (U3) is the one line a beaten company can cause. Only aggressor sides
+  hire today, so in play an NPC contract on station meets the defender's
+  house or local force; company against company is reached once defender
+  sides hire (P5d.1l), with no further rule.
 
 Between phases the turn pauses on a **phase report**: the margin, the hits
 taken so far (nothing lands until the battle ends), the momentum, the ROE

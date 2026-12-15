@@ -369,11 +369,16 @@ A package has one primary invariant or subsystem outcome.
   lost fight costs its line the ROE's share; the AAR and the
   after-action sheet name it; schema v91 with its v90 → v91
   migration.
-- [ ] P5d.5 NPC contract and battle parity, minus the opposition route
-  met by P5d.1k, the unable-to-field rule met by P5d.5a, the rival
-  met by P5d.5b and the doctrine-based withdrawal met by P5d.5c: NPC
-  companies on a contract fight their own engagements with their own
-  units (NPC-vs-NPC). Needs P5d.5c.
+- [x] P5d.5d NPC engagements: every NPC contract on station that faces
+  a threat fights its own engagements on the player's schedule, in the
+  daily tick on the NPC companies' `.rivals` stream, against what the
+  player's routing gives its side (`battle.opforPool`): the merc
+  companies on station on the other side in turn, each with its own
+  units (NPC-vs-NPC), else the house or local force; its line by the
+  player's side owner with the player's field logistics not applied,
+  under its doctrine's ROE and the unattended orders; hits, casualties,
+  wreck custody and each company's repair push by the player's owners,
+  quietly; completes P5d.5; no schema step.
 - [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
   and escalation hires as NPC company contracts, each with a cause. Needs
   P5d.1k.

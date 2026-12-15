@@ -8670,8 +8670,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 7893429257180680513), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 15891997292887208454), hash_before);
+    try std.testing.expectEqual(@as(u64, 6655155984052747337), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 5721629974319399335), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -9251,9 +9251,19 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // engagement met (ARCHITECTURE.md §7 "Who the enemy is"), the ROE its
     // opposing line fought under and each rolled phase's enemy ROE term
     // (§7 "The enemy line"); the year meets none, so every line is standard.
+    // Each hire on station fights its own engagements against the
+    // defender's house force, every draw on `.rivals` (§7 "NPC
+    // engagements"): its units' damage and losses, the house rosters and
+    // the wrecks dispersed to the black market are in the digest, and no
+    // report, log line or ledger row records them.
     for (gs.battle_reports.kept.items) |r| try std.testing.expectEqual(types.MercCompanyId.none, r.opposing_company);
-    try std.testing.expectEqual(@as(u64, 7893429257180680513), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 15891997292887208454), digest.stateHash(&gs));
+    var npc_battles: u32 = 0;
+    for (gs.contracts.values()) |*c| {
+        if (!gs.contractOwnedByPlayer(c)) npc_battles += c.battles_fought;
+    }
+    try std.testing.expect(npc_battles > 0); // the year's hires fought
+    try std.testing.expectEqual(@as(u64, 6655155984052747337), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 5721629974319399335), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -12360,6 +12370,44 @@ test "a merc company's kept wreck survives save and load, and the campaign fight
     }
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
     try std.testing.expectEqual(unit_mod.UnitStatus.destroyed, gs.unit(kept).?.status);
+}
+
+test "NPC contracts that have fought and are scheduled to fight again survive save and load, and the campaign fights on identically" {
+    // Rules 46, 53, 70; ARCHITECTURE.md §7 "NPC engagements": an NPC
+    // engagement's next schedule and counters, the wrecks the holder keeps
+    // seated, the units struck off with their hulls finalized and the
+    // combat records naming no battle persist through existing rows.
+    const battle = @import("../sim/battle.zig");
+    const campaign_scripts = @import("../sim/campaign_scripts.zig");
+    const commands = @import("../sim/commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 4071 });
+    defer gs.deinit();
+    gs.clock.day_index = 1;
+    _ = try foundCampaignForTest(&gs, "T", .LC, .line_officer);
+    try battle.npcEngagementsFoughtForTest(&gs);
+    // Neither campaign hires in the window, so both continue on the same
+    // NPC contracts.
+    campaign_scripts.holdHiresForTest(&gs, gs.clock.day_index + 60);
+
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try store.save(&gs);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    // Both fight their next NPC engagements the same way.
+    var npc_battles: u32 = 0;
+    for ([_]*GameState{ &gs, &loaded }) |g| {
+        try std.testing.expectEqual(@as(u32, 20), (try commands.execute(g, .{ .advance_days = 20 })).days_advanced);
+    }
+    for (gs.contracts.values()) |*c| {
+        if (!gs.contractOwnedByPlayer(c)) npc_battles += c.battles_fought;
+    }
+    try std.testing.expect(npc_battles > 1);
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
 }
 
 test "seeded merc company hull pool survives a save/load round-trip with identical stateHash (P3e.5a)" {
