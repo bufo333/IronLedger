@@ -167,28 +167,28 @@ printf '%s\n' \
   'day 30 force' \
   'day 30 force' \
   'day 30 force' \
-  'accept 89 61' \
+  'accept 86 61' \
   'day 28 force' \
   'offers' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
-  'battle 89' \
-  'battle 89 pursue' \
-  'battle 89 reserve' \
-  'commit 89 4 secure_objective' \
-  'task 89 4 63 reserve' \
-  'battle 89 engage' \
+  'battle 86' \
+  'battle 86 pursue' \
+  'battle 86 reserve' \
+  'commit 86 4 secure_objective' \
+  'task 86 4 63 reserve' \
+  'battle 86 engage' \
   'sell 195' \
-  'battle 89 reserve' \
-  'battle 89 call recon' \
-  'battle 89 call air' \
-  'battle 89 call recon' \
-  'battle 89' \
-  'battle 89 roe hold' \
-  'battle 89 on' \
-  'battle 89 consolidate' \
-  'battle 89 withdraw' \
+  'battle 86 reserve' \
+  'battle 86 call recon' \
+  'battle 86 call air' \
+  'battle 86 call recon' \
+  'battle 86' \
+  'battle 86 roe hold' \
+  'battle 86 on' \
+  'battle 86 consolidate' \
+  'battle 86 withdraw' \
   'conflicts' \
   'save' \
   'quit' >> "$work/input"
@@ -273,7 +273,7 @@ check '#1 sold'
 # `battle`: an order not legal at the pause and any other command under the
 # battle lock are refused; the AAR names each phase and its order.
 check 'an engagement waits on your orders'
-check 'battle 89 engage'
+check 'battle 86 engage'
 check 'refused: that order cannot be given at this point of the battle'
 check 'engage: contact fought — the battle pauses for orders'
 check 'refused: a battle is being fought'
@@ -282,10 +282,10 @@ check 'press on: decisive fought'
 check 'the battle is over — after-action #'
 check 'AAR\]   contact — engage: margin'
 # P5b.2: at the contact pause the reserve is committed and recon called on
-# the raid's committed depot strike; air cover without a fighter, recon a
-# second time, and a lever before contact are refused; the AAR names each
-# lever.
-check 'battle 89 reserve  *commit the reserve'
+# the raid's committed route-securing operation; air cover without a
+# fighter, recon a second time, and a lever before contact are refused; the
+# AAR names each lever.
+check 'battle 86 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
 check 'refused: the intervention gate is not met'
@@ -337,7 +337,7 @@ fi
 # posted and the discovered conflicts, with the side the outfit holds; a
 # trailing token is refused.
 check 'Border watch on Menkent  Lyran Commonwealth standing  a standing need  [0-9]* posted'
-check 'Border grab on Oliver  Lyran Commonwealth against Free Worlds League  .*you: aggressor'
+check 'Supply raid on Zebebelgenubi  Draconis Combine against Lyran Commonwealth  .*you: aggressor'
 check 'usage: conflicts'
 # P5d.1g: `news` and `news 3` print the newest items heard within reach, on
 # day 0 none; a count that is not a positive number, or a second one, is
@@ -347,7 +347,7 @@ check 'usage: conflicts'
 # P5d.1f, P5d.1k: every offer says why it exists, which side it serves, when
 # the company must be on station, when it closes and the merc companies known
 # on the other side.
-check '#92 why Rafael Baxter (Governor of Wyatt) covets Oliver and moves to take it from Grace Ikeda (Governor of Oliver).  ·  aggressor side  ·  on station d376 (42 days)  ·  closes d363 (29 days)  ·  against no merc company on the other side'
+check '#95 why Marcus Baxter (Governor of Lyons) covets Nashira and moves to take it from Jamal Weber (Governor of Nashira).  ·  aggressor side  ·  on station d387 (53 days)  ·  closes d346 (12 days)  ·  against no merc company on the other side'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
@@ -393,7 +393,8 @@ printf '%s\n' \
   'newco Alpha' \
   'found connaught Forward Base' \
   'newco Bravo' \
-  'day 310 force' \
+  'day 365 force' \
+  'day 45 force' \
   'save' \
   'quit' > "$work/sides-setup"
 run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"
