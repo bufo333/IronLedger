@@ -40,8 +40,10 @@ const commander_mod = @import("../domain/commander.zig");
 
 /// The ordered phases of one campaign day. Order is part of the spec:
 /// e.g. shipments must arrive (travel) before supply consumption, and
-/// engagements are scheduled after contract events; one that comes due
-/// holds the turn and is fought after the day's phases (ARCH §6 step 8).
+/// engagements are scheduled after contract events. The player's engagement
+/// that comes due holds the turn and is fought after the day's phases; an
+/// NPC contract's is fought in the battle_resolution phase and holds
+/// nothing (ARCH §6 step 8).
 pub const DayPhase = enum {
     travel,
     supply_consumption,
@@ -88,7 +90,7 @@ pub fn advanceDay(gs: *GameState) !void {
     try operation_control.resolveDueOperations(gs); // contract_events sub-step: resolve due non-combat ops and finale
     try operations.advanceClocks(gs); // contract_events sub-step: escalation-clock advancement
     if (gs.clock.date.isPayday()) try operations.refreshCommandCapacity(gs); // monthly command-capacity grant
-    try battle.runDaily(gs); // battle_resolution: engagements are scheduled; a due one holds the turn
+    try battle.runDaily(gs); // battle_resolution: engagements are scheduled; the player's due one holds the turn, an NPC contract's due one is fought here
     try resolveArcFinales(gs); // arc collapse check: high escalation at terminal beat triggers immediate finale (P4h)
     try contract_control.checkEffectiveness(gs); // the ineffectiveness clock
     if (gs.clock.day_index % types.days_per_week == 0 and gs.clock.day_index > 0) {
