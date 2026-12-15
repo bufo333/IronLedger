@@ -9372,10 +9372,15 @@ test "an NPC company beaten below half strength by its engagement opens its wind
 
 /// A campaign whose NPC engagement is due today, for the failure tests:
 /// against the house force or, when `versus_company`, against a company on
-/// station on the other side.
+/// station on the other side. Founded without the command's production
+/// world (`founding.createCommander`), the defender's roster seeded by hand
+/// (`seedOpforHulls`), so each allocation index of the sweep stages a small
+/// campaign.
 fn npcFailureFixtureForTest(gs: *GameState, versus_company: bool) !types.ContractId {
-    try npcCampaignForTest(gs);
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(gs, "T", .LC, .line_officer);
     const galatea = try conflictOnForTest(gs, "galatea");
+    _ = try seedOpforHulls(gs, gs.conflicts.get(galatea).?.defender.faction_key, 8);
     const x = try npcOnStationForTest(gs, 4, .aggressive, galatea, .aggressor, 40);
     if (versus_company) _ = try npcOnStationForTest(gs, 4, .cautious, galatea, .defender, 40);
     gs.contracts.getPtr(x.contract).?.next_battle_day = gs.clock.day_index;
