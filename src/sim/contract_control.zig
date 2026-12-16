@@ -621,10 +621,13 @@ pub fn execConfirmOrders(gs: *GameState, id: @FieldType(Command, "confirm_orders
     const battle = @import("battle.zig");
     const c = gs.contracts.getPtr(id) orelse return Error.UnknownContract;
     if (!battle.inContactWindow(gs, c)) return Error.NoContact;
-    // `orders_day` keys the confirmation to the stored schedule
-    // (`battle.ordersConfirmed`); the line names the day it is fought.
+    // The line is prepared before the confirmation so an allocation failure
+    // changes nothing (rules 11–12). `orders_day` keys the confirmation to
+    // the stored schedule (`battle.ordersConfirmed`); the line names the day
+    // it is fought.
+    const entry = try gs.prepareLog(.battle, .{ .company = c.assigned_company, .contract = id }, "[orders] battle orders given for the engagement on day {d}", .{battle.nextEngagementDay(gs, c).?});
     c.orders_day = c.next_battle_day;
-    try gs.log(.battle, .{ .company = c.assigned_company, .contract = id }, "[orders] battle orders given for the engagement on day {d}", .{battle.nextEngagementDay(gs, c).?});
+    gs.commitLog(entry);
     return .{};
 }
 
@@ -768,6 +771,37 @@ test "complete leaves the full campaign digest unchanged on every preparation fa
         gs.arena.child_allocator = failing.allocator();
         if (complete(&gs, gs.contracts.getPtr(id).?, true)) |_| {
             try std.testing.expectEqual(contract_mod.ContractStatus.completed, gs.contracts.getPtr(id).?.status);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+            failed = true;
+        }
+    }
+    try std.testing.expect(failed);
+}
+
+test "confirm_orders leaves the full campaign digest unchanged when its log line cannot be allocated" {
+    const digest = @import("digest.zig");
+    const battle = @import("battle.zig");
+    var failed = false;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var gs = GameState.init(outer.allocator(), .{ .start_funds = 1_000_000 });
+        const id = try completionFixture(&gs, false);
+        // In the contact window: the engagement is due tomorrow.
+        gs.contracts.getPtr(id).?.next_battle_day = gs.clock.day_index + 1;
+        const before = digest.stateHash(&gs);
+        gs.arena.state.used_list = null;
+        gs.arena.state.free_list = null;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = i });
+        gs.arena.child_allocator = failing.allocator();
+        if (commands.execute(&gs, .{ .confirm_orders = id })) |_| {
+            const c = gs.contracts.getPtr(id).?;
+            try std.testing.expect(battle.ordersConfirmed(c));
+            try std.testing.expect(std.mem.indexOf(u8, gs.event_log.items[gs.event_log.items.len - 1].text, "[orders] battle orders given") != null);
             break;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);

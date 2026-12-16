@@ -122,7 +122,8 @@ const HitStreams = struct {
 
 /// Days until the contract's next engagement; null when none is scheduled,
 /// before its backing conflict's strike (`fightingStarted`: a schedule a
-/// format before schema v92 may hold included), and for another outfit's
+/// combat operation committed by a company on station early sets, or one a
+/// format before schema v92 holds, included), and for another outfit's
 /// contract, which has no contact window, stop or warning of the player's
 /// (`GameState.contractOwnedByPlayer`).
 pub fn daysToContact(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
