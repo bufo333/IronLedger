@@ -589,7 +589,7 @@ CREATE TABLE contract (
     -- outfit's contract whose company left on or after the strike.
     conflict_id     INTEGER CHECK (conflict_id IS NULL OR (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295)), -- -> conflict.id; NULL only on a row a v73 store held
     side            TEXT    NOT NULL DEFAULT 'defender' CHECK (typeof(side)='text' AND side IN ('aggressor','defender')), -- contract.ConflictSide
-    on_station_by   INTEGER CHECK (on_station_by IS NULL OR (typeof(on_station_by)='integer' AND on_station_by BETWEEN 0 AND 4294967295)), -- the backer's strike day; NULL for a standing need's position
+    on_station_by   INTEGER CHECK (on_station_by IS NULL OR (typeof(on_station_by)='integer' AND on_station_by BETWEEN 0 AND 4294967295)), -- the backer's strike day, or its expires_day on an NPC escalation hire (v92); NULL for a standing need's position
     close_day       INTEGER CHECK (close_day IS NULL OR (typeof(close_day)='integer' AND close_day BETWEEN 0 AND 4294967295)),         -- last day it may be accepted; NULL: it closes at the month start
     CHECK (conflict_id IS NOT NULL OR (side = 'defender' AND on_station_by IS NULL AND close_day IS NULL)),
     CHECK ((close_day IS NULL) = (on_station_by IS NULL) AND (close_day IS NULL OR close_day <= on_station_by)),

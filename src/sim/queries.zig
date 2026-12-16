@@ -1397,7 +1397,7 @@ pub fn contracts(alloc: Alloc, gs: *GameState, board_hq_id: types.HqId) !Contrac
         }));
         try lines.append(alloc, try std.fmt.allocPrint(alloc, "    victory pts {{g}}{d}{{/}} · score {d} · battles {d} · casualties {d} · next engagement {s}", .{
             c.victory_points, c.score, c.battles_fought, c.casualties,
-            if (c.next_battle_day) |nb| try std.fmt.allocPrint(alloc, "~day {d}", .{nb}) else "—",
+            if (@import("battle.zig").nextEngagementDay(gs, c)) |nb| try std.fmt.allocPrint(alloc, "~day {d}", .{nb}) else "—",
         }));
         const fieldable = contract_control.fieldableBv(gs, c.assigned_company);
         const ac_pct = contract_control.effectivenessPct(fieldable, c.committed_bv);
@@ -5948,6 +5948,42 @@ test "the battle orders, the active contract and the offer name the merc compani
     try std.testing.expectEqualStrings("{d}no merc company on the other side{/}", try opposingForcesLine(a, &gs, c));
     offer.conflict_id = .none;
     try std.testing.expectEqualStrings("{d}no merc company on the other side{/}", try opposingForcesLine(a, &gs, &offer));
+}
+
+/// The active contract row's "next engagement" text for contract `id`,
+/// or null when the view shows no such row. Tests only.
+fn nextEngagementTextForTest(a: Alloc, gs: *GameState, id: types.ContractId) !?[]const u8 {
+    const view = try contracts(a, gs, gs.seat());
+    for (view.active) |row| if (row.id == id) for (row.lines) |l| {
+        if (std.mem.indexOf(u8, l, "next engagement ")) |at| return l[at..];
+    };
+    return null;
+}
+
+test "the active contract shows its next engagement on the day it can be fought: a schedule before its conflict's strike reads as the strike day, a later one as itself" {
+    // docs/p5d-conflict-world-design.md decision H1 (`battle.nextEngagementDay`):
+    // a company on station before the strike holds its position, so a
+    // combat operation committed early, whose schedule falls before the
+    // strike, is fought on the strike day.
+    const battle = @import("battle.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1215 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    gs.clock.day_index = 1;
+    _ = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const cid = (try battle.seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
+    const strike = gs.conflicts.get(gs.contracts.get(cid).?.conflict_id).?.strike_day.?;
+    const today = gs.clock.day_index;
+    try std.testing.expect(strike > today + 3);
+    const c = gs.contracts.getPtr(cid).?;
+    try std.testing.expectEqualStrings("next engagement —", (try nextEngagementTextForTest(a, &gs, cid)).?);
+    c.next_battle_day = today + 3;
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "next engagement ~day {d}", .{strike}), (try nextEngagementTextForTest(a, &gs, cid)).?);
+    c.next_battle_day = strike + 5;
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "next engagement ~day {d}", .{strike + 5}), (try nextEngagementTextForTest(a, &gs, cid)).?);
 }
 
 test "the against line names, beside a known company, the rival on the contract naming it and its status, escaped; nothing beside a company no enemy-side rival names; and an offer's brief names none" {

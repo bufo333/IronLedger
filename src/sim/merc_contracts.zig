@@ -1474,6 +1474,10 @@ fn hireDayForTest(gs: *GameState, kind: conflict_mod.HireKind, seed: u64) !types
     switch (kind) {
         .defence => gs.conflicts.getPtr(id).?.discovery_day = gs.clock.day_index + 1,
         .escalation => {
+            // Only the calendar moves: the escalation is read on the
+            // date's 1st (`runHires`) and the conflict's timeline on
+            // `day_index`, which `Clock.advance` moves together, so
+            // tomorrow is a 1st with the conflict's days unchanged.
             gs.clock.date = .{ .year = 3025, .month = 1, .day = 31 };
             openForTest(gs, id, 365);
             gs.conflicts.getPtr(id).?.strike_force.?.lance_bv = 1;

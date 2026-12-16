@@ -242,6 +242,20 @@ pub fn runDaily(gs: *GameState) !void {
     }
 }
 
+/// The day contract `c`'s scheduled engagement can be fought: its schedule
+/// (`next_battle_day`), held to its backing conflict's first fighting day
+/// (`conflict.fightingFrom`; decision H1), which is the day `engagementDue`
+/// and `npcEngagementDue` first hold. A schedule set before the strike (a
+/// combat operation committed by a company on station early, or one a
+/// format before schema v92 holds) therefore reads as the strike day. Null
+/// when none is scheduled. Pure.
+pub fn nextEngagementDay(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
+    const day = c.next_battle_day orelse return null;
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return day;
+    const first = conflict_mod.fightingFrom(backer) orelse return day;
+    return @max(day, first);
+}
+
 /// The player's contract's scheduled engagement has come due and waits on
 /// the commander: it holds the turn (`checklist.turnHold`) until the final
 /// phase publishes and the next engagement is scheduled. Never another
@@ -8971,6 +8985,9 @@ test "contracts an offensive conflict backs fight from its strike day: on statio
         try testing.expect(!engagementDue(&stale, stale.contracts.getPtr(held).?));
         try testing.expectEqual(@as(?u32, null), daysToContact(&stale, stale.contracts.getPtr(held).?));
         try testing.expectEqual(@as(?checklist.Hold, null), checklist.turnHold(&stale));
+        // The day it can be fought is the strike, for every outfit's.
+        try testing.expectEqual(@as(?u32, strike), nextEngagementDay(&stale, stale.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?u32, strike), nextEngagementDay(&stale, stale.contracts.getPtr(x.contract).?));
         try runDaily(&stale);
         try testing.expectEqual(@as(u8, 0), stale.contracts.get(x.contract).?.battles_fought);
         stale.clock.day_index = strike;
@@ -8989,6 +9006,7 @@ test "contracts an offensive conflict backs fight from its strike day: on statio
     try testing.expectEqual(@as(?u32, strike + player_gap), gs.contracts.get(held).?.next_battle_day);
     try testing.expect(std.meta.eql(expected, gs.rng));
     try testing.expectEqual(@as(?u32, player_gap), daysToContact(&gs, gs.contracts.getPtr(held).?));
+    try testing.expectEqual(@as(?u32, strike + player_gap), nextEngagementDay(&gs, gs.contracts.getPtr(held).?));
 }
 
 test "an NPC contract's engagement against the house force fights under its doctrine's ROE through the unattended course, its line taking exactly that course's hits on the merc companies' stream, and leaves only its records, counters, push and next schedule" {
