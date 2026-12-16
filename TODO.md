@@ -393,9 +393,20 @@ A package has one primary invariant or subsystem outcome.
   `politics.hireCauseText`), named in the late-arrival notice and on the
   company sheet; company against company is reached in play; schema v92
   with a chained v71–v91 → v92 migration that changes no row.
-- [ ] P5d.1m quiet-contract threats: garrison and cadre threats as travelling
-  child conflicts whose NPC companies come on a contract; a stop on
-  discovery. Needs P5d.1k.
+- [x] P5d.1m quiet-contract threats: garrison and cadre threats as
+  travelling child conflicts whose NPC companies come on a contract; on
+  each 1st every unresolved standing need a contract holds on station may
+  draw, on one `.politics` draw below `quiet_threat_chance_bp` (2 000), a
+  threat from a pirate or grudge template (`political_event.quietThreat`)
+  under every existing cap (`politics.threatEmerges`): an offensive child
+  conflict with `parent_conflict` the need, its aggressor hiring through
+  R11b; on its discovery day each player contract holding the need's
+  position gets a `[threat]` notice and the `threat_discovered` stop; from
+  its strike to its resolution those contracts face its strike force and
+  its aggressor companies on station (`politics.positionOpposition`,
+  `merc_contracts.opposingSide`); a threat and its need are one war for
+  `OppositeSide` (`politics.warOf`); schema v93 with a chained v71–v92 →
+  v93 migration.
 - [ ] P5d.4k co-located recruiting: a rival whose base HQ is on, or whose
   company is present at, the player's world recruits a discontented person
   through the existing retention rules; the departure names the rival. Needs

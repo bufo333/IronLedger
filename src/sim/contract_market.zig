@@ -38,6 +38,7 @@ const commander = @import("../domain/commander.zig");
 const black_market = @import("black_market.zig");
 const conventional_market = @import("conventional_market.zig");
 const rivals = @import("rivals.zig");
+const politics = @import("politics.zig");
 const finance = @import("../econ/finance.zig");
 
 /// Employer payment multiplier by faction, basis points (data/tables/factions.zon).
@@ -188,9 +189,10 @@ const Posting = struct {
 ///    pay (beachhead premium, cooling employer, standing, command rights),
 ///    the opposition's price (`threatPayBp`) and the remaining terms. A
 ///    cooling or shunning employer skips a position on a coin. The
-///    opposition is the conflict's force facing the side
-///    (`conflict.opposition`; none for a standing need), and the enemy the
-///    other side's faction (`PER` for a standing need).
+///    opposition and the enemy are `politics.positionOpposition` today: the
+///    conflict's force facing the side and the other side's faction; for a
+///    standing need its open threat's strike force and aggressor faction,
+///    else none and `PER` (decisions F4, Q5).
 /// Validates and prepares everything on a copy of `.market` before the
 /// first mutation (rules 12, 16): on error the campaign is unchanged.
 /// Each posted offer takes the next `ContractId`.
@@ -289,8 +291,7 @@ fn postBoard(gs: *GameState, rng: *rng_mod.Rng, hq_id: types.HqId, base: types.C
                 if (close_day.? < today) continue;
             }
             const all_kinds = try sideKinds(c, side);
-            const opposition = conflict_mod.opposition(c, side);
-            const enemy_key = conflict_mod.sideFaction(c, side.other()) orelse catch_all_enemy_key;
+            const opposition = try politics.positionOpposition(gs, c.id, side, today);
             var kinds: std.ArrayListUnmanaged(contract.ContractKind) = .empty;
             defer kinds.deinit(scratch);
             for (0..tuning.market.positions_per_side) |_| {
@@ -307,7 +308,7 @@ fn postBoard(gs: *GameState, rng: *rng_mod.Rng, hq_id: types.HqId, base: types.C
                 const offer = positionTerms(rng, .market, .{
                     .kind = kind,
                     .employer_key = employer,
-                    .enemy_key = enemy_key,
+                    .enemy_key = opposition.enemy_key,
                     .world = world,
                     .beachhead = seen == .beachhead,
                     .dist_ly = dist,
@@ -316,7 +317,7 @@ fn postBoard(gs: *GameState, rng: *rng_mod.Rng, hq_id: types.HqId, base: types.C
                     .rating_pay_bp = rating.payBp(rating_idx),
                     .employer_cooling = gs.factionCooling(employer),
                     .employer_standing = gs.standing(employer),
-                    .opposition = opposition,
+                    .opposition = opposition.force,
                     .conflict_id = c.id,
                     .side = side,
                     .on_station_by = on_station_by,
@@ -356,7 +357,6 @@ pub fn afieldWorldForTest(world: *const planet.Planet, hq_world: *const planet.P
 /// attack it, and today's postings. Returns that conflict. Tests only.
 pub fn worldForTest(gs: *GameState) !types.ConflictId {
     std.debug.assert(@import("builtin").is_test);
-    const politics = @import("politics.zig");
     if (gs.personages.count() == 0) try @import("personages.zig").seedForTest(gs);
     if (gs.conflicts.count() == 0) {
         const standing = try politics.maintainStanding(gs);
@@ -387,10 +387,6 @@ pub fn worldForTest(gs: *GameState) !types.ConflictId {
         return id;
     }
 }
-
-/// The enemy a standing need's positions name: no threat yet, so the
-/// catch-all pirate bucket (docs/p5d-conflict-world-design.md §E).
-const catch_all_enemy_key = "PER";
 
 /// One position to price (`positionTerms`): what it is, where, for whom,
 /// and the hiring outfit's standing with the employer.
@@ -464,17 +460,12 @@ pub fn positionTerms(rng: *rng_mod.Rng, stream: rng_mod.Stream, spec: PositionSp
     };
     pay = types.applyBp(pay, rights.payBp());
     // Harder work pays more: the employer prices the opposition.
-    const opposition: conflict_mod.Force = spec.opposition orelse .{ .lances = 0, .quality = .regular, .lance_bv = 0, .lance_tons = 0 };
-    if (spec.opposition != null) pay = types.applyBp(pay, threatPayBp(kind, opposition.lances, opposition.quality, opposition.lance_bv));
-    return .{
+    if (spec.opposition) |o| pay = types.applyBp(pay, threatPayBp(kind, o.lances, o.quality, o.lance_bv));
+    var c: contract.Contract = .{
         .id = spec.id,
         .kind = kind,
         .employer_key = spec.employer_key,
         .enemy_key = spec.enemy_key,
-        .enemy_lances = opposition.lances,
-        .enemy_quality = opposition.quality,
-        .enemy_lance_bv = opposition.lance_bv,
-        .enemy_lance_tons = opposition.lance_tons,
         .offer_hq = spec.hq,
         .planet_key = spec.world.key,
         .dist_ly = spec.dist_ly,
@@ -502,6 +493,8 @@ pub fn positionTerms(rng: *rng_mod.Rng, stream: rng_mod.Stream, spec: PositionSp
             .command_rights = rights,
         },
     };
+    c.setOpposition(spec.enemy_key, spec.opposition);
+    return c;
 }
 
 /// Monthly board refresh at the HQ (ARCH §9.8): hull listings
@@ -1516,6 +1509,35 @@ test "after a month of play every offer traces to a backer whose side hires it, 
         }
     }
     try std.testing.expect(saw_offensive);
+}
+
+test "a standing need's position posted while its threat is open carries the threat's strike force and aggressor faction" {
+    // docs/p5d-conflict-world-design.md §E; decisions Q5, F4.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93701 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const o = conflict_mod.offense(&gs.conflicts.get(t.child).?).?;
+    gs.clock.day_index = o.strike_day;
+    gs.clock.date = .{ .year = 3025, .month = 3, .day = 15 };
+    try politics.advanceWorld(&gs);
+    // The seat's board sees the need's world, has room no other standing
+    // need takes, and has not posted the need since its position was taken.
+    gs.hqs.getPtr(gs.seat()).?.planet_key = gs.conflicts.get(t.need).?.planet_key;
+    for (gs.conflicts.values()) |*k| {
+        if (k.family == .standing and k.id != t.need) k.outcome = .stood_down;
+    }
+    gs.contract_offers.clearRetainingCapacity();
+    gs.contracts.getPtr(t.contract).?.offer_hq = .none;
+    try refresh(&gs);
+    const posted = for (gs.contract_offers.items) |*offer| {
+        if (offer.conflict_id == t.need) break offer;
+    } else return error.TestNeedNotPosted;
+    try std.testing.expectEqualStrings(o.aggressor.faction_key, posted.enemy_key);
+    try std.testing.expectEqual(o.strike_force.lances, posted.enemy_lances);
+    try std.testing.expectEqual(o.strike_force.quality, posted.enemy_quality);
+    try std.testing.expectEqual(o.strike_force.lance_bv, posted.enemy_lance_bv);
+    try std.testing.expectEqual(o.strike_force.lance_tons, posted.enemy_lance_tons);
+    try std.testing.expect(!posted.facesNoThreat());
 }
 
 test "posting draws only on the market stream" {

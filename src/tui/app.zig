@@ -3058,7 +3058,7 @@ pub const App = struct {
         }
         const st = try q.status(self.a(), g);
         const style: Style = switch (res.stopped) {
-            .insolvent, .hold, .contact, .employer_notice => .amber,
+            .insolvent, .hold, .contact, .employer_notice, .threat_discovered => .amber,
             else => .good,
         };
         self.say(style, "day {d} · {s} — {s}", .{ st.day, st.date, game.cli.advanceStopText(res.stopped) });
@@ -3079,7 +3079,7 @@ pub const App = struct {
         }
         if (res.contact != .none) return .{ .orders = res.contact };
         return .{ .tab = switch (res.stopped) {
-            .employer_notice, .contract_end, .on_world, .positions_posted => .contracts,
+            .employer_notice, .threat_discovered, .contract_end, .on_world, .positions_posted => .contracts,
             .payday, .insolvent, .bankrupt => .ledger,
             .arrival => .supply,
             .bay_job, .project => .hq,

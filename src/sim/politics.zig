@@ -1,15 +1,18 @@
 //! The political world's progression (docs/p5d-conflict-world-design.md §C,
 //! §E, §K "Progression is independent of the player"; P5d.1e, P5d.1f,
-//! P5d.1g). `advanceWorld`, the markets-phase owner, moves due conflicts
+//! P5d.1g, P5d.1m). `advanceWorld`, the markets-phase owner, moves due conflicts
 //! through discovery, the strike and NPC-only resolution, each one news
 //! when a presence hears it (`news.newsReach`), and on the 1st keeps every
-//! hiring world's standing garrison or training need (`maintainStanding`)
-//! and has `runSchemes` open new offensive conflicts from the
-//! `political_events.zon` opening templates. Also the one cause formatter
-//! and the load-time check every campaign's conflicts keep. A standing need
-//! stands down only once no contract it backs runs; no other player state,
-//! presence or visibility is an input to progression. The contract board
-//! posts its positions from these conflicts (`contract_market.refresh`).
+//! hiring world's standing garrison or training need (`maintainStanding`),
+//! has `runSchemes` open new offensive conflicts from the
+//! `political_events.zon` opening templates, and has `threatEmerges` open
+//! threats to the needs a contract holds on station. Also the one
+//! cause formatter, the one position-opposition owner and the load-time
+//! check every campaign's conflicts keep. A standing need stands down only
+//! once no contract it backs runs, and draws a threat only while one holds
+//! it on station; no other player state, presence or visibility is an
+//! input to progression. The contract board posts its positions from these
+//! conflicts (`contract_market.refresh`).
 //! No MekHQ counterpart: MekHQ has no persistent political conflicts
 //! (docs/mekhq-map.md).
 
@@ -24,6 +27,7 @@ const conflict = @import("../domain/conflict.zig");
 const contract_mod = @import("../domain/contract.zig");
 const opfor = @import("../domain/opfor.zig");
 const world_state_dom = @import("../domain/world_state.zig");
+const clock = @import("../domain/clock.zig");
 const logistics = @import("../econ/logistics.zig");
 const personages = @import("personages.zig");
 const world_state = @import("world_state.zig");
@@ -309,19 +313,29 @@ const Candidate = struct {
     weight: u64,
 };
 
-/// Every candidate scheme, in personage order, then `opening` template-file
-/// order, then catalogue order (§K step 3). A candidate's instigator meets
-/// `instigatorEligible` and instigated no unresolved offensive conflict;
-/// its target world has no unresolved offensive conflict, passes the
-/// template's rule, and the aggressor's faction has a world to stage from.
-/// `alloc` owns the result.
-fn candidates(alloc: std.mem.Allocator, ctx: *const Context) error{OutOfMemory}![]Candidate {
+/// Where `candidates` looks: every world and `opening` template for
+/// `runSchemes`, or one guarded world and its quiet-threat templates
+/// (`political_event.quietThreat`) for `threatEmerges` (decision Q3).
+const Scope = union(enum) {
+    schemes,
+    /// A `planet.catalog` index.
+    threat: u16,
+};
+
+/// Every candidate scheme in `scope`, in personage order, then `opening`
+/// template-file order, then catalogue order (§K step 3). A candidate's
+/// instigator meets `instigatorEligible` and instigated no unresolved
+/// offensive conflict; its target world has no unresolved offensive
+/// conflict, passes the template's rule, and the aggressor's faction has a
+/// world to stage from. `alloc` owns the result.
+fn candidates(alloc: std.mem.Allocator, ctx: *const Context, scope: Scope) error{OutOfMemory}![]Candidate {
     var out: std.ArrayListUnmanaged(Candidate) = .empty;
     errdefer out.deinit(alloc);
     for (ctx.people, 0..) |*p, pi| {
         if (ctx.busy[pi]) continue;
         for (political_event.table.events, 0..) |*row, ti| {
             if (row.family != .opening or !instigatorEligible(p, row)) continue;
+            if (scope == .threat and !political_event.quietThreat(row)) continue;
             const related: []u32 = switch (row.target) {
                 .grudge_seat => try relatedTo(alloc, ctx, p.id, .grudge),
                 .rival_seat => try relatedTo(alloc, ctx, p.id, .rival),
@@ -332,6 +346,10 @@ fn candidates(alloc: std.mem.Allocator, ctx: *const Context) error{OutOfMemory}!
             const liege = if (row.target == .own_seat) liegeOf(ctx, p.id) else null;
             for (0..world_count) |wi| {
                 if (ctx.contested[wi]) continue;
+                switch (scope) {
+                    .schemes => {},
+                    .threat => |guarded| if (wi != guarded) continue,
+                }
                 const target = switch (row.target) {
                     .hostile_world => hostileWorld(ctx, pi, wi, row.min_industry),
                     .recent_victor_world => recentVictorWorld(ctx, pi, wi),
@@ -374,10 +392,13 @@ fn sidesOf(ctx: *const Context, pi: u32, row: *const Row, wi: u16, target: u32) 
     };
 }
 
-/// The ids `runSchemes` opened, in draw order (rule 16).
+/// The ids `runSchemes` opened, in draw order (rule 16), and what
+/// `rollbackSchemes` restores.
 pub const Opened = struct {
     ids: [tuning.politics.schemes_per_month]types.ConflictId = undefined,
     len: usize = 0,
+    /// The `.politics` stream before the draws.
+    prior_politics: std.Random.DefaultPrng = undefined,
 
     pub fn slice(self: *const Opened) []const types.ConflictId {
         return self.ids[0..self.len];
@@ -408,7 +429,7 @@ pub const Opened = struct {
 pub fn runSchemes(gs: *GameState) error{ OutOfMemory, CorruptSave }!Opened {
     const ctx = try Context.build(gs);
     const scratch = gs.scratch();
-    const pool = try candidates(scratch, &ctx);
+    const pool = try candidates(scratch, &ctx, .schemes);
     defer scratch.free(pool);
     const live = try scratch.alloc(bool, pool.len);
     defer scratch.free(live);
@@ -452,7 +473,7 @@ pub fn runSchemes(gs: *GameState) error{ OutOfMemory, CorruptSave }!Opened {
         c.staging_planet_key = try alloc.dupe(u8, c.staging_planet_key.?);
     }
 
-    var opened: Opened = .{};
+    var opened: Opened = .{ .prior_politics = gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] };
     for (planned[0..n]) |c| {
         gs.conflicts.putAssumeCapacity(c.id, c);
         opened.ids[opened.len] = c.id;
@@ -461,6 +482,182 @@ pub fn runSchemes(gs: *GameState) error{ OutOfMemory, CorruptSave }!Opened {
     gs.next_conflict_id += @intCast(n);
     gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng.prngs[@intFromEnum(rng_mod.Stream.politics)];
     return opened;
+}
+
+/// Undo a `runSchemes` (rule 12's rollback guard): the conflicts it opened
+/// (last first, at the end of `gs.conflicts`), the id counter and
+/// `.politics`.
+fn rollbackSchemes(gs: *GameState, opened: *const Opened) void {
+    for (0..opened.len) |_| _ = gs.conflicts.pop().?;
+    gs.next_conflict_id -= @intCast(opened.len);
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = opened.prior_politics;
+}
+
+// ---------------------------------------------------------------- threats
+
+/// The ids `threatEmerges` opened, in standing-need order (rule 16).
+pub const Threats = struct {
+    ids: [tuning.politics.max_open_conflicts]types.ConflictId = undefined,
+    len: usize = 0,
+
+    pub fn slice(self: *const Threats) []const types.ConflictId {
+        return self.ids[0..self.len];
+    }
+};
+
+/// Whether a contract of any outfit holds standing need `id`'s position on
+/// station (`.active`): the one player-state input to threat emergence
+/// (docs/p5d-conflict-world-design.md §E, §K; decision Q1). Only the
+/// player's can, since no NPC hire takes a standing position
+/// (`conflict.hireStationDay`). Pure.
+fn heldOnStation(gs: *const GameState, id: types.ConflictId) bool {
+    for (gs.contracts.values()) |*c| {
+        if (c.conflict_id == id and c.status == .active) return true;
+    }
+    return false;
+}
+
+/// Open this month's threats to garrisoned and trained worlds (§E "Threat
+/// emergence"; decisions Q1–Q4). The caller runs it on the 1st of the
+/// month, after `runSchemes`. On `.politics`, for each unresolved standing
+/// conflict in `ConflictId` order whose position a contract holds on
+/// station (`heldOnStation`), while the unresolved offensive conflicts are
+/// below `max_open_conflicts` and its world has none: its candidates are
+/// `candidates` restricted to its world and the quiet-threat templates
+/// (`political_event.quietThreat`), with `runSchemes`'s instigator, target,
+/// reach and staging rules; with none it draws nothing; else one draw below
+/// `quiet_threat_chance_bp` is a threat, which picks a candidate by
+/// `schemeWeight` and is planned by `runSchemes`'s step-3 rules (`plan`):
+/// an offensive conflict on the need's world, opened today, whose
+/// `parent_conflict` is the need, taking the next `ConflictId`. Each threat
+/// bars its world and instigator, and counts toward the cap, for the needs
+/// after it. Nothing is logged: an opening is secret (§A). Validates and
+/// prepares everything before the first mutation (rules 12, 16), so on
+/// `OutOfMemory` or `CorruptSave` (a broken reference, or an id counter
+/// that cannot hold the new ids) the campaign is unchanged. Returns the
+/// threats' ids.
+pub fn threatEmerges(gs: *GameState) error{ OutOfMemory, CorruptSave }!Threats {
+    const max = tuning.politics.max_open_conflicts;
+    var ctx = try Context.build(gs);
+    const scratch = gs.scratch();
+    var rng = gs.rng;
+    const r = rng.random(.politics);
+    if (gs.next_conflict_id == 0) return error.CorruptSave;
+    var planned: [max]Conflict = undefined;
+    var n: usize = 0;
+    for (gs.conflicts.values()) |*need| {
+        if (need.family != .standing or need.outcome != null or !heldOnStation(gs, need.id)) continue;
+        if (ctx.unresolved >= max) break;
+        const wi = worldIndex(need.planet_key) orelse return error.CorruptSave;
+        if (ctx.contested[wi]) continue;
+        const pool = try candidates(scratch, &ctx, .{ .threat = wi });
+        defer scratch.free(pool);
+        if (pool.len == 0) continue;
+        if (r.uintLessThan(u32, @intCast(types.full_bp)) >= tuning.politics.quiet_threat_chance_bp) continue;
+        var total: u64 = 0;
+        for (pool) |c| total += c.weight;
+        var pick = r.uintLessThan(u64, total);
+        const cand = for (pool) |c| {
+            if (pick < c.weight) break c;
+            pick -= c.weight;
+        } else unreachable;
+        if (@as(u64, gs.next_conflict_id) + n + 1 > std.math.maxInt(u32)) return error.CorruptSave;
+        planned[n] = try plan(&ctx, &rng, cand, @enumFromInt(gs.next_conflict_id + @as(u32, @intCast(n))));
+        planned[n].parent_conflict = need.id;
+        n += 1;
+        ctx.contested[wi] = true;
+        ctx.busy[cand.instigator] = true;
+        ctx.unresolved += 1;
+    }
+
+    const alloc = gs.allocator();
+    try gs.conflicts.ensureUnusedCapacity(alloc, n);
+    for (planned[0..n]) |*c| {
+        c.template_key = try alloc.dupe(u8, c.template_key);
+        c.planet_key = try alloc.dupe(u8, c.planet_key);
+        c.aggressor.?.faction_key = try alloc.dupe(u8, c.aggressor.?.faction_key);
+        c.defender.faction_key = try alloc.dupe(u8, c.defender.faction_key);
+        c.staging_planet_key = try alloc.dupe(u8, c.staging_planet_key.?);
+    }
+
+    var threats: Threats = .{};
+    for (planned[0..n]) |c| {
+        gs.conflicts.putAssumeCapacity(c.id, c);
+        threats.ids[threats.len] = c.id;
+        threats.len += 1;
+    }
+    gs.next_conflict_id += @intCast(n);
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng.prngs[@intFromEnum(rng_mod.Stream.politics)];
+    return threats;
+}
+
+/// The unresolved threat to standing need `standing_id`: the conflict whose
+/// `parent_conflict` it is and that has no outcome (§E; decision Q5). At
+/// most one, since a world holds at most one unresolved offensive
+/// conflict. Null for any other id, `.none` included. Pure.
+pub fn threatOf(gs: *const GameState, standing_id: types.ConflictId) ?*const Conflict {
+    if (standing_id == .none) return null;
+    for (gs.conflicts.values()) |*c| {
+        if (c.parent_conflict == standing_id and c.outcome == null) return c;
+    }
+    return null;
+}
+
+/// The war conflict `id` belongs to for one side per war (§A "Both sides";
+/// decisions D16, Q8): its parent for a threat to a standing need, else
+/// itself, an unknown id included. Pure.
+pub fn warOf(gs: *const GameState, id: types.ConflictId) types.ConflictId {
+    const c = gs.conflicts.getPtr(id) orelse return id;
+    return if (c.parent_conflict != .none) c.parent_conflict else id;
+}
+
+/// Who a position fights (§A "The opposing force is built from records").
+pub const Opposition = struct {
+    /// A `factions.zon` key.
+    enemy_key: []const u8,
+    /// Null for no opposing force.
+    force: ?conflict.Force,
+};
+
+/// What a position on side `side` of conflict `conflict_id` faces on `day`
+/// (decisions F4, Q5): for an offensive conflict, the force facing that
+/// side (`conflict.opposition`) and the other side's faction; for a
+/// standing need, its open threat's aggressor faction and strike force
+/// (`conflict.threatFacing` of `threatOf`), else no force and the
+/// catch-all pirate bucket. The one opposition owner: posting, acceptance,
+/// NPC hires, a threat's strike and resolution, and the loader read it.
+/// Strings are the conflicts' or static. `CorruptSave` for an unknown
+/// conflict or an offensive one with no faction on the other side. Pure.
+pub fn positionOpposition(gs: *const GameState, conflict_id: types.ConflictId, side: contract_mod.ConflictSide, day: u32) error{CorruptSave}!Opposition {
+    const backer = gs.conflicts.getPtr(conflict_id) orelse return error.CorruptSave;
+    switch (backer.family) {
+        .offensive => return .{
+            .enemy_key = conflict.sideFaction(backer, side.other()) orelse return error.CorruptSave,
+            .force = conflict.opposition(backer, side),
+        },
+        .standing => {
+            if (threatOf(gs, conflict_id)) |child| if (conflict.threatFacing(child, day)) |t| return .{ .enemy_key = t.enemy_key, .force = t.force };
+            return .{ .enemy_key = personage.catch_all_faction_key, .force = null };
+        },
+    }
+}
+
+/// The `[threat]` notice's sentence (§E "a P5a stop and an inbox notice";
+/// decision Q6): "<world> is threatened by <aggressor faction>: <cause>;
+/// strike expected <eta>", the world and faction by name, the threat's cause
+/// (`causeText`) and its strike day by `clock.etaText` from `day`. Plain
+/// text, not escaped and not stored; `alloc` owns it. `CorruptSave` for a
+/// world, faction or cause that does not resolve, or a conflict with no
+/// aggressor side.
+pub fn threatNoticeText(alloc: std.mem.Allocator, gs: *const GameState, child: *const Conflict, day: u32) CauseError![]const u8 {
+    const o = conflict.offense(child) orelse return error.CorruptSave;
+    const world = (planet.find(child.planet_key) orelse return error.CorruptSave).name;
+    const aggressor = (faction.find(o.aggressor.faction_key) orelse return error.CorruptSave).name;
+    const cause = try causeText(alloc, gs, child);
+    defer alloc.free(cause);
+    const eta = try clock.etaText(alloc, o.strike_day, day);
+    defer alloc.free(eta);
+    return std.fmt.allocPrint(alloc, "{s} is threatened by {s}: {s}; strike expected {s}", .{ world, aggressor, cause, eta });
 }
 
 /// One drawn scheme's conflict, its days and forces drawn on `rng`'s
@@ -509,8 +706,9 @@ fn plan(ctx: *const Context, rng: *rng_mod.Rng, cand: Candidate, id: types.Confl
 const DueKind = news_dom.NewsKind;
 
 /// One due transition, prepared: its news (the `[politics]` line and the
-/// item, both null when no presence hears it; decision G1), and for a
-/// resolution the drawn outcome and the prepared world-state move.
+/// item, both null when no presence hears it; decision G1), for a
+/// resolution the drawn outcome and the prepared world-state move, and for
+/// a threat's discovery its `[threat]` notices (`prepareThreatStep`).
 const DueStep = struct {
     index: usize,
     kind: DueKind,
@@ -520,13 +718,61 @@ const DueStep = struct {
     world: world_state.PreparedWorldAdjust = undefined,
     /// The world's state before `commitDue` moved it; null when it had no row.
     prior_world: ?world_state_dom.WorldState = null,
+    /// A slice of `PreparedDue.notices`.
+    notices: []const state_mod.LogEntry = &.{},
 };
 
-/// Today's due transitions, every fallible step done (log and item text,
-/// log, news and world-state room, the news ids, the resolution draws on a
-/// copy of `.politics`).
+/// A contract's opposition as a threat's strike or resolution leaves it
+/// (decision Q5), and as it was, for `rollbackDue`.
+const OppositionChange = struct {
+    /// Index into `gs.contracts`.
+    index: usize,
+    to: Opposition,
+    /// The resolution also clears the engagement schedule and its orders.
+    clear_schedule: bool,
+    prior: ContractOpposition,
+};
+
+/// The contract fields a threat's due step writes.
+const ContractOpposition = struct {
+    enemy_key: []const u8,
+    enemy_lances: u8,
+    enemy_quality: types.ExperienceLevel,
+    enemy_lance_bv: i64,
+    enemy_lance_tons: u32,
+    next_battle_day: ?u32,
+    orders_day: ?u32,
+
+    fn of(c: *const contract_mod.Contract) ContractOpposition {
+        return .{
+            .enemy_key = c.enemy_key,
+            .enemy_lances = c.enemy_lances,
+            .enemy_quality = c.enemy_quality,
+            .enemy_lance_bv = c.enemy_lance_bv,
+            .enemy_lance_tons = c.enemy_lance_tons,
+            .next_battle_day = c.next_battle_day,
+            .orders_day = c.orders_day,
+        };
+    }
+
+    fn restore(self: ContractOpposition, c: *contract_mod.Contract) void {
+        c.enemy_key = self.enemy_key;
+        c.enemy_lances = self.enemy_lances;
+        c.enemy_quality = self.enemy_quality;
+        c.enemy_lance_bv = self.enemy_lance_bv;
+        c.enemy_lance_tons = self.enemy_lance_tons;
+        c.next_battle_day = self.next_battle_day;
+        c.orders_day = self.orders_day;
+    }
+};
+
+/// Today's due transitions, every fallible step done (log, notice and item
+/// text, log, news and world-state room, the news ids, the resolution draws
+/// on a copy of `.politics`, the threats' contract changes).
 const PreparedDue = struct {
     steps: []DueStep,
+    notices: []state_mod.LogEntry,
+    changes: []OppositionChange,
     politics: std.Random.DefaultPrng,
     prior_politics: std.Random.DefaultPrng,
     log_len: usize,
@@ -535,9 +781,79 @@ const PreparedDue = struct {
     prior_next_news_id: u32,
 
     fn deinit(self: *const PreparedDue, gs: *GameState) void {
+        gs.scratch().free(self.changes);
+        gs.scratch().free(self.notices);
         gs.scratch().free(self.steps);
     }
 };
+
+/// Whether a contract holding a position (`Contract.holdsPosition`) is
+/// backed by standing need `parent`, every outfit's; with `player_only`,
+/// the player's alone.
+fn holdsNeed(gs: *const GameState, c: *const contract_mod.Contract, parent: types.ConflictId, player_only: bool) bool {
+    if (c.conflict_id != parent or !c.holdsPosition()) return false;
+    return !player_only or gs.contractOwnedByPlayer(c);
+}
+
+/// How many due steps today has, and what they hold: the steps (each
+/// unresolved offensive conflict whose `discovery_day`, `strike_day` or
+/// `expires_day` is today), the resolutions among them, the `[threat]`
+/// notices a threat's discovery writes (one per player contract holding its
+/// parent's position) and the contract changes a threat's strike or
+/// resolution makes (one per contract of any outfit holding it).
+const DueTally = struct { steps: usize = 0, resolutions: usize = 0, notices: usize = 0, changes: usize = 0 };
+
+fn dueTally(gs: *const GameState, today: u32) error{CorruptSave}!DueTally {
+    var t: DueTally = .{};
+    for (gs.conflicts.values()) |*c| {
+        if (c.outcome != null or c.family == .standing) continue;
+        const o = conflict.offense(c) orelse return error.CorruptSave;
+        const discovery = c.discovery_day == today;
+        const moves = o.strike_day == today or o.expires_day == today;
+        if (!discovery and !moves) continue;
+        t.steps += 1;
+        t.resolutions += @intFromBool(o.expires_day == today);
+        if (c.parent_conflict == .none) continue;
+        for (gs.contracts.values()) |*held| {
+            if (discovery and holdsNeed(gs, held, c.parent_conflict, true)) t.notices += 1;
+            if (!discovery and holdsNeed(gs, held, c.parent_conflict, false)) t.changes += 1;
+        }
+    }
+    return t;
+}
+
+/// A threat's part of its due step `kind` (§E; decisions Q5, Q6): on its
+/// discovery one `[threat]` notice per player contract holding its
+/// parent's position, tagged with that contract and its company
+/// (`threatNoticeText`), appended to `notices`; on its strike every
+/// contract holding the position joins its opposition
+/// (`conflict.threatFacing`), and at its resolution every one returns to
+/// none and the catch-all pirate bucket with its engagement schedule and
+/// orders cleared, each change appended to `changes` with the contract as
+/// it stands. Allocates the notices' text in the campaign arena; changes
+/// nothing else.
+fn prepareThreatStep(gs: *GameState, ta: std.mem.Allocator, child: *const Conflict, kind: DueKind, notices: *std.ArrayListUnmanaged(state_mod.LogEntry), changes: *std.ArrayListUnmanaged(OppositionChange)) error{ OutOfMemory, CorruptSave }!void {
+    const today = gs.clock.day_index;
+    switch (kind) {
+        .discovery => {
+            const text = try threatNoticeText(ta, gs, child, today);
+            for (gs.contracts.values()) |*held| {
+                if (!holdsNeed(gs, held, child.parent_conflict, true)) continue;
+                notices.appendAssumeCapacity(try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[threat] {s}", .{text}));
+            }
+        },
+        .strike, .resolution => {
+            const to: Opposition = if (kind == .strike) blk: {
+                const t = conflict.threatFacing(child, today) orelse return error.CorruptSave;
+                break :blk .{ .enemy_key = t.enemy_key, .force = t.force };
+            } else .{ .enemy_key = personage.catch_all_faction_key, .force = null };
+            for (gs.contracts.values(), 0..) |*held, index| {
+                if (!holdsNeed(gs, held, child.parent_conflict, false)) continue;
+                changes.appendAssumeCapacity(.{ .index = index, .to = to, .clear_schedule = kind == .resolution, .prior = .of(held) });
+            }
+        },
+    }
+}
 
 /// The aggressor's chance to win offensive conflict `c` as it stands on
 /// `day`, today (§C resolution; decision E4 with its commitment term,
@@ -565,25 +881,24 @@ pub fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Co
 /// is news (§K "News"; decision G1): one `[politics]` line and one news
 /// item, both carrying the step's sentence, the items taking the next
 /// `NewsId`s in step order. A step no presence hears logs no `[politics]`
-/// line and makes no item; it still happens. Reach draws nothing. Changes
-/// nothing but log, news, world-state and arena room. `CorruptSave` for a
-/// broken reference, or a news counter that is 0 or cannot hold the new
-/// ids.
+/// line and makes no item; it still happens. Reach draws nothing. A
+/// threat's step also prepares its notices or contract changes
+/// (`prepareThreatStep`). Changes nothing but log, news, world-state and
+/// arena room. `CorruptSave` for a broken reference, or a news counter
+/// that is 0 or cannot hold the new ids.
 fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     const today = gs.clock.day_index;
     if (gs.next_news_id == 0) return error.CorruptSave;
-    var count: usize = 0;
-    var resolutions: usize = 0;
-    for (gs.conflicts.values()) |*c| {
-        if (c.outcome != null or c.family == .standing) continue;
-        const o = conflict.offense(c) orelse return error.CorruptSave;
-        if (c.discovery_day == today or o.strike_day == today or o.expires_day == today) count += 1;
-        if (o.expires_day == today) resolutions += 1;
-    }
+    const tally = try dueTally(gs, today);
+    const count = tally.steps;
     const steps = try gs.scratch().alloc(DueStep, count);
     errdefer gs.scratch().free(steps);
-    try gs.reserveLog(count + resolutions);
-    try gs.world_states.ensureUnusedCapacity(gs.allocator(), resolutions);
+    var notices = try std.ArrayListUnmanaged(state_mod.LogEntry).initCapacity(gs.scratch(), tally.notices);
+    errdefer notices.deinit(gs.scratch());
+    var changes = try std.ArrayListUnmanaged(OppositionChange).initCapacity(gs.scratch(), tally.changes);
+    errdefer changes.deinit(gs.scratch());
+    try gs.reserveLog(count + tally.resolutions + tally.notices);
+    try gs.world_states.ensureUnusedCapacity(gs.allocator(), tally.resolutions);
     try gs.news_items.ensureUnusedCapacity(gs.allocator(), count);
     var text = std.heap.ArenaAllocator.init(gs.scratch());
     defer text.deinit();
@@ -638,12 +953,19 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
             };
             news_count += 1;
         }
+        if (c.parent_conflict != .none) {
+            const from = notices.items.len;
+            try prepareThreatStep(gs, ta, c, step.kind, &notices, &changes);
+            step.notices = notices.items[from..];
+        }
         steps[at] = step;
         at += 1;
     }
-    std.debug.assert(at == count);
+    std.debug.assert(at == count and notices.items.len == tally.notices and changes.items.len == tally.changes);
     return .{
         .steps = steps,
+        .notices = notices.items,
+        .changes = changes.items,
         .politics = rng.prngs[@intFromEnum(rng_mod.Stream.politics)],
         .prior_politics = gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)],
         .log_len = gs.event_log.items.len,
@@ -664,17 +986,31 @@ fn commitDue(gs: *GameState, due: *PreparedDue) void {
             world_state.commitWorldAdjust(gs, s.world);
         }
         if (s.log) |entry| gs.commitLog(entry);
+        for (s.notices) |entry| gs.commitLog(entry);
         if (s.news) |item| gs.news_items.putAssumeCapacity(item.id, item);
+    }
+    for (due.changes) |change| {
+        const c = &gs.contracts.values()[change.index];
+        c.setOpposition(change.to.enemy_key, change.to.force);
+        if (change.clear_schedule) {
+            c.next_battle_day = null;
+            c.orders_day = null;
+        }
     }
     gs.next_news_id += due.news_count;
     gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = due.politics;
 }
 
-/// Undo a `commitDue` (rule 12's rollback guard): the outcomes, each
-/// world's prior state (a row the commit added is removed again, last
-/// first), the news items and their counter, the log and the `.politics`
-/// stream.
+/// Undo a `commitDue` (rule 12's rollback guard): the threats' contract
+/// changes (last first), the outcomes, each world's prior state (a row the
+/// commit added is removed again, last first), the news items and their
+/// counter, the log and the `.politics` stream.
 fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
+    var k = due.changes.len;
+    while (k > 0) {
+        k -= 1;
+        due.changes[k].prior.restore(&gs.contracts.values()[due.changes[k].index]);
+    }
     var i = due.steps.len;
     while (i > 0) {
         i -= 1;
@@ -697,13 +1033,15 @@ fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
 
 /// The markets-phase political step (§K "Progression is independent of the
 /// player"): today's due transitions (`prepareDue`), then on the 1st of
-/// the month the standing needs (`maintainStanding`) and `runSchemes`. The
-/// merc companies' hires and movements follow it in the same phase
-/// (`merc_contracts.runDaily`). Progression reads no player
-/// state, presence or visibility but the contracts a standing need backs;
-/// presence decides only which steps are also news (`news.newsReach`).
-/// News never stops time (decision D11). Failure-atomic: an error leaves
-/// the campaign as it was (rules 12, 17).
+/// the month the standing needs (`maintainStanding`), `runSchemes` and the
+/// threats to garrisoned and trained worlds (`threatEmerges`). The merc
+/// companies' hires and movements follow it in the same phase
+/// (`merc_contracts.runDaily`). Progression reads no player state,
+/// presence or visibility but the contracts a standing need backs, which
+/// keep it standing and, on station, may draw a threat to it (decision
+/// Q1); presence decides only which steps are also news
+/// (`news.newsReach`). News never stops time (decision D11).
+/// Failure-atomic: an error leaves the campaign as it was (rules 12, 17).
 pub fn advanceWorld(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
     var due = try prepareDue(gs);
     defer due.deinit(gs);
@@ -714,7 +1052,13 @@ pub fn advanceWorld(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
         return err;
     };
     defer standing.deinit(gs);
-    _ = runSchemes(gs) catch |err| {
+    const schemes = runSchemes(gs) catch |err| {
+        rollbackStanding(gs, &standing);
+        rollbackDue(gs, &due);
+        return err;
+    };
+    _ = threatEmerges(gs) catch |err| {
+        rollbackSchemes(gs, &schemes);
         rollbackStanding(gs, &standing);
         rollbackDue(gs, &due);
         return err;
@@ -978,10 +1322,14 @@ fn appendPersonage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), g
 /// strike force; a `discovery_day` other than `opened_day`; an instigator
 /// other than its defender's personage, or a defender faction other than
 /// the world's; an outcome other than `stood_down`; or a second unresolved
-/// standing conflict on its world. An offensive conflict is refused for a
-/// template other than an `opening` row, a missing aggressor-side part
-/// (`conflict.offense`), or a `stood_down` outcome. Then every offer's and
-/// contract's backer (`validateBacker`).
+/// standing conflict on its world, or a `parent_conflict`. An offensive
+/// conflict is refused for a template other than an `opening` row, a
+/// missing aggressor-side part (`conflict.offense`), or a `stood_down`
+/// outcome; a threat to a standing need also for the shape
+/// `validateThreat` refuses. Then every offer's and contract's backer
+/// (`validateBacker`), and every contract holding a standing need's
+/// position whose opposition is not `positionOpposition` today
+/// (`validateHeldOpposition`).
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     const pol = tuning.politics;
     const today = gs.clock.day_index;
@@ -1006,10 +1354,46 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
             .standing => try validateStanding(c, row, wi, &standing_held),
             .offensive => try validateOffensive(gs, c, row, wi, &contested),
         }
+        if (c.parent_conflict != .none) try validateThreat(gs, c, row);
     }
     // Every outfit's contracts: integrity validation sees every owner.
-    for (gs.contracts.values()) |*c| try validateBacker(gs, c, .contract);
+    for (gs.contracts.values()) |*c| {
+        try validateBacker(gs, c, .contract);
+        try validateHeldOpposition(gs, c);
+    }
     for (gs.contract_offers.items) |*c| try validateBacker(gs, c, .offer);
+}
+
+/// A threat's link to its standing need (§E; decisions Q1, Q3; rule 47):
+/// refused for a threat that is itself standing, a parent the campaign does
+/// not hold, one that is not standing, is on another world, has an id not
+/// below the threat's or opened after it, a defender faction other than the
+/// parent's, or a template that is not a quiet threat
+/// (`political_event.quietThreat`).
+fn validateThreat(gs: *const GameState, c: *const Conflict, row: *const Row) error{CorruptSave}!void {
+    if (c.family != .offensive) return error.CorruptSave;
+    const parent = gs.conflicts.getPtr(c.parent_conflict) orelse return error.CorruptSave;
+    if (parent.family != .standing or !std.mem.eql(u8, parent.planet_key, c.planet_key)) return error.CorruptSave;
+    if (@intFromEnum(parent.id) >= @intFromEnum(c.id) or parent.opened_day > c.opened_day) return error.CorruptSave;
+    if (!std.mem.eql(u8, parent.defender.faction_key, c.defender.faction_key)) return error.CorruptSave;
+    if (!political_event.quietThreat(row)) return error.CorruptSave;
+}
+
+/// A contract holding a standing need's position (`Contract.holdsPosition`)
+/// faces what `positionOpposition` gives it today (decision Q5; rule 47):
+/// its enemy faction and the four opposing-force fields, so a threat's
+/// strike and resolution can never be half applied. Every other contract,
+/// and one with no backer, passes.
+fn validateHeldOpposition(gs: *const GameState, c: *const contract_mod.Contract) error{CorruptSave}!void {
+    if (!c.holdsPosition()) return;
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return;
+    if (backer.family != .standing) return;
+    const want = try positionOpposition(gs, c.conflict_id, c.side, gs.clock.day_index);
+    var expected = c.*;
+    expected.setOpposition(want.enemy_key, want.force);
+    if (!std.mem.eql(u8, c.enemy_key, expected.enemy_key) or c.enemy_lances != expected.enemy_lances or
+        c.enemy_quality != expected.enemy_quality or c.enemy_lance_bv != expected.enemy_lance_bv or
+        c.enemy_lance_tons != expected.enemy_lance_tons) return error.CorruptSave;
 }
 
 /// Where `validateBacker` finds a position: on the board or taken.
@@ -1440,7 +1824,7 @@ test "no second unresolved conflict opens on a world or for an instigator, and n
     toMonthStartForTest(&gs);
     _ = try runSchemes(&gs);
     const ctx = try Context.build(&gs);
-    const pool = try candidates(std.testing.allocator, &ctx);
+    const pool = try candidates(std.testing.allocator, &ctx, .schemes);
     defer std.testing.allocator.free(pool);
     // A standing need bars no scheme; an offensive conflict bars its world
     // and its instigator.
@@ -2297,6 +2681,726 @@ test "the loader admits an escalation station day on another outfit's contract w
         }
     }
     gs.contracts.getPtr(cid).?.* = hire;
+    try validate(&gs);
+}
+
+// ---- Threats to standing needs ----
+
+/// The candidates `threatEmerges` would draw among for the world of standing
+/// need `need` today, into `alloc`. Tests only.
+fn threatPoolForTest(alloc: std.mem.Allocator, gs: *const GameState, need: *const Conflict) ![]Candidate {
+    const ctx = try Context.build(gs);
+    return candidates(alloc, &ctx, .{ .threat = worldIndex(need.planet_key).? });
+}
+
+/// A garrison under threat (docs/p5d-conflict-world-design.md §E): the
+/// standing need, its threat, the player's contract holding the need's
+/// position on station and that contract's company.
+pub const ThreatenedForTest = struct {
+    need: types.ConflictId,
+    child: types.ConflictId,
+    contract: types.ContractId,
+    company: types.ForceId,
+};
+
+/// Whether a threat may choose conflict `id` today: a standing need whose
+/// world has a threat candidate (`candidates` restricted to it). False for
+/// an offensive conflict. Tests only.
+pub fn threatenableForTest(gs: *const GameState, id: types.ConflictId) !bool {
+    std.debug.assert(@import("builtin").is_test);
+    const need = gs.conflicts.getPtr(id) orelse return false;
+    if (need.family != .standing) return false;
+    const pool = try threatPoolForTest(std.testing.allocator, gs, need);
+    defer std.testing.allocator.free(pool);
+    return pool.len > 0;
+}
+
+/// A founded campaign (an LC commander, starter company Alpha at the seat)
+/// whose company took, by the accept command, a garrison position the seat's
+/// board posts for the first unresolved standing need in id order whose
+/// world has a threat candidate (`threatenableForTest`), priced by
+/// `contract_market.positionTerms` on a generator of its own, arrived on it
+/// today (`contract_control.arrive`), and whose `.politics` stream is set so
+/// that `threatEmerges` draws a threat against it today. Returns the
+/// garrison under threat. Tests only.
+pub fn threatenedGarrisonForTest(gs: *GameState) !ThreatenedForTest {
+    std.debug.assert(@import("builtin").is_test);
+    const contract_market = @import("contract_market.zig");
+    const contract_control = @import("contract_control.zig");
+    try createdForTest(gs);
+    const company = try @import("starter_company.zig").generateInto(gs, "Alpha");
+    const need = for (gs.conflicts.values()) |*n| {
+        if (n.outcome == null and try threatenableForTest(gs, n.id)) break n.*;
+    } else return error.TestNoThreatenedWorld;
+    const world = planet.find(need.planet_key).?;
+    const seat_world = planet.find(gs.seatPlanetKey().?).?;
+    var terms_rng = rng_mod.Rng.init(gs.rng.seed);
+    const offer = contract_market.positionTerms(&terms_rng, .market, .{
+        .kind = (try contract_market.sideKinds(&need, .defender))[0],
+        .employer_key = need.defender.faction_key,
+        .enemy_key = personage.catch_all_faction_key,
+        .world = world,
+        .beachhead = false,
+        .dist_ly = planet.distanceLy(seat_world, world),
+        .hq = gs.seat(),
+        .base = 1_000_000,
+        .rating_pay_bp = types.full_bp,
+        .employer_cooling = false,
+        .employer_standing = 0,
+        .opposition = null,
+        .conflict_id = need.id,
+        .side = .defender,
+        .on_station_by = null,
+        .close_day = null,
+        .id = @enumFromInt(gs.next_contract_id),
+    }).?;
+    gs.next_contract_id += 1;
+    try gs.contract_offers.append(gs.allocator(), offer);
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = offer.id, .company = company } });
+    contract_control.arrive(gs, gs.contracts.getPtr(offer.id).?);
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(tuning.politics.quiet_threat_chance_bp, true), .politics);
+    const threats = try threatEmerges(gs);
+    if (threats.len != 1) return error.TestNoThreat;
+    return .{ .need = need.id, .child = threats.ids[0], .contract = offer.id, .company = company };
+}
+
+/// A standing need's position held on station by a new player company: a
+/// garrison contract on `need`'s world, active since today. Returns its id.
+/// Tests only.
+fn garrisonOnForTest(gs: *GameState, need: types.ConflictId) !types.ContractId {
+    const k = gs.conflicts.get(need).?;
+    const company = try gs.createForce("Garrison Co", .company, .none);
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{
+        .id = cid,
+        .kind = .garrison_duty,
+        .employer_key = k.defender.faction_key,
+        .enemy_key = personage.catch_all_faction_key,
+        .planet_key = k.planet_key,
+        .terms = .{ .length_months = 18, .base_pay_month = 100_000 },
+        .status = .active,
+        .assigned_company = company,
+        .start_day = gs.clock.day_index,
+        .conflict_id = need,
+    });
+    return cid;
+}
+
+/// The first unresolved standing need whose threat candidates today are all
+/// of template `key`, none other. Tests only.
+fn needThreatenedOnlyByForTest(gs: *const GameState, key: []const u8) !?types.ConflictId {
+    for (gs.conflicts.values()) |*need| {
+        if (need.family != .standing or need.outcome != null) continue;
+        const pool = try threatPoolForTest(std.testing.allocator, gs, need);
+        defer std.testing.allocator.free(pool);
+        if (pool.len == 0) continue;
+        const only = for (pool) |c| {
+            if (!std.mem.eql(u8, political_event.table.events[c.template].key, key)) break false;
+        } else true;
+        if (only) return need.id;
+    }
+    return null;
+}
+
+test "a standing need held on station draws a threat on the 1st below the chance, planned as a scheme against its world, and none at or above it" {
+    // docs/p5d-conflict-world-design.md §E; decisions Q1–Q4.
+    for ([_]bool{ true, false }) |hit| {
+        errdefer std.debug.print("hit {}\n", .{hit});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 93001 });
+        defer gs.deinit();
+        try createdForTest(&gs);
+        const need = for (gs.conflicts.values()) |*n| {
+            if (n.family != .standing) continue;
+            const pool = try threatPoolForTest(std.testing.allocator, &gs, n);
+            defer std.testing.allocator.free(pool);
+            if (pool.len > 0) break n.id;
+        } else return error.TestNoThreatenedWorld;
+        _ = try garrisonOnForTest(&gs, need);
+        const chance = tuning.politics.quiet_threat_chance_bp;
+        gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(chance, hit), .politics);
+        const first_id = gs.next_conflict_id;
+        const before = gs.conflicts.count();
+        const threats = try threatEmerges(&gs);
+        if (!hit) {
+            // One chance draw, spent, and nothing opened.
+            var spent = rng_mod.Rng.fresh(politicsSeedForTest(chance, hit), .politics);
+            _ = spent.random().uintLessThan(u32, @intCast(types.full_bp));
+            try std.testing.expectEqual(@as(usize, 0), threats.len);
+            try std.testing.expectEqual(before, gs.conflicts.count());
+            try std.testing.expectEqual(first_id, gs.next_conflict_id);
+            try std.testing.expectEqual(spent.s, gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)].s);
+            continue;
+        }
+        try std.testing.expectEqual(@as(usize, 1), threats.len);
+        try std.testing.expectEqual(@as(u32, first_id), @intFromEnum(threats.ids[0]));
+        try std.testing.expectEqual(first_id + 1, gs.next_conflict_id);
+        const parent = gs.conflicts.get(need).?;
+        const child = gs.conflicts.get(threats.ids[0]).?;
+        try std.testing.expectEqual(need, child.parent_conflict);
+        try std.testing.expectEqual(conflict.Family.offensive, child.family);
+        try std.testing.expectEqualStrings(parent.planet_key, child.planet_key);
+        try std.testing.expectEqualStrings(parent.defender.faction_key, child.defender.faction_key);
+        try std.testing.expect(political_event.quietThreat(political_event.find(child.template_key).?));
+        try std.testing.expectEqual(gs.clock.day_index, child.opened_day);
+        try std.testing.expectEqual(conflict.Status.preparing, conflict.status(&child, gs.clock.day_index));
+        try std.testing.expectEqual(child.id, threatOf(&gs, need).?.id);
+        try std.testing.expectEqual(need, warOf(&gs, child.id));
+        try std.testing.expectEqual(need, warOf(&gs, need));
+        try validate(&gs);
+    }
+}
+
+/// Give personage `p` motive `m` in place of one it holds, keeping its count
+/// of motives. Tests only.
+fn swapMotiveInForTest(p: *personage.Personage, m: personage.Motive) void {
+    if (p.motives.contains(m)) return;
+    var it = p.motives.iterator();
+    p.motives.remove(it.next().?);
+    p.motives.insert(m);
+}
+
+/// Take motive `m` from personage `p`, giving it one it lacks instead.
+/// Tests only.
+fn swapMotiveOutForTest(p: *personage.Personage, m: personage.Motive) void {
+    if (!p.motives.contains(m)) return;
+    p.motives.remove(m);
+    for (std.enums.values(personage.Motive)) |other| if (other != m and !p.motives.contains(other)) {
+        p.motives.insert(other);
+        return;
+    };
+}
+
+/// Arrange a founded campaign so every threat candidate is of template
+/// `key`'s kind: for `pirate_predation` no personage holds a grudge and
+/// every pirate ruler has the profit motive; for `grudge_strike` no pirate
+/// ruler has it, and the first non-pirate ruler `instigatorEligible` for the
+/// template and able to stage against the first other hiring world's
+/// standing need holds a grudge against that need's ruler. Tests only.
+fn onlyThreatKindForTest(gs: *GameState, key: []const u8) !void {
+    const pirate_kind = std.mem.eql(u8, key, "pirate_predation");
+    for (gs.personages.values()) |*p| {
+        if (p.role != .planetary_ruler or !std.mem.eql(u8, p.faction_key, personage.catch_all_faction_key)) continue;
+        if (pirate_kind) swapMotiveInForTest(p, .profit) else swapMotiveOutForTest(p, .profit);
+    }
+    if (pirate_kind) {
+        var i: usize = 0;
+        while (i < gs.personage_relations.items.len) {
+            if (gs.personage_relations.items[i].kind == .grudge) _ = gs.personage_relations.orderedRemove(i) else i += 1;
+        }
+        return;
+    }
+    const row = rowForTest(key);
+    for (gs.personages.values()) |*p| {
+        if (!instigatorEligible(p, row)) continue;
+        for (gs.conflicts.values()) |*need| {
+            if (need.family != .standing or std.mem.eql(u8, need.planet_key, p.seat_planet_key)) continue;
+            if (stagingWorld(p.faction_key, planet.find(need.planet_key).?) == null) continue;
+            try gs.personage_relations.append(gs.allocator(), .{ .from = p.id, .to = need.defender.personage, .kind = .grudge, .weight = 50 });
+            return;
+        }
+    }
+    return error.TestNoGrudgeInstigator;
+}
+
+test "each threat kind, a pirate's and a grudge's, opens against a need whose only candidates are of that kind" {
+    // Decision Q3: `pirate_predation` and `grudge_strike` in the stock table.
+    for ([_][]const u8{ "pirate_predation", "grudge_strike" }) |key| {
+        errdefer std.debug.print("template {s}\n", .{key});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 93002 });
+        defer gs.deinit();
+        try createdForTest(&gs);
+        try onlyThreatKindForTest(&gs, key);
+        const need = (try needThreatenedOnlyByForTest(&gs, key)) orelse return error.TestNoNeedForKind;
+        _ = try garrisonOnForTest(&gs, need);
+        gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(tuning.politics.quiet_threat_chance_bp, true), .politics);
+        const threats = try threatEmerges(&gs);
+        try std.testing.expectEqual(@as(usize, 1), threats.len);
+        const child = gs.conflicts.get(threats.ids[0]).?;
+        try std.testing.expectEqualStrings(key, child.template_key);
+        try std.testing.expectEqual(need, child.parent_conflict);
+        try validate(&gs);
+    }
+}
+
+test "no threat is drawn on a day other than the 1st, for a need held only in transit or accepted, on a world already at war, at the cap, or with no candidate, each leaving .politics and the conflicts unchanged" {
+    // Decisions Q1, Q4.
+    const Case = enum { not_the_first, in_transit, accepted, contested, at_cap, no_candidate };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 93003 });
+        defer gs.deinit();
+        try createdForTest(&gs);
+        var need: ?types.ConflictId = null;
+        for (gs.conflicts.values()) |*n| {
+            if (n.family != .standing) continue;
+            const pool = try threatPoolForTest(std.testing.allocator, &gs, n);
+            defer std.testing.allocator.free(pool);
+            if ((pool.len == 0) == (case == .no_candidate)) {
+                need = n.id;
+                break;
+            }
+        }
+        const held = try garrisonOnForTest(&gs, need orelse return error.TestNoNeed);
+        gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(tuning.politics.quiet_threat_chance_bp, true), .politics);
+        switch (case) {
+            .not_the_first, .no_candidate => {},
+            .in_transit => gs.contracts.getPtr(held).?.status = .transit,
+            .accepted => gs.contracts.getPtr(held).?.status = .accepted,
+            .contested => {
+                const world = gs.conflicts.get(need.?).?.planet_key;
+                _ = try openConflictForTest(&gs, world, "border_grab");
+            },
+            .at_cap => while (offensiveOpenForTest(&gs) < tuning.politics.max_open_conflicts) {
+                if ((try runSchemes(&gs)).len == 0) return error.TestCapNotReached;
+            },
+        }
+        const politics_before = gs.rng.encode(.politics);
+        var hc = std.hash.Wyhash.init(0);
+        digest.update(&hc, gs.conflicts);
+        if (case == .not_the_first) {
+            // The day's political step on a 15th runs no month start.
+            try advanceOnForTest(&gs, gs.clock.day_index + 1);
+        } else {
+            try std.testing.expectEqual(@as(usize, 0), (try threatEmerges(&gs)).len);
+        }
+        var ha = std.hash.Wyhash.init(0);
+        digest.update(&ha, gs.conflicts);
+        try std.testing.expectEqual(hc.final(), ha.final());
+        try std.testing.expectEqualSlices(u8, &politics_before, &gs.rng.encode(.politics));
+    }
+}
+
+test "a garrison on station changes nothing runSchemes opens on a 1st: its twin without one opens the same schemes, and only the garrisoned campaign may then draw a threat" {
+    // Decision Q1's bound: threat emergence runs after `runSchemes`.
+    var a = GameState.init(std.testing.allocator, .{ .seed = 93004 });
+    defer a.deinit();
+    var b = GameState.init(std.testing.allocator, .{ .seed = 93004 });
+    defer b.deinit();
+    try createdForTest(&a);
+    try createdForTest(&b);
+    const need = for (a.conflicts.values()) |*n| {
+        if (n.family != .standing) continue;
+        const pool = try threatPoolForTest(std.testing.allocator, &a, n);
+        defer std.testing.allocator.free(pool);
+        if (pool.len > 0) break n.id;
+    } else return error.TestNoThreatenedWorld;
+    _ = try garrisonOnForTest(&a, need);
+    _ = try b.createForce("Garrison Co", .company, .none);
+    b.next_contract_id += 1;
+    toMonthStartForTest(&a);
+    toMonthStartForTest(&b);
+    try advanceWorld(&a);
+    try advanceWorld(&b);
+    var ha = std.hash.Wyhash.init(0);
+    var hb = std.hash.Wyhash.init(0);
+    for (a.conflicts.values()) |*c| if (c.parent_conflict == .none) digest.update(&ha, c.*);
+    for (b.conflicts.values()) |*c| digest.update(&hb, c.*);
+    try std.testing.expectEqual(hb.final(), ha.final());
+    for (b.conflicts.values()) |*c| try std.testing.expectEqual(types.ConflictId.none, c.parent_conflict);
+}
+
+test "a threat's discovery logs one [threat] notice to each player contract holding its need's position and stops the advance there, on that day alone, and its politics news is unchanged" {
+    // Decision Q6; G1.
+    const checklist = @import("checklist.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93005 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    // A second garrison, on another need, hears nothing.
+    const elsewhere = for (gs.conflicts.values()) |*n| {
+        if (n.family == .standing and n.outcome == null and n.id != t.need) break n.id;
+    } else unreachable;
+    const other = try garrisonOnForTest(&gs, elsewhere);
+    gs.hqs.getPtr(gs.seat()).?.planet_key = child.planet_key;
+    for ([_]u32{ child.discovery_day - 1, child.discovery_day, child.discovery_day + 1 }) |day| {
+        errdefer std.debug.print("day {d}\n", .{day});
+        gs.clock.day_index = day - 1;
+        gs.clock.date = .{ .year = 3025, .month = 3, .day = 14 };
+        const watch = try checklist.watchDay(a, &gs);
+        const log = gs.event_log.items.len;
+        try advanceOnForTest(&gs, day);
+        var threat_lines: usize = 0;
+        var politics_lines: usize = 0;
+        for (gs.event_log.items[log..]) |*e| {
+            politics_lines += @intFromBool(e.category == .politics);
+            if (std.mem.indexOf(u8, e.text, "[threat] ") == null) continue;
+            threat_lines += 1;
+            try std.testing.expectEqual(state_mod.LogCategory.contract, e.category);
+            try std.testing.expectEqual(t.contract, e.contract);
+            try std.testing.expectEqual(t.company, e.company);
+            const world = planet.find(child.planet_key).?.name;
+            const aggressor = faction.find(child.aggressor.?.faction_key).?.name;
+            const want = try std.fmt.allocPrint(a, "[threat] {s} is threatened by {s}: {s}; strike expected d{d} ({d} days)", .{ world, aggressor, try causeText(a, &gs, &child), child.strike_day.?, child.strike_day.? - day });
+            try std.testing.expect(std.mem.endsWith(u8, e.text, want));
+        }
+        const discovery = day == child.discovery_day;
+        try std.testing.expectEqual(@as(usize, @intFromBool(discovery)), threat_lines);
+        try std.testing.expectEqual(@as(usize, @intFromBool(discovery)), politics_lines);
+        try std.testing.expectEqual(discovery, checklist.threatDiscovered(&gs, gs.contracts.getPtr(t.contract).?, day));
+        try std.testing.expect(!checklist.threatDiscovered(&gs, gs.contracts.getPtr(other).?, day));
+        const stop = checklist.advanceStop(&gs, &watch);
+        if (discovery) {
+            try std.testing.expectEqual(checklist.StopReason.threat_discovered, stop.?.reason);
+            try std.testing.expectEqual(t.contract, stop.?.contract);
+        } else if (stop) |s| try std.testing.expect(s.reason != .threat_discovered);
+    }
+    try validate(&gs);
+}
+
+test "a garrison faces nothing before its threat's strike, the threat's strike force and aggressor from the strike, and nothing again once it resolves, its schedule and orders cleared, and a second threat schedules afresh" {
+    // Decisions Q5, H1; garrison cadence (`battle.nextBattleGap`).
+    const battle = @import("battle.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93006 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const o = conflict.offense(&child).?;
+    try advanceOnForTest(&gs, o.strike_day - 1);
+    var c = gs.contracts.get(t.contract).?;
+    try std.testing.expect(c.facesNoThreat());
+    try std.testing.expectEqualStrings(personage.catch_all_faction_key, c.enemy_key);
+    try validate(&gs);
+    try advanceOnForTest(&gs, o.strike_day);
+    c = gs.contracts.get(t.contract).?;
+    try std.testing.expect(!c.facesNoThreat());
+    try std.testing.expectEqualStrings(o.aggressor.faction_key, c.enemy_key);
+    try std.testing.expectEqual(o.strike_force.lances, c.enemy_lances);
+    try std.testing.expectEqual(o.strike_force.quality, c.enemy_quality);
+    try std.testing.expectEqual(o.strike_force.lance_bv, c.enemy_lance_bv);
+    try std.testing.expectEqual(o.strike_force.lance_tons, c.enemy_lance_tons);
+    try validate(&gs);
+    // The battle phase schedules it at garrison cadence.
+    try battle.runDaily(&gs);
+    const next = gs.contracts.get(t.contract).?.next_battle_day.?;
+    const bt = tuning.battle;
+    try std.testing.expect(next >= o.strike_day + bt.garrison_probe_base_days + 2 * bt.garrison_probe_die_days);
+    try std.testing.expect(next <= o.strike_day + bt.garrison_probe_base_days + 12 * bt.garrison_probe_die_days);
+    gs.contracts.getPtr(t.contract).?.orders_day = next;
+    // At the resolution it faces nothing again, unscheduled.
+    try advanceOnForTest(&gs, o.expires_day);
+    try std.testing.expect(gs.conflicts.get(t.child).?.outcome != null);
+    c = gs.contracts.get(t.contract).?;
+    try std.testing.expect(c.facesNoThreat());
+    try std.testing.expectEqualStrings(personage.catch_all_faction_key, c.enemy_key);
+    try std.testing.expectEqual(@as(?u32, null), c.next_battle_day);
+    try std.testing.expectEqual(@as(?u32, null), c.orders_day);
+    try std.testing.expectEqual(@as(?*const Conflict, null), threatOf(&gs, t.need));
+    try validate(&gs);
+    // A second threat strikes and the garrison is scheduled afresh.
+    gs.clock.day_index = o.expires_day + 1;
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(tuning.politics.quiet_threat_chance_bp, true), .politics);
+    const again = try threatEmerges(&gs);
+    try std.testing.expectEqual(@as(usize, 1), again.len);
+    const second = conflict.offense(&gs.conflicts.get(again.ids[0]).?).?;
+    try advanceOnForTest(&gs, second.strike_day);
+    try std.testing.expect(!gs.contracts.get(t.contract).?.facesNoThreat());
+    try battle.runDaily(&gs);
+    try std.testing.expect(gs.contracts.get(t.contract).?.next_battle_day.? > second.strike_day);
+}
+
+test "a garrison posted or accepted while its need's threat is open carries the threat, priced, and before the strike carries none" {
+    // Decision Q5; F4 pricing (`contract_market.threatPayBp`).
+    const contract_market = @import("contract_market.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93007 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const o = conflict.offense(&child).?;
+    const before = try positionOpposition(&gs, t.need, .defender, o.strike_day - 1);
+    try std.testing.expectEqual(@as(?conflict.Force, null), before.force);
+    try std.testing.expectEqualStrings(personage.catch_all_faction_key, before.enemy_key);
+    const open = try positionOpposition(&gs, t.need, .defender, o.strike_day);
+    try std.testing.expectEqual(o.strike_force, open.force.?);
+    try std.testing.expectEqualStrings(o.aggressor.faction_key, open.enemy_key);
+    // An offensive position's opposition is the force facing its side.
+    const offensive = try positionOpposition(&gs, t.child, .aggressor, o.strike_day);
+    try std.testing.expectEqual(child.local_force, offensive.force.?);
+    try std.testing.expectEqualStrings(child.defender.faction_key, offensive.enemy_key);
+    try std.testing.expectError(error.CorruptSave, positionOpposition(&gs, @enumFromInt(gs.next_conflict_id), .defender, 0));
+    // A garrison position priced with the threat pays more than without.
+    var spec: contract_market.PositionSpec = .{
+        .kind = .garrison_duty,
+        .employer_key = child.defender.faction_key,
+        .enemy_key = open.enemy_key,
+        .world = planet.find(child.planet_key).?,
+        .beachhead = false,
+        .dist_ly = 0,
+        .hq = .none,
+        .base = 1_000_000,
+        .rating_pay_bp = types.full_bp,
+        .employer_cooling = false,
+        .employer_standing = 0,
+        .opposition = open.force,
+        .conflict_id = t.need,
+        .side = .defender,
+        .on_station_by = null,
+        .close_day = null,
+        .id = @enumFromInt(1),
+    };
+    var r1 = rng_mod.Rng.init(1);
+    const with = contract_market.positionTerms(&r1, .market, spec).?;
+    spec.opposition = null;
+    spec.enemy_key = before.enemy_key;
+    var r2 = rng_mod.Rng.init(1);
+    const without = contract_market.positionTerms(&r2, .market, spec).?;
+    try std.testing.expectEqual(types.applyBp(without.terms.base_pay_month, contract_market.threatPayBp(.garrison_duty, o.strike_force.lances, o.strike_force.quality, o.strike_force.lance_bv)), with.terms.base_pay_month);
+    try std.testing.expectEqual(o.strike_force.lances, with.enemy_lances);
+}
+
+test "holding a standing need's position and its threat's aggressor position are one war: either refuses the other, and the threat's defender positions stay open" {
+    // Decisions Q8, D16; rule 13.
+    const contract_control = @import("contract_control.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93008 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const before = digest.stateHash(&gs);
+    try std.testing.expectError(error.OppositeSide, contract_control.requireSlotOpen(&gs, .{ .close_day = null, .conflict_id = t.child, .side = .aggressor }, .player));
+    try contract_control.requireSlotOpen(&gs, .{ .close_day = null, .conflict_id = t.child, .side = .defender }, .player);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    // Holding the threat's aggressor side refuses the need's position.
+    gs.contracts.getPtr(t.contract).?.status = .completed;
+    const raider = try gs.createForce("Raider Co", .company, .none);
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{ .id = cid, .kind = .objective_raid, .employer_key = child.aggressor.?.faction_key, .enemy_key = child.defender.faction_key, .planet_key = child.planet_key, .terms = .{ .length_months = 3, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = raider, .conflict_id = t.child, .side = .aggressor });
+    try std.testing.expectError(error.OppositeSide, contract_control.requireSlotOpen(&gs, .{ .close_day = null, .conflict_id = t.need, .side = .defender }, .player));
+    // Another outfit's hold refuses nothing of the player's.
+    try contract_control.requireSlotOpen(&gs, .{ .close_day = null, .conflict_id = t.need, .side = .defender }, .{ .merc_company = gs.merc_companies.keys()[0] });
+}
+
+test "two garrisoned worlds, a threat on one: the other gets no notice, stop, opposition or opposing side" {
+    // Rule 71: a threat is local to its need's world.
+    const checklist = @import("checklist.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93009 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const o = conflict.offense(&child).?;
+    const elsewhere = for (gs.conflicts.values()) |*n| {
+        if (n.family == .standing and n.outcome == null and !std.mem.eql(u8, n.planet_key, child.planet_key)) break n.id;
+    } else unreachable;
+    const other = try garrisonOnForTest(&gs, elsewhere);
+    var day = child.opened_day + 1;
+    while (day <= o.strike_day) : (day += 1) {
+        const log = gs.event_log.items.len;
+        try advanceOnForTest(&gs, day);
+        for (gs.event_log.items[log..]) |e| try std.testing.expect(e.contract != other);
+        try std.testing.expect(!checklist.threatDiscovered(&gs, gs.contracts.getPtr(other).?, day));
+        try std.testing.expectEqual(@as(?merc_contracts.OpposingSide, null), merc_contracts.opposingSide(&gs, gs.contracts.getPtr(other).?, day));
+        try std.testing.expect(gs.contracts.get(other).?.facesNoThreat());
+    }
+    // The threatened garrison's opposing side is its threat's aggressor's.
+    const opposing = merc_contracts.opposingSide(&gs, gs.contracts.getPtr(t.contract).?, o.strike_day).?;
+    try std.testing.expectEqual(t.child, opposing.conflict);
+    try std.testing.expectEqual(contract_mod.ConflictSide.aggressor, opposing.side);
+    try std.testing.expect(!gs.contracts.get(t.contract).?.facesNoThreat());
+    try validate(&gs);
+}
+
+test "the loader refuses a threat whose link to its standing need is malformed, and a held standing position whose opposition is not today's" {
+    // Rule 47; decisions Q1, Q3, Q5.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93010 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const o = conflict.offense(&gs.conflicts.get(t.child).?).?;
+    // Some days on, so an opening may be moved later than the threat's.
+    gs.clock.day_index += 3;
+    try validate(&gs);
+    const Case = enum { standing_with_parent, unknown_parent, offensive_parent, parent_elsewhere, parent_not_below, parent_opened_after, defender_differs, not_quiet, opposition_without_threat, threat_not_joined, wrong_faction, wrong_force };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var copy = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&copy);
+        const child = copy.conflicts.getPtr(t.child).?;
+        const need = copy.conflicts.getPtr(t.need).?;
+        const held = copy.contracts.getPtr(t.contract).?;
+        switch (case) {
+            .standing_with_parent => need.parent_conflict = t.child,
+            .unknown_parent => child.parent_conflict = @enumFromInt(copy.next_conflict_id + 5),
+            .offensive_parent => {
+                const war = try openConflictForTest(&copy, "tharkad", "border_grab");
+                copy.conflicts.getPtr(t.child).?.parent_conflict = war;
+            },
+            .parent_elsewhere => child.parent_conflict = for (copy.conflicts.values()) |*n| {
+                if (n.family == .standing and !std.mem.eql(u8, n.planet_key, child.planet_key)) break n.id;
+            } else unreachable,
+            .parent_not_below => {
+                var later = need.*;
+                later.id = @enumFromInt(copy.next_conflict_id);
+                later.outcome = .stood_down;
+                copy.next_conflict_id += 1;
+                try copy.conflicts.put(copy.allocator(), later.id, later);
+                copy.conflicts.getPtr(t.child).?.parent_conflict = later.id;
+            },
+            .parent_opened_after => {
+                need.opened_day = child.opened_day + 1;
+                need.discovery_day = need.opened_day;
+            },
+            .defender_differs => child.defender.faction_key = if (std.mem.eql(u8, child.defender.faction_key, "LC")) "FWL" else "LC",
+            .not_quiet => child.template_key = "border_grab",
+            .opposition_without_threat => held.setOpposition(o.aggressor.faction_key, o.strike_force),
+            .threat_not_joined => copy.clock.day_index = o.strike_day,
+            .wrong_faction => {
+                copy.clock.day_index = o.strike_day;
+                held.setOpposition("DC", o.strike_force);
+            },
+            .wrong_force => {
+                copy.clock.day_index = o.strike_day;
+                var force = o.strike_force;
+                force.lance_bv += 1;
+                held.setOpposition(o.aggressor.faction_key, force);
+            },
+        }
+        try std.testing.expectError(error.CorruptSave, validate(&copy));
+    }
+    // A held position that joined the threat on its strike day loads.
+    gs.clock.day_index = o.strike_day;
+    gs.contracts.getPtr(t.contract).?.setOpposition(o.aggressor.faction_key, o.strike_force);
+    try validate(&gs);
+}
+
+/// Run `advanceWorld` on copies of `gs` failing at allocation 0, 1, 2, …
+/// as `expectAdvanceWorldAtomicForTest` does, and return the digest of the
+/// first run that succeeds. Tests only.
+fn advanceWorldRetryHashForTest(gs: *const GameState) !u64 {
+    const before = digest.stateHash(gs);
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var copy = try campaign_backup.take(gs);
+        defer campaign_backup.discard(&copy);
+        var failing = std.testing.FailingAllocator.init(copy.arena.child_allocator, .{ .fail_index = i });
+        const backing = copy.arena.child_allocator;
+        copy.arena.child_allocator = failing.allocator();
+        defer copy.arena.child_allocator = backing;
+        if (advanceWorld(&copy)) |_| {
+            if (i == 0) return error.TestNothingFailed;
+            return digest.stateHash(&copy);
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&copy));
+        }
+    }
+}
+
+test "a 1st that opens a threat after runSchemes changes nothing when any allocation fails, and the retry is the unfailed day" {
+    // Rules 12, 17, 69: `threatEmerges` fails after `runSchemes` and
+    // `maintainStanding` committed, and `rollbackSchemes` takes them back.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93011 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const need = for (gs.conflicts.values()) |*n| {
+        if (n.family != .standing) continue;
+        const pool = try threatPoolForTest(std.testing.allocator, &gs, n);
+        defer std.testing.allocator.free(pool);
+        if (pool.len > 0) break n.id;
+    } else return error.TestNoThreatenedWorld;
+    _ = try garrisonOnForTest(&gs, need);
+    toMonthStartForTest(&gs);
+    // A `.politics` seed on which today's month start opens a threat.
+    var seed: u64 = 1;
+    while (true) : (seed += 1) {
+        var probe = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&probe);
+        probe.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+        try advanceWorld(&probe);
+        if (threatOf(&probe, need) != null) break;
+    }
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+    const retried = try advanceWorldRetryHashForTest(&gs);
+    try advanceWorld(&gs);
+    try std.testing.expect(threatOf(&gs, need) != null);
+    try std.testing.expectEqual(digest.stateHash(&gs), retried);
+}
+
+test "a threat's discovery, strike and resolution days, and a 1st that strikes or resolves one, change nothing when any allocation fails, and the retry is the unfailed day" {
+    // Rules 12, 17, 69: the notices and the contract changes are prepared
+    // before `commitDue`, and `rollbackDue` restores the contracts when a
+    // later month-start step fails.
+    const Day = enum { discovery, strike, resolution, strike_on_first, resolution_on_first };
+    for (std.enums.values(Day)) |which| {
+        errdefer std.debug.print("day {s}\n", .{@tagName(which)});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 93012 });
+        defer gs.deinit();
+        const t = try threatenedGarrisonForTest(&gs);
+        const child = gs.conflicts.get(t.child).?;
+        const o = conflict.offense(&child).?;
+        gs.hqs.getPtr(gs.seat()).?.planet_key = child.planet_key;
+        // Earlier days run as they would.
+        const day = switch (which) {
+            .discovery => child.discovery_day,
+            .strike, .strike_on_first => o.strike_day,
+            .resolution, .resolution_on_first => o.expires_day,
+        };
+        if (day > child.discovery_day) try advanceOnForTest(&gs, child.discovery_day);
+        if (day > o.strike_day) try advanceOnForTest(&gs, o.strike_day);
+        gs.clock.day_index = day;
+        gs.clock.date = .{ .year = 3025, .month = 6, .day = if (which == .strike_on_first or which == .resolution_on_first) 1 else 15 };
+        const retried = try advanceWorldRetryHashForTest(&gs);
+        try advanceWorld(&gs);
+        try std.testing.expectEqual(digest.stateHash(&gs), retried);
+        const c = gs.contracts.get(t.contract).?;
+        switch (which) {
+            .discovery => try std.testing.expect(std.mem.indexOf(u8, gs.event_log.items[gs.event_log.items.len - 1].text, "[threat] ") != null),
+            .strike, .strike_on_first => try std.testing.expect(!c.facesNoThreat()),
+            .resolution, .resolution_on_first => try std.testing.expect(c.facesNoThreat()),
+        }
+    }
+}
+
+test "a fixed-seed garrison held 24 months draws threats only against its own need, each a quiet threat, and fights only while one is open" {
+    // Decisions Q1–Q5; docs/p5d-conflict-world-design.md §E.
+    const battle = @import("battle.zig");
+    const tick = @import("tick.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93013 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    // The share of hiring worlds whose standing need has a threat candidate.
+    var needs: usize = 0;
+    var threatenable: usize = 0;
+    for (gs.conflicts.values()) |*n| if (n.family == .standing and n.outcome == null) {
+        needs += 1;
+        const pool = try threatPoolForTest(std.testing.allocator, &gs, n);
+        defer std.testing.allocator.free(pool);
+        threatenable += @intFromBool(pool.len > 0);
+    };
+    var fought_open: u32 = 0;
+    const end = gs.clock.day_index + 24 * types.days_per_month;
+    while (gs.clock.day_index < end) {
+        gs.clock.advance();
+        try advanceWorld(&gs);
+        try merc_contracts.runDaily(&gs);
+        try battle.runDaily(&gs);
+        const before = gs.contracts.get(t.contract).?.battles_fought;
+        if (battle.engagementDue(&gs, gs.contracts.getPtr(t.contract).?)) {
+            // An engagement is due only while a threat is open.
+            const open = if (threatOf(&gs, t.need)) |child| conflict.status(child, gs.clock.day_index) == .open else false;
+            try std.testing.expect(open);
+            try tick.clearHolds(&gs);
+        }
+        fought_open += gs.contracts.get(t.contract).?.battles_fought - before;
+    }
+    var threats: usize = 0;
+    var pirate: usize = 0;
+    var grudge: usize = 0;
+    for (gs.conflicts.values()) |*c| if (c.parent_conflict != .none) {
+        try std.testing.expectEqual(t.need, c.parent_conflict);
+        const row = political_event.find(c.template_key).?;
+        try std.testing.expect(political_event.quietThreat(row));
+        threats += 1;
+        pirate += @intFromBool(row.pirate);
+        grudge += @intFromBool(row.target == .grudge_seat);
+    };
+    try std.testing.expect(threats >= 1);
+    try std.testing.expectEqual(threats, pirate + grudge);
+    try std.testing.expectEqual(gs.contracts.get(t.contract).?.battles_fought, fought_open);
+    // Some hiring worlds, not all, have a threat candidate (decision Q3's
+    // candidate rules).
+    try std.testing.expect(threatenable > 0 and threatenable < needs);
     try validate(&gs);
 }
 

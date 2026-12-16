@@ -203,7 +203,8 @@ you own reports to you (Stages 9A–9C):
   **Advance to the next stop** (`n` / `next` in the console) skips the
   checklist and runs forward, up to three months, until the commander is
   needed. Inside a contract that is a hold, contact, a new decision, the
-  employer's breach notice, payday, the contract closing or reaching its
+  employer's breach notice, a threat discovered against a world you
+  garrison, payday, the contract closing or reaching its
   world, or a company or hull arriving; between contracts also deliveries,
   finished structural bay work and construction, a rare hull on the board,
   new positions posted on a contract board, and people recovering or
@@ -611,14 +612,30 @@ side attacked recruits relief, security and riot duty only once it
 discovers the threat. Garrison and cadre work comes from each governor's
 standing need to guard or train on its own world, posted afresh each month;
 a garrison there faces no named threat yet, so it sees no fighting until a
-threat emerges. A position wants your company on the world by the day the
-blow is due, and it closes on the last day your company best placed to go
+threat emerges (below). A position wants your company on the world by the
+day the blow is due, and it closes on the last day your company best placed to go
 when it posted can still get there with a few days in hand: after that it
 leaves the
 board. You cannot take both sides of one war — while you hold a position on
 one side, the other side's positions are refused. The opposition an offer
 shows is the war's own: an attack meets the world's garrison, a defence
 meets the strike force on its way.
+
+## The threat that chooses to come (P5d.1m)
+
+A garrison or cadre posting is quiet until somebody decides it is worth
+attacking. On each 1st of the month, while one of your companies holds such a
+world on station, a pirate lord within reach or a ruler with a grudge
+against someone seated there may scheme against it: it is an ordinary war
+on that world with its own secret preparation, a strike force that travels
+from its staging world and mercenaries it hires on contract. Nothing is known until the
+governor's people discover it: that day the advance stops (F4 Contracts),
+and the log names who is coming, why and when the strike is expected. From
+the strike your garrison faces the raiders' strike force and any company
+they hired that is on the world, at garrison tempo; when the war is decided
+your garrison is quiet again. The war's own defence positions may still be
+taken by a garrison holder; its attackers' may not. Whoever wins, your
+contract runs to its end.
 
 ## Persistent actors (P4i)
 

@@ -607,13 +607,25 @@ cheap, copyable, and impossible to mix up.
   1st; one stands down once `standing_lifetime_days` have passed and no
   contract it backs holds its position, `standDownDue`), the staging world
   (`stagingWorld`: the aggressor faction's nearest world, never the
-  target), the one cause formatter (`causeText`) and the load check
-  (`validate`, which also checks every offer's and contract's backer).
+  target), the one cause formatter (`causeText`), the threats to the standing
+  needs a contract holds on station (`threatEmerges`, `threatOf`; a threat
+  is an offensive child conflict whose `parent_conflict` is its need, §E
+  "Threat emergence", decisions Q1–Q10), the one opposition owner
+  (`positionOpposition`: an offensive position faces the force facing its
+  side and the other side's faction; a standing need's its open threat's
+  strike force and aggressor faction from the strike, else none and `PER`),
+  the war a conflict belongs to for one side per war (`warOf`; Q8) and the
+  load check (`validate`, which also checks every offer's and contract's
+  backer and every standing position's opposition).
   `queries.conflictRows` lists, for REPL `conflicts`, every discovered
   offensive conflict and every standing need with a position posted or
   holding the outfit's contract, with its positions and the side the outfit
   holds; a `preparing` conflict shows nowhere. Every contract position is
-  posted from a conflict (§9.2); battles and rivals read no conflict yet.
+  posted from a conflict (§9.2). The side a position fights is one owner,
+  `merc_contracts.opposingSide`: the other side of an offensive backer, or a
+  standing need's threat's aggressor side from that threat's discovery
+  (decision Q10); battle routing, the rival overlay, the `against` line and
+  the `[opposition]` notices read it.
 - **News item** — `news_item.NewsItem` (`domain/news.zig`) in
   `GameState.news_items`, keyed by `NewsId` from `next_news_id`, in id
   (emission) order, all kept (docs/p5d-conflict-world-design.md §K "News").
@@ -752,7 +764,10 @@ never a due date that may slip or a count another change can mask.
 In priority order, inside a contract (a contract in transit or active) or
 between contracts: a turn hold; the contact window; a decision queued that
 day or one that would default tomorrow; the employer's combat-ineffective
-breach notice (`contract_control.breachNoticeServed`); payday; a running
+breach notice (`contract_control.breachNoticeServed`); a threat to a world
+one of the outfit's contracts garrisons or trains discovered that day
+(`checklist.threatDiscovered`; docs/p5d-conflict-world-design.md §E,
+decision Q6); payday; a running
 contract closing; a company arriving on its contract world; a company
 coming home, a unit transfer or artillery formation landing (HQ freight in
 its pool, field freight attaching to its company, or a diverted carrier back
@@ -819,14 +834,21 @@ part of the spec:
    (`news.newsReach`: an HQ or a company within `news_reach_ly`, at the
    day's start) is news: one `[politics]` line and one **News item** (§5)
    carrying the same sentence. A day no presence hears logs no `[politics]`
-   line and makes no item, and still happens. Then on the 1st
+   line and makes no item, and still happens. A threat to a standing need
+   also writes, on its discovery, one `[threat]` line to each player
+   contract holding the need's position, and on its strike every contract
+   holding it joins its opposition, which its resolution clears with the
+   engagement schedule and orders (decisions Q5, Q6). Then on the 1st
    `maintainStanding` stands down the lapsed standing needs and draws new
-   ones, and `runSchemes` opens up to `schemes_per_month` conflicts,
-   unlogged because an opening is secret. Every fallible step is prepared
-   before the first mutation, and a later step's failure rolls the earlier
-   ones back, news included. Player state, presence and visibility are never
-   inputs to progression — presence decides only what is news — but a
-   standing need stands on while a contract it backs holds its position.
+   ones, `runSchemes` opens up to `schemes_per_month` conflicts and
+   `threatEmerges` may open a threat to each standing need a contract holds
+   on station, all unlogged because an opening is secret. Every fallible
+   step is prepared before the first mutation, and a later step's failure
+   rolls the earlier ones back, news and contracts included. Player state,
+   presence and visibility are never inputs to progression — presence
+   decides only what is news — but a standing need stands on while a
+   contract it backs holds its position, and draws a threat only while one
+   holds it on station (decision Q1).
    News never stops time. Then the merc companies' contracts run
    (`merc_contracts.runDaily`, §K step 1): their returns, arrivals,
    releases and, on payday, their monthly net, then the hires conflict by
@@ -1359,13 +1381,19 @@ standing as inputs: the board passes `.market` and the player's; a merc
 company's hire passes `.politics`, a neutral rating, no cooling, standing 0
 and no beachhead premium, priced off its own `companyOpsCost` with the
 margin and no difficulty (docs/p5d-conflict-world-design.md R11b-D2). The
-opposition is the backer's force facing the side (`conflict.opposition`):
-none for a standing need, whose garrison faces no named threat and fights
-no engagement until a threat emerges. Everything is prepared before the
-first mutation. Accepting refuses a position past its `close_day`
-(`TooLateToArrive`) or on the other side of a conflict the outfit holds a
-position in (`OppositeSide`; `contract_control.requireOpenPosition`), both
-before any change. Between contracts a day that posts new positions stops
+opposition and the enemy are `politics.positionOpposition` on the posting
+day: the backer's force facing the side and the other side's faction; for a
+standing need, whose garrison otherwise faces no named threat and fights no
+engagement, the strike force and aggressor faction of its open threat
+(decision Q5). Acceptance sets the accepted position's opposition by the same
+owner that day, so a garrison taken while a threat is open faces it, and a
+threat's strike and resolution move every held garrison's opposition with
+it (§6). Everything is prepared before the first mutation. Accepting
+refuses a position past its `close_day` (`TooLateToArrive`) or on the other
+side of a war the outfit holds a position in (`OppositeSide`;
+`contract_control.requireOpenPosition`; a threat and the standing need it
+threatens are one war, `politics.warOf`, decision Q8), both before any
+change. Between contracts a day that posts new positions stops
 an advance (`positions_posted`).
 
 ### 9.3 Capacity slots
@@ -2293,15 +2321,16 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91
-and v91 → v92; a v72 store the last twenty; a v73 store the last nineteen;
-a v74 store the last eighteen; a v75 store the last seventeen; a v76 store
-the last sixteen; a v77 store the last fifteen; a v78 store the last
-fourteen; a v79 store the last thirteen; a v80 store the last twelve; a v81
-store the last eleven; a v82 store the last ten; a v83 store the last nine;
-a v84 store the last eight; a v85 store the last seven; a v86 store the last
-six; a v87 store the last five; a v88 store the last four; a v89 store the
-last three; a v90 store the last two; a v91 store only v91 → v92. The
+v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91,
+v91 → v92 and v92 → v93; a v72 store the last twenty-one; a v73 store the
+last twenty; a v74 store the last nineteen; a v75 store the last eighteen; a
+v76 store the last seventeen; a v77 store the last sixteen; a v78 store the
+last fifteen; a v79 store the last fourteen; a v80 store the last thirteen;
+a v81 store the last twelve; a v82 store the last eleven; a v83 store the
+last ten; a v84 store the last nine; a v85 store the last eight; a v86 store
+the last seven; a v87 store the last six; a v88 store the last five; a v89
+store the last four; a v90 store the last three; a v91 store the last two; a
+v92 store only v92 → v93. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2610,9 +2639,19 @@ the current `index_ddl` is v84's unchanged.
   nothing, reads no seed and draws nothing. A v91 campaign's schedule from
   before its conflict's strike is kept and falls due on the strike day
   (§7 "NPC engagements").
+- **v92 → v93** (`migrateV92ToV93`; docs/p5d-conflict-world-design.md §E
+  "Threat emergence", decision Q1). `conflict` gains `parent_conflict`,
+  rebuilt create–copy–drop–rename as v73 → v74 rebuilt it, rows in stored
+  order, every `ord` and id kept, and `ix_conflict_cid` recreated. The
+  source check: every v92 table, column and index (`ddl_v92`,
+  `index_ddl_v84`), a `conflict` holding exactly the v92 columns, and only
+  v92 campaigns. Every row gains `parent_conflict` NULL, the exact
+  compatibility value: no v92 conflict threatens a standing need. It sets
+  every campaign and the store to 93; it reads no seed and draws nothing,
+  and no other value, id, counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v92 — for a campaign with merc companies migrated from before v79, the
+at v93 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2744,10 +2783,18 @@ order), and an id at or above the counter; a standing need with any
 aggressor-side part, a discovery other than its opening, an instigator
 other than its defender, a defender faction other than its world's, an
 outcome other than `stood_down`, or a second unresolved need on its world;
-and an offensive conflict missing an aggressor-side part or stood down. Any
-lance BV the schema admits resolves exactly: the win chance is computed in
-i128. A save made under a `political_events.zon` without a template a
-conflict uses is refused.
+and an offensive conflict missing an aggressor-side part or stood down. From
+schema 93 a conflict's `parent_conflict` (NULL but on a threat to a standing
+need) is bounded, refused on a standing row or naming itself, and tied to a
+`conflict` row by foreign key; `politics.validate` refuses a parent that is
+not standing, on another world, with an id not below the threat's or opened
+after it, a threat whose defender faction differs from its parent's or
+whose template is not a quiet threat, and a contract holding a standing
+need's position whose opposition is not `politics.positionOpposition` that
+day. A v92 store migrates by rebuilding `conflict` with every row's
+`parent_conflict` NULL (`migrateV92ToV93`). Any lance BV the schema admits
+resolves exactly: the win chance is computed in i128. A save made under a
+`political_events.zon` without a template a conflict uses is refused.
 
 **News items are saved** (schema 75): one `news_item` row each (ordinal,
 id, kind, conflict id, presence kind, the presence's world and the text)

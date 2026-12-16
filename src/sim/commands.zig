@@ -582,6 +582,7 @@ pub const Result = struct {
         contact,
         decision_due,
         employer_notice,
+        threat_discovered,
         payday,
         contract_end,
         on_world,

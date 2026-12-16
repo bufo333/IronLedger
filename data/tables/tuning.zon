@@ -618,6 +618,7 @@
         .standing_lifetime_days = 180, // TUNE: project value
         .npc_hires_per_side = 1, // TUNE: project value (decisions R11b-D3, H2)
         .npc_escalation_chance_bp = 3_000, // TUNE: project value (decision H3), per 1st of the month
+        .quiet_threat_chance_bp = 2_000, // TUNE: project value (decision Q2), per eligible standing need per 1st
         .news_reach_ly = 100, // TUNE: decision D10, light-years, inclusive
     },
 }

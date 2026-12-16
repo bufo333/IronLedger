@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 92, the current store and campaign format. Schema
+-- Matches schema_version 93, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90 or v91 store reaches 92 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91 or v92 store reaches 93 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -24,10 +24,11 @@
 -- v91 adds the opposing line's ROE to `battle_report` and
 -- `battle_in_progress` and its term to `battle_report_phase`, every v90 line
 -- at standard, v91 → v92 changes no table and lets an NPC escalation hire's
--- `contract` want its company by its conflict's `expires_day`; see each at
+-- `contract` want its company by its conflict's `expires_day`, v92 → v93
+-- rebuilds `conflict` with `parent_conflict`, every row's NULL; see each at
 -- its table). Older and newer formats are refused before persistent
 -- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 92.
+-- initialize schema 93.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -1651,7 +1652,14 @@ CREATE INDEX IF NOT EXISTS ix_personage_relation_cid ON personage_relation(cid);
 -- one before it, two unresolved offensive conflicts on one world, more than
 -- max_open_conflicts unresolved, a standing need of another faction than
 -- its world's or a second one on its world, and an id at or above meta
--- next_conflict_id.
+-- next_conflict_id. From v93 a threat to a standing need
+-- (docs/p5d-conflict-world-design.md §E "Threat emergence") names it in
+-- parent_conflict; the loader also refuses a parent that is not standing,
+-- on another world, with an id not below the threat's or opened after it,
+-- a threat whose defender faction differs from its parent's or whose
+-- template is not a quiet threat (pirate or grudge), and a contract holding
+-- a standing need's position whose opposition is not
+-- politics.positionOpposition that day.
 --
 -- Migration v72 → v73: v72 has no conflict table and no next_conflict_id.
 -- A v72 campaign has no conflict; the table is created empty, every campaign
@@ -1659,6 +1667,10 @@ CREATE INDEX IF NOT EXISTS ix_personage_relation_cid ON personage_relation(cid);
 -- Migration v73 → v74: the table is rebuilt (create–copy–drop–rename, rows
 -- in stored order). Every v73 conflict is offensive: it gains family
 -- 'offensive' and keeps every column as stored.
+-- Migration v92 → v93 (`migrateV92ToV93`): the table is rebuilt again
+-- (create–copy–drop–rename, rows in stored order, every ord and id kept, the
+-- index recreated). No v92 conflict threatens a standing need: every row
+-- gains parent_conflict NULL and keeps every other column as stored.
 CREATE TABLE conflict (
     cid                 INTEGER NOT NULL,
     ord                 INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- id order
@@ -1685,6 +1697,7 @@ CREATE TABLE conflict (
     strike_lance_tons   INTEGER CHECK (strike_lance_tons IS NULL OR (typeof(strike_lance_tons)='integer' AND strike_lance_tons BETWEEN 0 AND 4294967295)),
     outcome             TEXT    CHECK (outcome IS NULL OR (typeof(outcome)='text' AND outcome IN ('aggressor_won','defender_held','stood_down'))), -- NULL until resolved
     family              TEXT    NOT NULL CHECK (typeof(family)='text' AND family IN ('offensive','standing')), -- conflict.Family
+    parent_conflict     INTEGER CHECK (parent_conflict IS NULL OR (typeof(parent_conflict)='integer' AND parent_conflict BETWEEN 1 AND 4294967295)), -- v93: the standing need a threat threatens; NULL on every other conflict
     CHECK (family <> 'offensive' OR (aggressor_faction IS NOT NULL AND aggressor_personage IS NOT NULL AND staging_planet_key IS NOT NULL AND strike_day IS NOT NULL AND expires_day IS NOT NULL AND strike_lances IS NOT NULL AND strike_quality IS NOT NULL AND strike_lance_bv IS NOT NULL AND strike_lance_tons IS NOT NULL AND opened_day < discovery_day AND discovery_day < strike_day AND strike_day < expires_day AND (outcome IS NULL OR outcome <> 'stood_down'))),
     CHECK (family <> 'standing' OR (aggressor_faction IS NULL AND aggressor_personage IS NULL AND staging_planet_key IS NULL AND strike_day IS NULL AND expires_day IS NULL AND strike_lances IS NULL AND strike_quality IS NULL AND strike_lance_bv IS NULL AND strike_lance_tons IS NULL AND discovery_day = opened_day AND instigator = defender_personage AND (outcome IS NULL OR outcome = 'stood_down'))),
     PRIMARY KEY (cid, id),
@@ -1692,7 +1705,9 @@ CREATE TABLE conflict (
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (cid, aggressor_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (cid, defender_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY (cid, instigator) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED
+    FOREIGN KEY (cid, instigator) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (parent_conflict IS NULL OR (family = 'offensive' AND parent_conflict <> id)), -- v93: only a threat names a parent, never itself
+    FOREIGN KEY (cid, parent_conflict) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_conflict_cid ON conflict(cid);
 

@@ -66,7 +66,7 @@ const artillery_battle_store = @import("artillery_battle_store.zig");
 const artillery = @import("../sim/artillery.zig");
 const artillery_catalogue = @import("../domain/artillery_catalogue.zig");
 
-pub const schema_version = 92;
+pub const schema_version = 93;
 
 /// The oldest format this executable reads (rule 51). Every format from it
 /// up to `schema_version` opens through successive migrations in place:
@@ -79,8 +79,8 @@ pub const schema_version = 92;
 /// (`migrateV83ToV84`), v84 → v85 (`migrateV84ToV85`), v85 → v86
 /// (`migrateV85ToV86`), v86 → v87 (`migrateV86ToV87`), v87 → v88
 /// (`migrateV87ToV88`), v88 → v89 (`migrateV88ToV89`), v89 → v90
-/// (`migrateV89ToV90`), v90 → v91 (`migrateV90ToV91`), then v91 → v92
-/// (`migrateV91ToV92`).
+/// (`migrateV89ToV90`), v90 → v91 (`migrateV90ToV91`), v91 → v92
+/// (`migrateV91ToV92`), then v92 → v93 (`migrateV92ToV93`).
 pub const oldest_supported_schema_version = 71;
 
 /// The client's look, a store-wide setting (`setting` row `theme`; docs/tui.md
@@ -91,11 +91,43 @@ pub const Theme = enum(i64) { standard = 1, classic = 2, high_contrast = 3 };
 /// v76 → v77 migration gives every store (rule 51).
 pub const default_theme: Theme = .standard;
 
-/// Every table of schema v92: schema v91's, unchanged. Schema v92 changes
-/// rows, not tables: from v92 an NPC escalation hire's contract wants its
-/// company on the world by its conflict's `expires_day`
-/// (`politics.validateBacker`; `migrateV91ToV92`).
-const ddl: [:0]const u8 = ddl_v91;
+/// Every table of schema v93: schema v92's with `conflict` in its v93
+/// definition (`conflict_v93_ddl`).
+const ddl: [:0]const u8 = std.fmt.comptimePrint("{s}", .{replaceTableLine(ddl_v92, "conflict", conflict_v93_ddl)});
+
+/// Schema v93's `conflict` table (docs/p5d-conflict-world-design.md §C, §E
+/// "Threat emergence", §J): v92's, with `parent_conflict` after `family` and
+/// before the table's checks, and its checks and foreign key after the
+/// table's own (`conflict_v93_parent_column`,
+/// `conflict_v93_parent_constraints`). A loaded row is also checked by
+/// `politics.validate`.
+const conflict_v93_ddl: []const u8 = blk: {
+    const v92 = tableLine(ddl_v92, "conflict");
+    const at = std.mem.indexOf(u8, v92, conflict_v93_column_at).?;
+    const end = ");";
+    std.debug.assert(std.mem.endsWith(u8, v92, end));
+    break :blk v92[0..at] ++ ", " ++ conflict_v93_parent_column ++ v92[at .. v92.len - end.len] ++ conflict_v93_parent_constraints ++ end;
+};
+
+/// The text in schema v92's `conflict` that follows `family`, where v93's
+/// `parent_conflict` goes.
+const conflict_v93_column_at = ", CHECK (family <> 'offensive'";
+
+/// Schema v93's `conflict.parent_conflict`: the standing need a threat
+/// threatens, NULL on every other conflict, else an id in 1..`u32`.
+const conflict_v93_parent_column = "parent_conflict INTEGER CHECK (parent_conflict IS NULL OR (typeof(parent_conflict)='integer' AND parent_conflict BETWEEN 1 AND 4294967295))";
+
+/// Schema v93's `parent_conflict` constraints: only an offensive conflict
+/// names a parent, never itself, and the parent is a conflict of the same
+/// campaign.
+const conflict_v93_parent_constraints = ", CHECK (parent_conflict IS NULL OR (family = 'offensive' AND parent_conflict <> id)), FOREIGN KEY (cid, parent_conflict) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED";
+
+/// Every table of schema v92, frozen: schema v91's, unchanged. Schema v92
+/// changes rows, not tables: from v92 an NPC escalation hire's contract
+/// wants its company on the world by its conflict's `expires_day`
+/// (`politics.validateBacker`; `migrateV91ToV92`). `migrateV92ToV93`
+/// validates a v92 store against it. Never edited.
+const ddl_v92: [:0]const u8 = ddl_v91;
 
 /// Every table of schema v91, frozen: schema v90's with each table of
 /// `battle_v91_columns` holding its column of the opposing line's ROE
@@ -510,10 +542,11 @@ const conflict_v73_ddl =
     \\CREATE TABLE IF NOT EXISTS conflict (cid INTEGER NOT NULL, ord INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), id INTEGER NOT NULL CHECK (typeof(id)='integer' AND id BETWEEN 1 AND 4294967295), template_key TEXT NOT NULL CHECK (typeof(template_key)='text' AND length(template_key) > 0), planet_key TEXT NOT NULL CHECK (typeof(planet_key)='text' AND length(planet_key) > 0), aggressor_faction TEXT NOT NULL CHECK (typeof(aggressor_faction)='text' AND length(aggressor_faction) > 0), aggressor_personage INTEGER NOT NULL CHECK (typeof(aggressor_personage)='integer' AND aggressor_personage BETWEEN 1 AND 4294967295), defender_faction TEXT NOT NULL CHECK (typeof(defender_faction)='text' AND length(defender_faction) > 0), defender_personage INTEGER NOT NULL CHECK (typeof(defender_personage)='integer' AND defender_personage BETWEEN 1 AND 4294967295), instigator INTEGER NOT NULL CHECK (typeof(instigator)='integer' AND instigator BETWEEN 1 AND 4294967295), staging_planet_key TEXT NOT NULL CHECK (typeof(staging_planet_key)='text' AND length(staging_planet_key) > 0), opened_day INTEGER NOT NULL CHECK (typeof(opened_day)='integer' AND opened_day BETWEEN 0 AND 4294967295), discovery_day INTEGER NOT NULL CHECK (typeof(discovery_day)='integer' AND discovery_day BETWEEN 0 AND 4294967295), strike_day INTEGER NOT NULL CHECK (typeof(strike_day)='integer' AND strike_day BETWEEN 0 AND 4294967295), expires_day INTEGER NOT NULL CHECK (typeof(expires_day)='integer' AND expires_day BETWEEN 0 AND 4294967295), local_lances INTEGER NOT NULL CHECK (typeof(local_lances)='integer' AND local_lances BETWEEN 1 AND 255), local_quality TEXT NOT NULL CHECK (typeof(local_quality)='text' AND local_quality IN ('green','regular','veteran','elite')), local_lance_bv INTEGER NOT NULL CHECK (typeof(local_lance_bv)='integer' AND local_lance_bv >= 0), local_lance_tons INTEGER NOT NULL CHECK (typeof(local_lance_tons)='integer' AND local_lance_tons BETWEEN 0 AND 4294967295), strike_lances INTEGER NOT NULL CHECK (typeof(strike_lances)='integer' AND strike_lances BETWEEN 1 AND 255), strike_quality TEXT NOT NULL CHECK (typeof(strike_quality)='text' AND strike_quality IN ('green','regular','veteran','elite')), strike_lance_bv INTEGER NOT NULL CHECK (typeof(strike_lance_bv)='integer' AND strike_lance_bv >= 0), strike_lance_tons INTEGER NOT NULL CHECK (typeof(strike_lance_tons)='integer' AND strike_lance_tons BETWEEN 0 AND 4294967295), outcome TEXT CHECK (outcome IS NULL OR (typeof(outcome)='text' AND outcome IN ('aggressor_won','defender_held'))), CHECK (opened_day < discovery_day AND discovery_day < strike_day AND strike_day < expires_day), PRIMARY KEY (cid, id), UNIQUE (cid, ord), FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, aggressor_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, defender_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED, FOREIGN KEY (cid, instigator) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED);
 ;
 
-/// Every index of schema v92: schema v84's, unchanged, which are v85's to
-/// v91's too (the v88 and v89 rebuilds of `merc_company` keep
+/// Every index of schema v93: schema v84's, unchanged, which are v85's to
+/// v92's too (the v88 and v89 rebuilds of `merc_company` keep
 /// `ix_merc_company_cid`, v90 and v91 add columns in place, keeping
-/// `ix_battle_report_cid`, and v92 changes no table).
+/// `ix_battle_report_cid`, v92 changes no table, and the v93 rebuild of
+/// `conflict` keeps `ix_conflict_cid`).
 const index_ddl: [:0]const u8 = index_ddl_v84;
 
 /// Every index of schema v84, frozen: schema v83's without
@@ -1033,6 +1066,26 @@ const escalation_v92_steps = [_][:0]const u8{
     "UPDATE setting SET value = 92 WHERE key = 'schema_version'",
 };
 
+/// The columns schema v92's `conflict` has, in order; the v93 rebuild
+/// copies exactly these.
+const conflict_v92_columns = conflict_v73_columns ++ ", family";
+
+/// The schema v92 → v93 rebuild of `conflict`, one statement per entry, in
+/// order (`migrateV92ToV93`): create–copy–drop–rename, rows in stored order,
+/// so every row keeps its `ord` and id, and each gains `parent_conflict`
+/// NULL, the exact compatibility value: no v92 conflict threatens a
+/// standing need. Every other column is copied as stored. Then
+/// `ix_conflict_cid` again, and the store and every campaign at v93.
+const conflict_v93_steps = [_][:0]const u8{
+    std.fmt.comptimePrint("CREATE TABLE conflict__v93{s}", .{conflict_v93_ddl["CREATE TABLE IF NOT EXISTS conflict".len..]}),
+    "INSERT INTO conflict__v93 (" ++ conflict_v92_columns ++ ") SELECT " ++ conflict_v92_columns ++ " FROM conflict ORDER BY rowid",
+    "DROP TABLE conflict",
+    "ALTER TABLE conflict__v93 RENAME TO conflict",
+    conflict_v73_index_ddl,
+    "UPDATE campaign SET schema_version = 93",
+    "UPDATE setting SET value = 93 WHERE key = 'schema_version'",
+};
+
 /// Migration steps as one script, for the `migrations` registry.
 fn migrationScript(comptime steps: []const [:0]const u8) [:0]const u8 {
     var s: []const u8 = "";
@@ -1368,6 +1421,11 @@ pub const Store = struct {
         // loader refused, so a v91 store holding one is refused
         // (`migrateV91ToV92`); no table or value changes.
         .{ .from = 91, .to = 92, .table = "contract", .column = "", .sql = migrationScript(&escalation_v92_steps) },
+        // v92 → v93: `conflict` gains `parent_conflict`, rebuilt with every
+        // row NULL: no v92 conflict threatens a standing need
+        // (docs/p5d-conflict-world-design.md §E "Threat emergence";
+        // `migrateV92ToV93`).
+        .{ .from = 92, .to = 93, .table = "conflict", .column = "parent_conflict", .sql = migrationScript(&conflict_v93_steps) },
     };
 
     pub fn open(path: [*:0]const u8) !Store {
@@ -1485,8 +1543,9 @@ pub const Store = struct {
     /// or older the v88 source check and each of `merc_company_v89_steps`;
     /// from v89 or older the v89 source check and each of
     /// `battle_report_v90_steps`; from v90 or older the v90 source check and
-    /// each of `battle_v91_steps`; then the v91 source check and each of
-    /// `escalation_v92_steps`; from v80 or older the crew reconstruction;
+    /// each of `battle_v91_steps`; from v91 or older the v91 source check and
+    /// each of `escalation_v92_steps`; then the v92 source check and each of
+    /// `conflict_v93_steps`; from v80 or older the crew reconstruction;
     /// from v82 or older the desk reconstruction; then the foreign-key check,
     /// the current schema check, the campaign load check and COMMIT.
     fn migrationStepCount(from: u32) usize {
@@ -1511,8 +1570,9 @@ pub const Store = struct {
         const v88_part: usize = if (from <= 88) 1 + merc_company_v89_steps.len else 0;
         const v89_part: usize = if (from <= 89) 1 + battle_report_v90_steps.len else 0;
         const v90_part: usize = if (from <= 90) 1 + battle_v91_steps.len else 0;
-        const v91_part: usize = 1 + escalation_v92_steps.len;
-        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + v78_part + v79_part + v80_part + v81_part + v82_part + v83_part + v84_part + v85_part + v86_part + v87_part + v88_part + v89_part + v90_part + v91_part + 4;
+        const v91_part: usize = if (from <= 91) 1 + escalation_v92_steps.len else 0;
+        const v92_part: usize = 1 + conflict_v93_steps.len;
+        return v71_part + v72_part + v73_part + v74_part + v75_part + v76_part + v77_part + v78_part + v79_part + v80_part + v81_part + v82_part + v83_part + v84_part + v85_part + v86_part + v87_part + v88_part + v89_part + v90_part + v91_part + v92_part + 4;
     }
 
     /// The migration chain (rule 51; docs/p5d-conflict-world-design.md §J):
@@ -1524,17 +1584,18 @@ pub const Store = struct {
     /// `migrateV79ToV80`, `migrateV80ToV81`, `migrateV81ToV82`,
     /// `migrateV82ToV83`, `migrateV83ToV84`, `migrateV84ToV85`,
     /// `migrateV85ToV86`, `migrateV86ToV87`, `migrateV87ToV88`,
-    /// `migrateV88ToV89`, `migrateV89ToV90`, `migrateV90ToV91` and
-    /// `migrateV91ToV92`; a v72 store the last twenty; a v73 store the last
-    /// nineteen; a v74 store the last eighteen; a v75 store the last
-    /// seventeen; a v76 store the last sixteen; a v77 store the last
-    /// fifteen; a v78 store the last fourteen; a v79 store the last
-    /// thirteen; a v80 store the last twelve; a v81 store the last eleven; a
-    /// v82 store the last ten; a v83 store the last nine; a v84 store the
-    /// last eight; a v85 store the last seven; a v86 store the last six; a
-    /// v87 store the last five; a v88 store the last four; a v89 store the
-    /// last three; a v90 store the last two; a v91 store only
-    /// `migrateV91ToV92`. From v80 or older the v80 →
+    /// `migrateV88ToV89`, `migrateV89ToV90`, `migrateV90ToV91`,
+    /// `migrateV91ToV92` and `migrateV92ToV93`; a v72 store the last
+    /// twenty-one; a v73 store the last twenty; a v74 store the last
+    /// nineteen; a v75 store the last eighteen; a v76 store the last
+    /// seventeen; a v77 store the last sixteen; a v78 store the last
+    /// fifteen; a v79 store the last fourteen; a v80 store the last
+    /// thirteen; a v81 store the last twelve; a v82 store the last eleven; a
+    /// v83 store the last ten; a v84 store the last nine; a v85 store the
+    /// last eight; a v86 store the last seven; a v87 store the last six; a
+    /// v88 store the last five; a v89 store the last four; a v90 store the
+    /// last three; a v91 store the last two; a v92 store only
+    /// `migrateV92ToV93`. From v80 or older the v80 →
     /// v81 crew reconstruction (`reconstructV81CrewsAll`) follows the last of
     /// them, and from v82 or older the v82 → v83 desk reconstruction
     /// (`reconstructV83DesksAll`) follows it. Each
@@ -1575,7 +1636,8 @@ pub const Store = struct {
         if (from <= 88) try migrateV88ToV89(db, &fault);
         if (from <= 89) try migrateV89ToV90(db, &fault);
         if (from <= 90) try migrateV90ToV91(db, &fault);
-        try migrateV91ToV92(db, &fault);
+        if (from <= 91) try migrateV91ToV92(db, &fault);
+        try migrateV92ToV93(db, &fault);
         if (from <= 80) try reconstructV81CrewsAll(db, &fault);
         if (from <= 82) try reconstructV83DesksAll(db, &fault);
         try fault.before();
@@ -2325,6 +2387,36 @@ pub const Store = struct {
             if (!try off_strike.next() or off_strike.int(0) != 0) return error.CorruptStore;
         }
         for (escalation_v92_steps) |step| {
+            try fault.before();
+            try db.exec(step);
+        }
+    }
+
+    /// Schema v92 → v93, inside `migrate`'s transaction
+    /// (docs/p5d-conflict-world-design.md §E "Threat emergence", decision
+    /// Q1). Schema v93 differs from v92 only in `conflict`, which gains
+    /// `parent_conflict` (`conflict_v93_ddl`). The source check: the store
+    /// holds every v92 table and column (`ddl_v92`) and every v92 index
+    /// (`index_ddl_v84`), its `conflict` holds exactly the v92 columns, and
+    /// every campaign is at v92; otherwise `CorruptStore`. Then
+    /// `conflict_v93_steps`. The reconstruction: no v92 conflict threatens a
+    /// standing need, so every row gains `parent_conflict` NULL (`.none`).
+    /// It reads no seed and draws no RNG; no other value, ID, counter or RNG
+    /// stream changes, so a migrated campaign loads and plays on as an
+    /// ordinary v93 campaign.
+    fn migrateV92ToV93(db: sqlite.Db, fault: *Fault) !void {
+        try fault.before();
+        try validateSchema(db, ddl_v92);
+        try validateIndexes(db, index_ddl_v84);
+        {
+            const shape = try db.prepare("SELECT (SELECT count(*) FROM pragma_table_info('conflict')), (SELECT count(*) FROM pragma_table_info('conflict') WHERE name = 'parent_conflict')");
+            defer shape.finalize();
+            if (!try shape.next()) return error.CorruptStore;
+            const v92_count = comptime std.mem.count(u8, conflict_v92_columns, ",") + 1;
+            if (shape.int(0) != v92_count or shape.int(1) != 0) return error.CorruptStore;
+        }
+        try requireCampaignsAt(db, 92);
+        for (conflict_v93_steps) |step| {
             try fault.before();
             try db.exec(step);
         }
@@ -4199,7 +4291,7 @@ pub const Store = struct {
 
     // World conflicts (docs/p5d-conflict-world-design.md §C, §J).
     fn saveConflicts(self: Store, gs: *GameState, cid: i64) !void {
-        const st = try self.db.prepare("INSERT INTO conflict VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)");
+        const st = try self.db.prepare("INSERT INTO conflict VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)");
         defer st.finalize();
         for (gs.conflicts.values(), 0..) |c, ord| {
             const strike = c.strike_force;
@@ -4229,6 +4321,7 @@ pub const Store = struct {
                 if (strike) |f| @as(?i64, f.lance_tons) else null,
                 if (c.outcome) |o| @as(?[]const u8, @tagName(o)) else null,
                 @tagName(c.family),
+                if (c.parent_conflict == .none) null else @as(?i64, @intFromEnum(c.parent_conflict)),
             });
             try st.run();
         }
@@ -4241,21 +4334,22 @@ pub const Store = struct {
     /// 47). The aggressor side's columns are each NULL or of their type,
     /// and its parts are present or absent together: the aggressor's
     /// faction and personage, and the strike force's four columns.
+    /// `parent_conflict` is NULL (`.none`) or a nonzero id.
     /// `politics.validate` then checks the family's shape, id order,
-    /// references, the timeline, staging, status and caps.
+    /// references, the timeline, staging, status, caps and a threat's link.
     fn loadConflicts(self: Store, gs: *GameState, cid: i64) !void {
         const alloc = gs.allocator();
         const st = try self.db.prepare(
             \\SELECT id, template_key, planet_key, aggressor_faction, aggressor_personage, defender_faction, defender_personage, instigator, staging_planet_key,
             \\  opened_day, discovery_day, strike_day, expires_day,
-            \\  local_lances, local_quality, local_lance_bv, local_lance_tons, strike_lances, strike_quality, strike_lance_bv, strike_lance_tons, outcome, family,
+            \\  local_lances, local_quality, local_lance_bv, local_lance_tons, strike_lances, strike_quality, strike_lance_bv, strike_lance_tons, outcome, family, parent_conflict,
             \\  typeof(ord)='integer' AND typeof(id)='integer' AND typeof(template_key)='text' AND typeof(planet_key)='text'
             \\  AND typeof(aggressor_faction) IN ('text','null') AND typeof(aggressor_personage) IN ('integer','null') AND typeof(defender_faction)='text'
             \\  AND typeof(defender_personage)='integer' AND typeof(instigator)='integer' AND typeof(staging_planet_key) IN ('text','null')
             \\  AND typeof(opened_day)='integer' AND typeof(discovery_day)='integer' AND typeof(strike_day) IN ('integer','null') AND typeof(expires_day) IN ('integer','null')
             \\  AND typeof(local_lances)='integer' AND typeof(local_quality)='text' AND typeof(local_lance_bv)='integer' AND typeof(local_lance_tons)='integer'
             \\  AND typeof(strike_lances) IN ('integer','null') AND typeof(strike_quality) IN ('text','null') AND typeof(strike_lance_bv) IN ('integer','null') AND typeof(strike_lance_tons) IN ('integer','null')
-            \\  AND typeof(outcome) IN ('text','null') AND typeof(family)='text'
+            \\  AND typeof(outcome) IN ('text','null') AND typeof(family)='text' AND typeof(parent_conflict) IN ('integer','null')
             \\  AND (aggressor_faction IS NULL) = (aggressor_personage IS NULL)
             \\  AND (strike_lances IS NULL) = (strike_quality IS NULL) AND (strike_lances IS NULL) = (strike_lance_bv IS NULL) AND (strike_lances IS NULL) = (strike_lance_tons IS NULL),
             \\  ord
@@ -4264,8 +4358,8 @@ pub const Store = struct {
         defer st.finalize();
         try st.bindAll(.{cid});
         while (try st.next()) {
-            if (st.int(23) != 1) return error.CorruptSave;
-            if (st.int(24) != @as(i64, @intCast(gs.conflicts.count()))) return error.CorruptSave;
+            if (st.int(24) != 1) return error.CorruptSave;
+            if (st.int(25) != @as(i64, @intCast(gs.conflicts.count()))) return error.CorruptSave;
             const c: conflict_mod.Conflict = .{
                 .id = try toId(types.ConflictId, st.int(0)),
                 .family = std.meta.stringToEnum(conflict_mod.Family, try st.text(22, alloc)) orelse return error.CorruptSave,
@@ -4282,6 +4376,7 @@ pub const Store = struct {
                 .local_force = try conflictForce(st, 13, alloc),
                 .strike_force = if (st.isNull(17)) null else try conflictForce(st, 17, alloc),
                 .outcome = if (st.isNull(21)) null else std.meta.stringToEnum(conflict_mod.Outcome, try st.text(21, alloc)) orelse return error.CorruptSave,
+                .parent_conflict = if (st.isNull(23)) .none else if (st.int(23) == 0) return error.CorruptSave else try toId(types.ConflictId, st.int(23)),
             };
             const gop = try gs.conflicts.getOrPut(alloc, c.id);
             if (gop.found_existing) return error.CorruptSave;
@@ -8720,8 +8815,8 @@ test "a played current campaign round trips and its downgraded store is refused 
     try expectCurrentRoundTripForTest(s1, &gs);
     try raw.exec("UPDATE setting SET value = 36 WHERE key = 'schema_version'");
     defer raw.close();
-    try std.testing.expectEqual(@as(u64, 3116343514554059401), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 18167274369880349152), hash_before);
+    try std.testing.expectEqual(@as(u64, 14296522603836725084), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 11504531201101651432), hash_before);
     try expectStoreRefusedUnchanged(raw, error.StoreOlderThanGame);
 }
 
@@ -9309,15 +9404,19 @@ test "golden master: a played year hashes to its pinned value, and a save of it 
     // force or a company on station for the other side, every draw on
     // `.rivals` (§7 "NPC engagements"): its units' damage and losses, the
     // house rosters and the wrecks dispersed to the black market are in the
-    // digest, and no report, log line or ledger row records them.
+    // digest, and no report, log line or ledger row records them. Every
+    // conflict's digest holds its `parent_conflict` (schema v93); the year
+    // holds no garrison, so no threat to a standing need emerges and every
+    // parent is none (docs/p5d-conflict-world-design.md decision Q1).
     for (gs.battle_reports.kept.items) |r| try std.testing.expectEqual(types.MercCompanyId.none, r.opposing_company);
+    for (gs.conflicts.values()) |c| try std.testing.expectEqual(types.ConflictId.none, c.parent_conflict);
     var npc_battles: u32 = 0;
     for (gs.contracts.values()) |*c| {
         if (!gs.contractOwnedByPlayer(c)) npc_battles += c.battles_fought;
     }
     try std.testing.expect(npc_battles > 0); // the year's hires fought
-    try std.testing.expectEqual(@as(u64, 3116343514554059401), digest.nonArtilleryReferenceHash(&gs));
-    try std.testing.expectEqual(@as(u64, 18167274369880349152), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 14296522603836725084), digest.nonArtilleryReferenceHash(&gs));
+    try std.testing.expectEqual(@as(u64, 11504531201101651432), digest.stateHash(&gs));
 
     const store = try Store.open(":memory:");
     defer store.close();
@@ -15008,7 +15107,7 @@ test "a store or a campaign at format 70 is refused before any change, relations
     defer gs.deinit();
     _ = try @import("../sim/commands.zig").execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     try std.testing.expect(gs.personage_relations.items.len > 0);
-    try std.testing.expectEqual(@as(i64, 92), schema_version);
+    try std.testing.expectEqual(@as(i64, 93), schema_version);
     const raw = try sqlite.Db.open(":memory:");
     defer raw.close();
     var store = try Store.fromDb(raw);
@@ -15596,6 +15695,7 @@ test "threatened, open and resolved conflicts and their counter survive save and
     try expectChangeMovesDigestForTest(&gs, hash, &standing.strike_force, standing.local_force);
     try expectChangeMovesDigestForTest(&gs, hash, &c.outcome, if (c.outcome == null) .aggressor_won else null);
     try expectChangeMovesDigestForTest(&gs, hash, &standing.outcome, if (standing.outcome == null) .stood_down else null);
+    try expectChangeMovesDigestForTest(&gs, hash, &c.parent_conflict, standing.id);
     try expectChangeMovesDigestForTest(&gs, hash, &gs.next_conflict_id, gs.next_conflict_id + 1);
     // Each offer's backer fields move it too.
     const offer = for (gs.contract_offers.items) |*v| {
@@ -15635,7 +15735,7 @@ const conflict_sql = struct {
     const resolved = "(SELECT MIN(ord) FROM conflict WHERE family = 'offensive' AND outcome IS NOT NULL)";
     /// A conflict whose template puts the instigator on the aggressor's side.
     const aggressor_side = "(SELECT MIN(ord) FROM conflict WHERE family = 'offensive' AND template_key <> 'secession_revolt')";
-    const columns_after_id = "template_key, planet_key, aggressor_faction, aggressor_personage, defender_faction, defender_personage, instigator, staging_planet_key, opened_day, discovery_day, strike_day, expires_day, local_lances, local_quality, local_lance_bv, local_lance_tons, strike_lances, strike_quality, strike_lance_bv, strike_lance_tons, outcome, family";
+    const columns_after_id = "template_key, planet_key, aggressor_faction, aggressor_personage, defender_faction, defender_personage, instigator, staging_planet_key, opened_day, discovery_day, strike_day, expires_day, local_lances, local_quality, local_lance_bv, local_lance_tons, strike_lances, strike_quality, strike_lance_bv, strike_lance_tons, outcome, family, parent_conflict";
     const counter_past_max = "UPDATE meta SET value = (SELECT MAX(id) + 1 FROM conflict) WHERE key = 'next_conflict_id'";
     /// The first offer a standing need backs, and the first an offensive
     /// conflict backs.
@@ -16035,6 +16135,17 @@ fn v71CampaignForTest(gs: *GameState, year: u16) !void {
 /// A campaign as schema v72 held one: a 3025 start with its data
 /// personages, saved at day 20, before any month start, so it has no
 /// conflict and `next_conflict_id` 1.
+/// The first offer on the board whose world no threat can choose
+/// (`politics.threatenableForTest`): a format before schema v93 holds no
+/// threat to a standing need, so a fixture of one keeps a garrison only
+/// where none may emerge.
+fn firstQuietOfferForTest(gs: *GameState) !types.ContractId {
+    for (gs.contract_offers.items) |o| {
+        if (!try politics.threatenableForTest(gs, o.conflict_id)) return o.id;
+    }
+    return error.TestNoQuietOffer;
+}
+
 fn v72CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
@@ -16057,7 +16168,7 @@ fn v73CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
-    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } });
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = try firstQuietOfferForTest(gs), .company = co } });
     while (gs.clock.date.month == 1 or gs.clock.date.day < 5) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
@@ -16119,7 +16230,7 @@ fn v75CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
-    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } });
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = try firstQuietOfferForTest(gs), .company = co } });
     while (gs.clock.date.month == 1 or gs.clock.date.day < 5) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
@@ -16144,7 +16255,7 @@ fn v74CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
-    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } });
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = try firstQuietOfferForTest(gs), .company = co } });
     while (gs.clock.date.month == 1 or gs.clock.date.day < 5) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
@@ -16168,7 +16279,7 @@ fn v76CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
-    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } });
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = try firstQuietOfferForTest(gs), .company = co } });
     while (gs.clock.date.month == 1 or gs.clock.date.day < 5) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
@@ -16238,11 +16349,29 @@ fn stripNpcContractsForTest(gs: *GameState) void {
     };
 }
 
+/// Rewrite a current store holding no threat to a standing need into the
+/// genuine v92 format: `conflict` rebuilt as the frozen v92 DDL defines it
+/// (`ddl_v92`), rows in stored order, every v92 column copied and
+/// `parent_conflict` dropped, and version 92 on the store and every
+/// campaign.
+fn downgradeToV92ForTest(db: sqlite.Db) !void {
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(db, "SELECT count(*) FROM conflict WHERE parent_conflict IS NOT NULL"));
+    try db.exec("PRAGMA foreign_keys = OFF");
+    defer db.exec("PRAGMA foreign_keys = ON") catch {}; // best-effort: test fixture cleanup.
+    try db.exec("BEGIN");
+    try db.exec(comptime std.fmt.comptimePrint("CREATE TABLE conflict__v92{s}", .{tableLine(ddl_v92, "conflict")["CREATE TABLE IF NOT EXISTS conflict".len..]}));
+    try db.exec("INSERT INTO conflict__v92 (" ++ conflict_v92_columns ++ ") SELECT " ++ conflict_v92_columns ++ " FROM conflict ORDER BY rowid");
+    try db.exec("DROP TABLE conflict; ALTER TABLE conflict__v92 RENAME TO conflict; " ++ conflict_v73_index_ddl);
+    try db.exec("UPDATE campaign SET schema_version = 92; UPDATE setting SET value = 92 WHERE key = 'schema_version'; COMMIT");
+}
+
 /// Rewrite a current store holding no escalation hire, every position
 /// backed by a conflict wanting its company there by the strike day, into
-/// the genuine v91 format: its tables as they stand (v92's are v91's) at
-/// version 91 on the store and every campaign.
+/// the genuine v91 format: the v92 format (`downgradeToV92ForTest`), its
+/// tables as they stand (v92's are v91's), at version 91 on the store and
+/// every campaign.
 fn downgradeToV91ForTest(db: sqlite.Db) !void {
+    try downgradeToV92ForTest(db);
     try std.testing.expectEqual(@as(i64, 0), try countForTest(db, "SELECT count(*) FROM contract c JOIN conflict k ON k.cid = c.cid AND k.id = c.conflict_id WHERE c.on_station_by IS NOT k.strike_day"));
     try db.exec("BEGIN; UPDATE campaign SET schema_version = 91; UPDATE setting SET value = 91 WHERE key = 'schema_version'; COMMIT");
 }
@@ -16693,7 +16822,8 @@ fn downgradeToV71ForTest(db: sqlite.Db) !void {
 /// but `contract` and `conflict`), leaving out only the version marks a
 /// migration moves (`campaign`'s `schema_version` and the
 /// `schema_version` setting), the `battle_report` columns v90 adds
-/// (`battle_report_v90_met_columns`), the settings and counters it adds or advances
+/// (`battle_report_v90_met_columns`), the v91 columns (`battle_v91_columns`)
+/// and `conflict.parent_conflict` v93 adds, the settings and counters it adds or advances
 /// (the `theme` setting, from before v83 `next_hq_id` and `next_person_id`,
 /// from before v79 `next_unit_id` and `next_force_id`, from before v75
 /// `next_news_id`, and from before v73 `next_conflict_id`), and the unit
@@ -16748,6 +16878,7 @@ fn sourceRowsFingerprintForTest(db: sqlite.Db, comptime personage_columns: []con
             if (std.mem.eql(u8, table, "campaign") and std.mem.eql(u8, name, "schema_version")) continue;
             if (std.mem.eql(u8, table, "battle_report") and isV90ReportColumnForTest(name)) continue;
             if (isV91ColumnForTest(table, name)) continue;
+            if (isV93ColumnForTest(table, name)) continue;
             if (count > 0) try writer.writeAll(",");
             // The seats of a merc company's units are v81's crews.
             const crew_seat = from >= 79 and from < 81 and std.mem.eql(u8, table, "unit") and (std.mem.eql(u8, name, "pilot") or std.mem.eql(u8, name, "tech"));
@@ -16831,6 +16962,11 @@ fn isV91ColumnForTest(table: []const u8, name: []const u8) bool {
         if (std.mem.eql(u8, table, added.table) and std.mem.eql(u8, name, comptime battleV91ColumnName(added))) return true;
     }
     return false;
+}
+
+/// `name` is the column schema v93 adds to `table` (`conflict.parent_conflict`).
+fn isV93ColumnForTest(table: []const u8, name: []const u8) bool {
+    return std.mem.eql(u8, table, "conflict") and std.mem.eql(u8, name, "parent_conflict");
 }
 
 /// Hash each of `columns` (a comma list) of every `table` row, typed and
@@ -17119,7 +17255,7 @@ fn expectMigratedFixtureForTest(gs: *GameState, comptime from: u32) !void {
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a v71 store reaches v92 through every migration, keeping every row, and its campaign plays on identically" {
+test "a v71 store reaches v93 through every migration, keeping every row, and its campaign plays on identically" {
     for ([_]u16{ 3020, personage_data_for_test.reference_year }) |year| {
         errdefer std.debug.print("v71 fixture from a {d} start\n", .{year});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 72101 });
@@ -17129,28 +17265,28 @@ test "a v71 store reaches v92 through every migration, keeping every row, and it
     }
 }
 
-test "a v72 store reaches v92 with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v72 store reaches v93 with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73101 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 72);
 }
 
-test "a v73 store reaches v92 with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
+test "a v73 store reaches v93 with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74101 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 73);
 }
 
-test "a v74 store reaches v92 with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v74 store reaches v93 with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75101 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 74);
 }
 
-test "a v75 store reaches v92 with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
+test "a v75 store reaches v93 with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76101 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -17173,14 +17309,14 @@ test "a v75 store reaches v92 with each company on its compatibility base, a Per
     try expectMigratedFixtureForTest(&gs, 75);
 }
 
-test "a v76 store reaches v92 with the standard theme, keeping every row, and its campaign plays on identically" {
+test "a v76 store reaches v93 with the standard theme, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 76);
 }
 
-test "a v77 store reaches v92 with the owner tables created, keeping every row, and its campaign plays on identically" {
+test "a v77 store reaches v93 with the owner tables created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -17210,14 +17346,14 @@ fn v78CampaignForTest(gs: *GameState) !void {
     stripNpcBoardsForTest(gs);
 }
 
-test "a v78 store reaches v92 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
+test "a v78 store reaches v93 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 78);
 }
 
-test "a v79 store reaches v92 with the person owner table created, keeping every row, and its campaign plays on identically" {
+test "a v79 store reaches v93 with the person owner table created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 80101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -17225,7 +17361,7 @@ test "a v79 store reaches v92 with the person owner table created, keeping every
     try expectMigratedFixtureForTest(&gs, 79);
 }
 
-test "a v80 store reaches v92 with every undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
+test "a v80 store reaches v93 with every undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
     const rivals = @import("../sim/rivals.zig");
     const personnel = @import("../sim/personnel.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 81101 });
@@ -17294,7 +17430,7 @@ test "schema v81's crew reconstruction fills only its frozen roles and hires no 
     try std.testing.expect(astech_rows > 0);
 }
 
-test "a malformed or mixed-version v80 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v80 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 81104 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -17307,7 +17443,7 @@ test "a malformed or mixed-version v80 store, and stores outside v71..v92, are r
         .{ .name = "a v80 store holding a v79 campaign", .sql = "UPDATE campaign SET schema_version = 79", .expected = error.CorruptStore },
         .{ .name = "a v80 store holding a v81 campaign", .sql = "UPDATE campaign SET schema_version = 81", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v80 refusal case: {s}\n", .{case.name});
@@ -17330,14 +17466,14 @@ fn v81CampaignForTest(gs: *GameState) !void {
     try std.testing.expect((try crewV81(gs, arena.allocator())).hires.len > 0);
 }
 
-test "a v81 store reaches v92 with the HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
+test "a v81 store reaches v93 with the HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 82101 });
     defer gs.deinit();
     try v81CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 81);
 }
 
-test "a malformed or mixed-version v81 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v81 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 82104 });
     defer gs.deinit();
     try v81CampaignForTest(&gs);
@@ -17351,7 +17487,7 @@ test "a malformed or mixed-version v81 store, and stores outside v71..v92, are r
         .{ .name = "a v81 store holding a v80 campaign", .sql = "UPDATE campaign SET schema_version = 80", .expected = error.CorruptStore },
         .{ .name = "a v81 store holding a v82 campaign", .sql = "UPDATE campaign SET schema_version = 82", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v81 refusal case: {s}\n", .{case.name});
@@ -17364,7 +17500,7 @@ test "a malformed or mixed-version v81 store, and stores outside v71..v92, are r
     }
 }
 
-test "a v82 store reaches v92 with every merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
+test "a v82 store reaches v93 with every merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D6; rule 51. A v82 campaign
     // holds the companies' crews and no NPC HQ (`v81CampaignForTest` has a
     // dissolved company and a bought hull).
@@ -17525,7 +17661,7 @@ test "a v82 company ready after its founding day keeps its ready day at v83 unde
     try expectCurrentRoundTripForTest(store, &loaded);
 }
 
-test "a malformed or mixed-version v82 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v82 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 83104 });
     defer gs.deinit();
     try v81CampaignForTest(&gs);
@@ -17549,7 +17685,7 @@ test "a malformed or mixed-version v82 store, and stores outside v71..v92, are r
         .{ .name = "a v82 store holding a v81 campaign", .sql = "UPDATE campaign SET schema_version = 81", .expected = error.CorruptStore },
         .{ .name = "a v82 store holding a v83 campaign", .sql = "UPDATE campaign SET schema_version = 83", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v82 refusal case: {s}\n", .{case.name});
@@ -17570,7 +17706,7 @@ fn v83CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
     const co = (try commands.execute(gs, .{ .new_company = "Alpha" })).created_force;
-    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = gs.contract_offers.items[0].id, .company = co } });
+    _ = try commands.execute(gs, .{ .accept_contract = .{ .offer = try firstQuietOfferForTest(gs), .company = co } });
     while (gs.clock.date.month == 1 or gs.clock.date.day < 5) {
         try @import("../sim/tick.zig").clearHolds(gs);
         _ = try commands.execute(gs, .{ .advance_days = 1 });
@@ -17603,7 +17739,7 @@ fn v83ArrivalsForTest(gs: *GameState) ![2][2]i64 {
     return error.TestUnexpectedResult;
 }
 
-test "a v83 store reaches v92 with every arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
+test "a v83 store reaches v93 with every arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D7; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 84101 });
@@ -17675,7 +17811,7 @@ test "a v83 store reaches v92 with every arrival dropped and each hull it named 
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v83 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v83 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 84104 });
     defer gs.deinit();
     try v83CampaignForTest(&gs);
@@ -17698,7 +17834,7 @@ test "a malformed or mixed-version v83 store, and stores outside v71..v92, are r
         .{ .name = "a v83 store holding a v82 campaign", .sql = "UPDATE campaign SET schema_version = 82", .expected = error.CorruptStore },
         .{ .name = "a v83 store holding a v84 campaign", .sql = "UPDATE campaign SET schema_version = 84", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v83 refusal case: {s}\n", .{case.name});
@@ -17802,7 +17938,7 @@ fn npcBayWorkedForTest(gs: *GameState, wreck: types.UnitId) bool {
     return false;
 }
 
-test "a v84 store reaches v92 with every row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
+test "a v84 store reaches v93 with every row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
     // docs/p5d-conflict-world-design.md R8; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 85101 });
@@ -17859,7 +17995,7 @@ test "a v84 store reaches v92 with every row unchanged, and its campaign plays o
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v84 store, a v84 store holding stock or a bay job at a merc company's HQ or a bay job on its unit, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v84 store, a v84 store holding stock or a bay job at a merc company's HQ or a bay job on its unit, and stores outside v71..v93, are refused unchanged" {
     // The v84 loader refused merc HQ stock and NPC bay jobs, which v85's
     // loader accepts at a base, so the migration refuses them first (rule 51).
     var gs = GameState.init(std.testing.allocator, .{ .seed = 85104 });
@@ -17879,7 +18015,7 @@ test "a malformed or mixed-version v84 store, a v84 store holding stock or a bay
         .{ .name = "a v84 fabrication at a base HQ", .sql = try std.fmt.bufPrintZ(&sql[1], "INSERT INTO bay_job VALUES ((SELECT id FROM campaign), (SELECT COALESCE(max(ord) + 1, 0) FROM bay_job), {d}, 'fabrication', NULL, 'comp_arm_l', 1, 0, NULL, NULL, 0, NULL)", .{owner_hq}), .expected = error.CorruptStore },
         .{ .name = "a v84 player bay's depot job on a merc company's unit", .sql = try std.fmt.bufPrintZ(&sql[2], "INSERT INTO bay_job VALUES ((SELECT id FROM campaign), (SELECT COALESCE(max(ord) + 1, 0) FROM bay_job), {d}, 'depot_repair', {d}, '', 1, 0, NULL, NULL, 0, NULL)", .{ seat, @intFromEnum(wreck) }), .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v84 refusal case: {s}\n", .{case.name});
@@ -18044,7 +18180,7 @@ fn npcOrdersForTest(gs: *GameState, company: types.MercCompanyId) struct { place
     return .{ .placed = placed, .delivered = delivered };
 }
 
-test "a v85 store reaches v92 with every row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
+test "a v85 store reaches v93 with every row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
     // docs/p5d-conflict-world-design.md R9b; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 86101 });
@@ -18103,7 +18239,7 @@ test "a v85 store reaches v92 with every row unchanged, and its campaign plays o
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v85 store, a v85 store holding a part order to a merc company's HQ, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v85 store, a v85 store holding a part order to a merc company's HQ, and stores outside v71..v93, are refused unchanged" {
     // The v85 loader refused a part order naming a merc company's HQ, which
     // v86's loader accepts at a base, so the migration refuses it first
     // (rule 51).
@@ -18121,7 +18257,7 @@ test "a malformed or mixed-version v85 store, a v85 store holding a part order t
         .{ .name = "a v85 store holding a v86 campaign", .sql = "UPDATE campaign SET schema_version = 86", .expected = error.CorruptStore },
         .{ .name = "a v85 part order to a merc company's base HQ", .sql = try std.fmt.bufPrintZ(&sql[0], "INSERT INTO part_order VALUES ((SELECT id FROM campaign), (SELECT COALESCE(max(ord) + 1, 0) FROM part_order), 'mlas', 1, 'hq', {d}, 0, 5, 1, 'in_transit')", .{owner_hq}), .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v85 refusal case: {s}\n", .{case.name});
@@ -18173,7 +18309,7 @@ fn npcPartOrdersForTest(gs: *const GameState) usize {
     return n;
 }
 
-test "a v86 store reaches v92 with every row unchanged, and its campaign plays on identically, its preparing conflicts hiring merc companies the next day" {
+test "a v86 store reaches v93 with every row unchanged, and its campaign plays on identically, its preparing conflicts hiring merc companies the next day" {
     // docs/p5d-conflict-world-design.md R11b; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87101 });
@@ -18235,7 +18371,7 @@ test "a v86 store reaches v92 with every row unchanged, and its campaign plays o
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v86 store, a v86 store holding an offer or contract on a merc company's force, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v86 store, a v86 store holding an offer or contract on a merc company's force, and stores outside v71..v93, are refused unchanged" {
     // The v86 loader refused a contract or offer naming a merc company's
     // force, which v87's loader accepts as its hire, so the migration
     // refuses it first (rule 51).
@@ -18254,7 +18390,7 @@ test "a malformed or mixed-version v86 store, a v86 store holding an offer or co
         .{ .name = "a v86 offer on a merc company's force", .sql = try std.fmt.bufPrintZ(&sql[0], "UPDATE contract SET company = {d} WHERE is_offer = 1 AND ord = (SELECT MIN(ord) FROM contract WHERE is_offer = 1)", .{force}), .expected = error.CorruptStore },
         .{ .name = "a v86 completed contract on a merc company's force", .sql = try std.fmt.bufPrintZ(&sql[1], "UPDATE contract SET is_offer = 0, status = 'completed', company = {d}, ord = (SELECT COALESCE(MAX(ord) + 1, 0) FROM contract WHERE is_offer = 0) WHERE is_offer = 1 AND ord = (SELECT MIN(ord) FROM contract WHERE is_offer = 1)", .{force}), .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v86 refusal case: {s}\n", .{case.name});
@@ -18299,7 +18435,7 @@ fn v87UnderstrengthForTest(gs: *const GameState) [2][2]i64 {
     };
 }
 
-test "a v87 store with understrength records held and not reaches v92 without them, every other row unchanged, and its campaign plays on identically through its next payday's bills" {
+test "a v87 store with understrength records held and not reaches v93 without them, every other row unchanged, and its campaign plays on identically through its next payday's bills" {
     // docs/p5d-conflict-world-design.md R12, decision P6; rule 51: the
     // dropped record has no reconstruction, its compatibility value its
     // absence.
@@ -18363,7 +18499,7 @@ test "a v87 store with understrength records held and not reaches v92 without th
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v87 store, a v87 understrength record negative, non-integer or after its campaign's day, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v87 store, a v87 understrength record negative, non-integer or after its campaign's day, and stores outside v71..v93, are refused unchanged" {
     // The v87 loader refused an understrength day it could not hold, so the
     // migration refuses it before dropping the column (rule 51).
     var gs = GameState.init(std.testing.allocator, .{ .seed = 88104 });
@@ -18383,7 +18519,7 @@ test "a malformed or mixed-version v87 store, a v87 understrength record negativ
         .{ .name = "a v87 fractional understrength day", .sql = "PRAGMA ignore_check_constraints=ON; UPDATE merc_company SET understrength_since = 0.5 WHERE ord = 0; PRAGMA ignore_check_constraints=OFF", .expected = error.CorruptStore },
         .{ .name = "a v87 understrength day after its campaign's", .sql = "UPDATE merc_company SET understrength_since = (SELECT day + 1 FROM campaign WHERE id = merc_company.cid) WHERE ord = 0", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v87 refusal case: {s}\n", .{case.name});
@@ -18412,7 +18548,7 @@ fn v88CampaignForTest(gs: *GameState) !void {
     for (gs.merc_companies.values()) |company| if (company.band_since_day != company.founded_day) return error.TestUnexpectedResult;
 }
 
-test "a v88 store reaches v92 with each company's band day its founding day, a replacement's not day 0, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
+test "a v88 store reaches v93 with each company's band day its founding day, a replacement's not day 0, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
     // docs/p5d-conflict-world-design.md R13, decision R13-D6; rule 51: no
     // company changed band before v89, so the reconstruction is exact.
     const commands = @import("../sim/commands.zig");
@@ -18474,7 +18610,7 @@ test "a v88 store reaches v92 with each company's band day its founding day, a r
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v88 store, a v88 founding day negative, non-integer or after its campaign's day, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v88 store, a v88 founding day negative, non-integer or after its campaign's day, and stores outside v71..v93, are refused unchanged" {
     // A band day reconstructed from such a founding day could be no valid
     // v89 row, so the migration refuses it before rebuilding (rule 51).
     var gs = GameState.init(std.testing.allocator, .{ .seed = 89104 });
@@ -18493,7 +18629,7 @@ test "a malformed or mixed-version v88 store, a v88 founding day negative, non-i
         .{ .name = "a v88 fractional founding day", .sql = "UPDATE merc_company SET founded_day = 0.5 WHERE ord = 0", .expected = error.CorruptStore },
         .{ .name = "a v88 founding day after its campaign's", .sql = "UPDATE merc_company SET founded_day = (SELECT day + 1 FROM campaign WHERE id = merc_company.cid) WHERE ord = 0", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v88 refusal case: {s}\n", .{case.name});
@@ -18550,7 +18686,7 @@ fn reportTableSqlForTest(db: sqlite.Db, alloc: std.mem.Allocator) ![]const u8 {
     return st.text(0, alloc);
 }
 
-test "a v89 store holding battle reports reaches v92 with each report meeting no company and no rival, the table as a new store defines it, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
+test "a v89 store holding battle reports reaches v93 with each report meeting no company and no rival, the table as a new store defines it, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
     // ARCHITECTURE.md §7 "Who the enemy is"; rule 51: a v89 report
     // recorded no opposing company, so the compatibility value is exact.
     const commands = @import("../sim/commands.zig");
@@ -18621,7 +18757,7 @@ test "a v89 store holding battle reports reaches v92 with each report meeting no
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v89 store, a v89 store already holding a v90 report column, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v89 store, a v89 store already holding a v90 report column, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 89104 });
     defer gs.deinit();
     try v89CampaignForTest(&gs);
@@ -18635,7 +18771,7 @@ test "a malformed or mixed-version v89 store, a v89 store already holding a v90 
         .{ .name = "a v89 store holding a v88 campaign", .sql = "UPDATE campaign SET schema_version = 88", .expected = error.CorruptStore },
         .{ .name = "a v89 store holding a v90 campaign", .sql = "UPDATE campaign SET schema_version = 90", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v89 refusal case: {s}\n", .{case.name});
@@ -18736,7 +18872,7 @@ fn tableSqlForTest(db: sqlite.Db, table: []const u8, alloc: std.mem.Allocator) !
     return st.text(0, alloc);
 }
 
-test "a v90 store holding a report met by a merc company, one met by none and a battle in progress against a company now holding reaches v92 with every opposing line at standard, the tables as a new store defines them, every other row unchanged, and its campaign finishes the battle at standard and plays on identically" {
+test "a v90 store holding a report met by a merc company, one met by none and a battle in progress against a company now holding reaches v93 with every opposing line at standard, the tables as a new store defines them, every other row unchanged, and its campaign finishes the battle at standard and plays on identically" {
     // ARCHITECTURE.md §7 "The enemy line"; rule 51: every v90 opposing line
     // fought at standard ROE, so the compatibility values are exact.
     const commands = @import("../sim/commands.zig");
@@ -18823,7 +18959,7 @@ test "a v90 store holding a report met by a merc company, one met by none and a 
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v90 store, a v90 store already holding a v91 column, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v90 store, a v90 store already holding a v91 column, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 90104 });
     defer gs.deinit();
     try v90CampaignForTest(&gs);
@@ -18838,7 +18974,7 @@ test "a malformed or mixed-version v90 store, a v90 store already holding a v91 
         .{ .name = "a v90 store holding a v89 campaign", .sql = "UPDATE campaign SET schema_version = 89", .expected = error.CorruptStore },
         .{ .name = "a v90 store holding a v91 campaign", .sql = "UPDATE campaign SET schema_version = 91", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v90 refusal case: {s}\n", .{case.name});
@@ -18980,7 +19116,7 @@ test "merc companies' defence and escalation hires, in transit and on station, s
     try expectCurrentRoundTripForTest(store, &loaded);
 }
 
-test "a v91 store holding defence hires reaches v92 with every row unchanged, and its campaign plays on identically through the strike" {
+test "a v91 store holding defence hires reaches v93 with every row unchanged, and its campaign plays on identically through the strike" {
     // Decisions H2, H3; rule 51: schema v92 changes rows, not tables.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 91101 });
@@ -19036,7 +19172,7 @@ test "a v91 store holding defence hires reaches v92 with every row unchanged, an
     try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
 }
 
-test "a malformed or mixed-version v91 store, a v91 store holding a contract that wants its company by its conflict's resolution, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v91 store, a v91 store holding a contract that wants its company by its conflict's resolution, and stores outside v71..v93, are refused unchanged" {
     // The v91 loader refused any station day but the strike's
     // (`migrateV91ToV92`).
     var gs = GameState.init(std.testing.allocator, .{ .seed = 91104 });
@@ -19051,7 +19187,7 @@ test "a malformed or mixed-version v91 store, a v91 store holding a contract tha
         .{ .name = "a v91 store holding a v92 campaign", .sql = "UPDATE campaign SET schema_version = 92", .expected = error.CorruptStore },
         .{ .name = "a v91 store holding a defence hire by the resolution", .sql = "UPDATE contract SET on_station_by = (SELECT k.expires_day FROM conflict k WHERE k.cid = contract.cid AND k.id = contract.conflict_id) WHERE is_offer = 0 AND side = 'defender' AND conflict_id IS NOT NULL", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v91 refusal case: {s}\n", .{case.name});
@@ -19068,6 +19204,185 @@ test "a malformed or mixed-version v91 store, a v91 store holding a contract tha
     try saveAsNewForTest(try Store.fromDb(raw), &gs);
     try downgradeToV91ForTest(raw);
     _ = try Store.fromDb(raw);
+}
+
+test "a v92 store holding standing needs, an offensive conflict and positions on both reaches v93 with every conflict's parent NULL, every row, ordinal and id kept, and its campaign plays on identically through the strike" {
+    // Rule 51; decision Q1: no v92 conflict threatens a standing need.
+    const commands = @import("../sim/commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 92101 });
+    defer gs.deinit();
+    const defence = try defenceHiresForTest(&gs);
+
+    // The same state saved directly at the current version, never migrated.
+    const direct = try Store.open(":memory:");
+    defer direct.close();
+    try saveAsNewForTest(direct, &gs);
+    var direct_loaded = try direct.load(std.testing.allocator, gs.campaign_id);
+    defer direct_loaded.deinit();
+
+    const raw = try sqlite.Db.open(":memory:");
+    defer raw.close();
+    try saveAsNewForTest(try Store.fromDb(raw), &gs);
+    try downgradeToV92ForTest(raw);
+    try std.testing.expectEqual(@as(i64, 92), try countForTest(raw, "SELECT value FROM setting WHERE key = 'schema_version'"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM pragma_table_info('conflict') WHERE name = 'parent_conflict'"));
+    const conflicts = try countForTest(raw, "SELECT count(*) FROM conflict");
+    try std.testing.expect(try countForTest(raw, "SELECT count(*) FROM conflict WHERE family = 'standing'") > 0);
+    try std.testing.expect(try countForTest(raw, "SELECT count(*) FROM conflict WHERE family = 'offensive'") > 0);
+    const personage_columns = personage_v71_columns ++ ", key, family_key";
+    const rows_before = try sourceRowsFingerprintForTest(raw, personage_columns, 92);
+
+    const store = try Store.fromDb(raw);
+    try std.testing.expectEqual(@as(i64, schema_version), store.getSetting("schema_version", 0));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, std.fmt.comptimePrint("SELECT count(*) FROM campaign WHERE schema_version <> {d}", .{schema_version})));
+    try std.testing.expectEqual(rows_before, try sourceRowsFingerprintForTest(raw, personage_columns, 92));
+    try std.testing.expectEqual(conflicts, try countForTest(raw, "SELECT count(*) FROM conflict"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM conflict WHERE parent_conflict IS NOT NULL"));
+    // Every ordinal still names its id's place in id order.
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM conflict c WHERE c.ord <> (SELECT count(*) FROM conflict k WHERE k.cid = c.cid AND k.id < c.id)"));
+    try std.testing.expectEqual(@as(i64, 1), try countForTest(raw, "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = 'ix_conflict_cid'"));
+    try std.testing.expectEqual(@as(i64, 0), try countForTest(raw, "SELECT count(*) FROM pragma_foreign_key_check"));
+
+    var migrated = try store.load(std.testing.allocator, gs.campaign_id);
+    defer migrated.deinit();
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&direct_loaded, &migrated, &difference) orelse "");
+    try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&migrated));
+    for (migrated.conflicts.values()) |c| try std.testing.expectEqual(types.ConflictId.none, c.parent_conflict);
+
+    // It plays on as its never-migrated twin through the strike, and saves
+    // and loads as an ordinary current campaign.
+    const until = gs.conflicts.get(defence.conflict).?.strike_day.? + 3;
+    while (gs.clock.day_index < until) {
+        for ([_]*GameState{ &gs, &migrated }) |g| {
+            try @import("../sim/tick.zig").clearHolds(g);
+            _ = try commands.execute(g, .{ .advance_days = 1 });
+        }
+        try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&migrated));
+    }
+    try store.save(&migrated);
+    try expectCurrentRoundTripForTest(store, &migrated);
+
+    // Reopening a migrated store runs no second migration.
+    const settled = try databaseFingerprintForTest(raw);
+    const again = try Store.fromDb(raw);
+    try std.testing.expectEqual(@as(i64, schema_version), again.getSetting("schema_version", 0));
+    try std.testing.expectEqual(settled, try databaseFingerprintForTest(raw));
+}
+
+test "a malformed or mixed-version v92 store, a v92 store whose conflict table already holds the v93 column, and stores outside v71..v93, are refused unchanged" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 92104 });
+    defer gs.deinit();
+    _ = try defenceHiresForTest(&gs);
+    const Case = struct { name: []const u8, sql: [:0]const u8, expected: anyerror };
+    const cases = [_]Case{
+        .{ .name = "a v92 store missing a table", .sql = "DROP TABLE merc_company_hq", .expected = error.CorruptStore },
+        .{ .name = "a v92 store missing a column", .sql = "ALTER TABLE event_log DROP COLUMN contract", .expected = error.CorruptStore },
+        .{ .name = "a v92 store missing an index", .sql = "DROP INDEX ix_conflict_cid", .expected = error.CorruptStore },
+        .{ .name = "a v92 store holding a v91 campaign", .sql = "UPDATE campaign SET schema_version = 91", .expected = error.CorruptStore },
+        .{ .name = "a v92 store holding a v93 campaign", .sql = "UPDATE campaign SET schema_version = 93", .expected = error.CorruptStore },
+        .{ .name = "a v92 store whose conflict holds parent_conflict", .sql = "ALTER TABLE conflict ADD COLUMN parent_conflict INTEGER", .expected = error.CorruptStore },
+        .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("v92 refusal case: {s}\n", .{case.name});
+        const raw = try sqlite.Db.open(":memory:");
+        defer raw.close();
+        try saveAsNewForTest(try Store.fromDb(raw), &gs);
+        try downgradeToV92ForTest(raw);
+        try raw.exec(case.sql);
+        try expectStoreRefusedUnchanged(raw, case.expected);
+    }
+    // The unchanged fixture migrates: each refusal above is its case's.
+    const raw = try sqlite.Db.open(":memory:");
+    defer raw.close();
+    try saveAsNewForTest(try Store.fromDb(raw), &gs);
+    try downgradeToV92ForTest(raw);
+    _ = try Store.fromDb(raw);
+}
+
+test "a threat to a garrisoned world and the garrison holding it save and load whole, the link digest-covered, and play on through the discovery and the strike as the never-saved campaign does" {
+    // Rules 45, 46, 53, 70; decisions Q1, Q5, Q6.
+    const commands = @import("../sim/commands.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93501 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try saveAsNewForTest(store, &gs);
+    try expectCurrentRoundTripForTest(store, &gs);
+    var loaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer loaded.deinit();
+    try std.testing.expectEqual(t.need, loaded.conflicts.get(t.child).?.parent_conflict);
+    var difference: [128]u8 = undefined;
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
+    const hash = digest.stateHash(&gs);
+    try expectChangeMovesDigestForTest(&gs, hash, &gs.conflicts.getPtr(t.child).?.parent_conflict, .none);
+    // Both play on through the discovery and the strike, the garrison
+    // joining the threat's opposition.
+    const strike = gs.conflicts.get(t.child).?.strike_day.?;
+    while (gs.clock.day_index < strike + 3) {
+        for ([_]*GameState{ &gs, &loaded }) |g| {
+            try @import("../sim/tick.zig").clearHolds(g);
+            _ = try commands.execute(g, .{ .advance_days = 1 });
+        }
+        try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
+    }
+    try std.testing.expect(!loaded.contracts.get(t.contract).?.facesNoThreat());
+    var threat_lines: usize = 0;
+    for (loaded.event_log.items) |e| threat_lines += @intFromBool(e.contract == t.contract and std.mem.indexOf(u8, e.text, "[threat] ") != null);
+    try std.testing.expectEqual(@as(usize, 1), threat_lines);
+    // Saved under the threat, the joined garrison loads and plays on.
+    try store.save(&loaded);
+    try expectCurrentRoundTripForTest(store, &loaded);
+    var reloaded = try store.load(std.testing.allocator, gs.campaign_id);
+    defer reloaded.deinit();
+    try std.testing.expectEqualStrings("", digest.firstStateDifference(&loaded, &reloaded, &difference) orelse "");
+}
+
+test "a tampered threat link refuses to load, and the schema refuses a negative, overflowing, standing or self parent and a dangling one" {
+    // Rules 47, 50, 70; decisions Q1, Q3.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93502 });
+    defer gs.deinit();
+    _ = try politics.threatenedGarrisonForTest(&gs);
+    const store = try Store.open(":memory:");
+    defer store.close();
+    try saveAsNewForTest(store, &gs);
+    try expectCurrentRoundTripForTest(store, &gs);
+    const child = "(SELECT ord FROM conflict WHERE parent_conflict IS NOT NULL)";
+    const standing = "(SELECT MIN(ord) FROM conflict WHERE family = 'standing')";
+    const Case = struct { name: []const u8, sql: [:0]const u8, fk: bool = false };
+    const cases = [_]Case{
+        .{ .name = "a negative parent", .sql = "UPDATE conflict SET parent_conflict = -1 WHERE ord = " ++ child },
+        .{ .name = "an overflowing parent", .sql = "UPDATE conflict SET parent_conflict = 4294967296 WHERE ord = " ++ child },
+        .{ .name = "a parent of 0", .sql = "UPDATE conflict SET parent_conflict = 0 WHERE ord = " ++ child },
+        .{ .name = "a text parent", .sql = "UPDATE conflict SET parent_conflict = 'need' WHERE ord = " ++ child },
+        .{ .name = "a parent on a standing row", .sql = "UPDATE conflict SET parent_conflict = (SELECT parent_conflict FROM conflict WHERE parent_conflict IS NOT NULL) WHERE ord = " ++ standing },
+        .{ .name = "a self parent", .sql = "UPDATE conflict SET parent_conflict = id WHERE ord = " ++ child },
+        .{ .name = "a dangling parent", .sql = "UPDATE conflict SET parent_conflict = 4000000000 WHERE ord = " ++ child, .fk = true },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("threat link case: {s}\n", .{case.name});
+        // The executable schema refuses the row itself.
+        try store.save(&gs);
+        if (case.fk) {
+            try store.db.exec("BEGIN");
+            try store.db.exec(case.sql);
+            try std.testing.expectError(error.ConstraintViolation, store.db.exec("COMMIT"));
+            try store.db.exec("ROLLBACK");
+        } else try std.testing.expectError(error.ConstraintViolation, store.db.exec(case.sql));
+        // With the schema's guards off (an autocommit statement checks its
+        // deferred foreign keys as it ends), the loader refuses it.
+        try store.db.exec("PRAGMA foreign_keys = OFF");
+        try store.db.exec("PRAGMA ignore_check_constraints=ON");
+        try store.db.exec(case.sql);
+        try store.db.exec("PRAGMA ignore_check_constraints=OFF");
+        try store.db.exec("PRAGMA foreign_keys = ON");
+        try std.testing.expectError(error.CorruptSave, store.load(std.testing.allocator, gs.campaign_id));
+    }
+    try store.save(&gs);
+    try expectCurrentRoundTripForTest(store, &gs);
 }
 
 test "a report a holding company met, one that met none, and a battle in progress against a cautious company round trip and fight on identically, and an opposing ROE or term that disagrees is refused" {
@@ -19607,7 +19922,7 @@ test "compatibilityBase breaks a distance tie by catalog order and has none for 
     try std.testing.expectEqual(@as(?*const planet_mod.Planet, null), compatibilityBaseIn(&catalog, "nowhere", "BB"));
 }
 
-test "a malformed or mixed-version v79 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v79 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 80104 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -19621,7 +19936,7 @@ test "a malformed or mixed-version v79 store, and stores outside v71..v92, are r
         .{ .name = "a v79 store holding a v78 campaign", .sql = "UPDATE campaign SET schema_version = 78", .expected = error.CorruptStore },
         .{ .name = "a v79 store holding a v80 campaign", .sql = "UPDATE campaign SET schema_version = 80", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v79 refusal case: {s}\n", .{case.name});
@@ -19634,7 +19949,7 @@ test "a malformed or mixed-version v79 store, and stores outside v71..v92, are r
     }
 }
 
-test "a malformed or mixed-version v78 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v78 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79104 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -19669,7 +19984,7 @@ test "a malformed or mixed-version v78 store, and stores outside v71..v92, are r
         .{ .name = "a v78 store holding a v77 campaign", .sql = "UPDATE campaign SET schema_version = 77", .expected = error.CorruptStore },
         .{ .name = "a v78 store holding a v79 campaign", .sql = "UPDATE campaign SET schema_version = 79", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v78 refusal case: {s}\n", .{case.name});
@@ -19762,12 +20077,12 @@ test "a v78 store whose unit or force counter does not exceed every id it issued
     loaded.deinit();
 }
 
-test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90 or v91 chain leaves the store byte-identical, and a clean reopen migrates it" {
+test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91 or v92 chain leaves the store byte-identical, and a clean reopen migrates it" {
     // The provoked failures are expected; keep their warnings out of stderr.
     const saved_log_level = std.testing.log_level;
     std.testing.log_level = .err;
     defer std.testing.log_level = saved_log_level;
-    inline for (.{ 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91 }) |from| {
+    inline for (.{ 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92 }) |from| {
         errdefer std.debug.print("v{d} fixture\n", .{from});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 72102 });
         defer gs.deinit();
@@ -19786,7 +20101,7 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, 
             88 => try v88CampaignForTest(&gs),
             89 => try v89CampaignForTest(&gs),
             90 => try v90CampaignForTest(&gs),
-            91 => _ = try defenceHiresForTest(&gs),
+            91, 92 => _ = try defenceHiresForTest(&gs),
             else => try v76CampaignForTest(&gs),
         }
         // A v83 campaign also holds one due and one future arrival, and a v87
@@ -19822,7 +20137,8 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, 
             88 => try downgradeToV88ForTest(raw),
             89 => try downgradeToV89ForTest(raw),
             90 => try downgradeToV90ForTest(raw),
-            else => try downgradeToV91ForTest(raw),
+            91 => try downgradeToV91ForTest(raw),
+            else => try downgradeToV92ForTest(raw),
         }
         const fixture = try databaseFingerprintForTest(raw);
         const steps = Store.migrationStepCount(from);
@@ -19841,7 +20157,7 @@ test "a migration failing at any step of the v71, v72, v73, v74, v75, v76, v77, 
     }
 }
 
-test "a malformed or mixed-version v72 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v72 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 72104 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
@@ -19854,7 +20170,7 @@ test "a malformed or mixed-version v72 store, and stores outside v71..v92, are r
         .{ .name = "a v72 store holding a v71 campaign", .sql = "UPDATE campaign SET schema_version = 71", .expected = error.CorruptStore },
         .{ .name = "a v72 store holding a v73 campaign", .sql = "UPDATE campaign SET schema_version = 73", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v72 refusal case: {s}\n", .{case.name});
@@ -19867,7 +20183,7 @@ test "a malformed or mixed-version v72 store, and stores outside v71..v92, are r
     }
 }
 
-test "the frozen schema v72 to v77 definitions are byte for byte those formats' DDL, v74 changes only contract and conflict, v75 adds only news_item, v76 changes only merc_company and adds merc_hull_arrival, v77 changes none, v78 adds only merc_company_unit and merc_company_force, v79 drops only merc_company_roster, v80 adds only merc_company_person, v81 changes none, v82 adds only merc_company_hq, v83 changes only merc_company, v84 drops only merc_hull_arrival, v85 changes none, v86 changes none, v87 changes none, v88 changes only merc_company, v89 changes only merc_company, v90 changes only battle_report, v91 changes only battle_report, battle_report_phase and battle_in_progress, and v92 changes none" {
+test "the frozen schema v72 to v77 definitions are byte for byte those formats' DDL, v74 changes only contract and conflict, v75 adds only news_item, v76 changes only merc_company and adds merc_hull_arrival, v77 changes none, v78 adds only merc_company_unit and merc_company_force, v79 drops only merc_company_roster, v80 adds only merc_company_person, v81 changes none, v82 adds only merc_company_hq, v83 changes only merc_company, v84 drops only merc_hull_arrival, v85 changes none, v86 changes none, v87 changes none, v88 changes only merc_company, v89 changes only merc_company, v90 changes only battle_report, v91 changes only battle_report, battle_report_phase and battle_in_progress, v92 changes none, and v93 changes only conflict" {
     // SHA-256 and length of `ddl` and `index_ddl` as schemas v72, v74, v75
     // and v76 defined them, and of the `conflict` table schema v73 added.
     const Expected = struct { text: []const u8, len: usize, sha256: *const [64]u8 };
@@ -19969,9 +20285,34 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     // index as well. Schema v91 is v90 line for line, but for the three
     // tables of `battle_v91_columns`, each its v90 definition with its new
     // column before its keys, and keeps every v84 index too. Schema v92
-    // changes rows, not tables: every v91 table and index is its.
+    // changes rows, not tables: every v91 table and index is its. Schema
+    // v93 is v92 line for line, but for `conflict`, whose v93 definition is
+    // v92's with `parent_conflict` before its checks and its own checks and
+    // foreign key after them, and keeps every v84 index.
     try std.testing.expectEqualStrings(index_ddl_v84, index_ddl);
-    try std.testing.expectEqualStrings(ddl_v91, ddl);
+    try std.testing.expectEqualStrings(ddl_v91, ddl_v92);
+    var v92_current = std.mem.splitScalar(u8, ddl_v92, '\n');
+    var v93_lines = std.mem.splitScalar(u8, ddl, '\n');
+    var v93_changed: usize = 0;
+    while (v92_current.next()) |old| {
+        const new = v93_lines.next().?;
+        const changed = std.mem.startsWith(u8, old, "CREATE TABLE IF NOT EXISTS conflict (");
+        try std.testing.expectEqual(!changed, std.mem.eql(u8, old, new));
+        if (changed) {
+            const v92_conflict = comptime tableLine(ddl_v92, "conflict");
+            try std.testing.expectEqualStrings(v92_conflict, old);
+            try std.testing.expectEqualStrings(conflict_v93_ddl, new);
+            const at = comptime std.mem.indexOf(u8, v92_conflict, conflict_v93_column_at).?;
+            try std.testing.expect(std.mem.startsWith(u8, new, v92_conflict[0..at] ++ ", " ++ conflict_v93_parent_column ++ conflict_v93_column_at));
+            try std.testing.expect(std.mem.endsWith(u8, new, conflict_v93_parent_constraints ++ ");"));
+            try std.testing.expectEqual(old.len + 2 + conflict_v93_parent_column.len + conflict_v93_parent_constraints.len, new.len);
+            try std.testing.expect(std.mem.indexOf(u8, old, "parent_conflict") == null);
+        }
+        v93_changed += @intFromBool(changed);
+    }
+    try std.testing.expectEqual(@as(?[]const u8, null), v93_lines.next());
+    try std.testing.expectEqual(@as(usize, 1), v93_changed);
+    try std.testing.expectEqualStrings(conflict_v74_ddl, comptime tableLine(ddl_v92, "conflict"));
     var v90_current = std.mem.splitScalar(u8, ddl_v90, '\n');
     var v91_lines = std.mem.splitScalar(u8, ddl_v91, '\n');
     var v91_changed: usize = 0;
@@ -20083,7 +20424,7 @@ test "the frozen schema v72 to v77 definitions are byte for byte those formats' 
     try std.testing.expect(std.mem.indexOf(u8, ddl_v71, personage_v71_ddl) != null);
 }
 
-test "a malformed or mixed-version v73 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v73 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74104 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
@@ -20098,7 +20439,7 @@ test "a malformed or mixed-version v73 store, and stores outside v71..v92, are r
         .{ .name = "a v73 store holding a v72 campaign", .sql = "UPDATE campaign SET schema_version = 72", .expected = error.CorruptStore },
         .{ .name = "a v73 store holding a v74 campaign", .sql = "UPDATE campaign SET schema_version = 74", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v73 refusal case: {s}\n", .{case.name});
@@ -20111,7 +20452,7 @@ test "a malformed or mixed-version v73 store, and stores outside v71..v92, are r
     }
 }
 
-test "a malformed or mixed-version v74 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v74 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75104 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
@@ -20124,7 +20465,7 @@ test "a malformed or mixed-version v74 store, and stores outside v71..v92, are r
         .{ .name = "a v74 store holding a v73 campaign", .sql = "UPDATE campaign SET schema_version = 73", .expected = error.CorruptStore },
         .{ .name = "a v74 store holding a v75 campaign", .sql = "UPDATE campaign SET schema_version = 75", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v74 refusal case: {s}\n", .{case.name});
@@ -20137,7 +20478,7 @@ test "a malformed or mixed-version v74 store, and stores outside v71..v92, are r
     }
 }
 
-test "a malformed or mixed-version v75 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v75 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76104 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -20154,7 +20495,7 @@ test "a malformed or mixed-version v75 store, and stores outside v71..v92, are r
         .{ .name = "a v75 store holding a v74 campaign", .sql = "UPDATE campaign SET schema_version = 74", .expected = error.CorruptStore },
         .{ .name = "a v75 store holding a v76 campaign", .sql = "UPDATE campaign SET schema_version = 76", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v75 refusal case: {s}\n", .{case.name});
@@ -20167,7 +20508,7 @@ test "a malformed or mixed-version v75 store, and stores outside v71..v92, are r
     }
 }
 
-test "a malformed or mixed-version v76 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v76 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77104 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -20191,7 +20532,7 @@ test "a malformed or mixed-version v76 store, and stores outside v71..v92, are r
         .{ .name = "a v76 store holding a v75 campaign", .sql = "UPDATE campaign SET schema_version = 75", .expected = error.CorruptStore },
         .{ .name = "a v76 store holding a v77 campaign", .sql = "UPDATE campaign SET schema_version = 77", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v76 refusal case: {s}\n", .{case.name});
@@ -20204,7 +20545,7 @@ test "a malformed or mixed-version v76 store, and stores outside v71..v92, are r
     }
 }
 
-test "a malformed or mixed-version v77 store, and stores outside v71..v92, are refused unchanged" {
+test "a malformed or mixed-version v77 store, and stores outside v71..v93, are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78104 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -20220,7 +20561,7 @@ test "a malformed or mixed-version v77 store, and stores outside v71..v92, are r
         .{ .name = "a v77 store holding a v76 campaign", .sql = "UPDATE campaign SET schema_version = 76", .expected = error.CorruptStore },
         .{ .name = "a v77 store holding a v78 campaign", .sql = "UPDATE campaign SET schema_version = 78", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v77 refusal case: {s}\n", .{case.name});
@@ -20271,7 +20612,7 @@ test "a current store whose theme is missing, not an integer or no theme is refu
     }
 }
 
-test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..v92 are refused unchanged" {
+test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..v93 are refused unchanged" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 72103 });
     defer gs.deinit();
     try v71CampaignForTest(&gs, 3020);
@@ -20283,7 +20624,7 @@ test "a malformed v71 store, a mixed-version v71 store, and stores outside v71..
         .{ .name = "a v71 store holding a v70 campaign", .sql = "UPDATE campaign SET schema_version = 70", .expected = error.CorruptStore },
         .{ .name = "a v71 store holding a v72 campaign", .sql = "UPDATE campaign SET schema_version = 72", .expected = error.CorruptStore },
         .{ .name = "a v70 store", .sql = "UPDATE setting SET value = 70 WHERE key = 'schema_version'", .expected = error.StoreOlderThanGame },
-        .{ .name = "a v93 store", .sql = "UPDATE setting SET value = 93 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
+        .{ .name = "a v94 store", .sql = "UPDATE setting SET value = 94 WHERE key = 'schema_version'", .expected = error.StoreNewerThanGame },
     };
     for (cases) |case| {
         errdefer std.debug.print("v71 refusal case: {s}\n", .{case.name});

@@ -91,7 +91,32 @@ pub const Conflict = struct {
     strike_force: ?Force,
     /// Null until resolution.
     outcome: ?Outcome = null,
+    /// The standing need this conflict threatens (§E "Threat emergence";
+    /// decision Q1): set only on an offensive child conflict opened against
+    /// a garrisoned or trained world, `.none` on every other conflict. The
+    /// parent is a standing conflict on the same world with a lower id.
+    parent_conflict: types.ConflictId = .none,
 };
+
+/// What a standing need's positions face while a threat to it is open
+/// (§E; decisions Q5, F4): the threat's aggressor faction and its strike
+/// force.
+pub const Threat = struct {
+    /// A `factions.zon` key: the threat's aggressor faction.
+    enemy_key: []const u8,
+    force: Force,
+};
+
+/// What the positions of child conflict `child`'s parent face on `day`
+/// (§E "Threat emergence"; decisions Q5, F4): the child's aggressor faction
+/// and strike force while the child is unresolved and `open` (from its
+/// strike day), null before the strike, once resolved, and for a conflict
+/// with no aggressor side. The one owner of a threat's opposition. Pure.
+pub fn threatFacing(child: *const Conflict, day: u32) ?Threat {
+    const o = offense(child) orelse return null;
+    if (status(child, day) != .open) return null;
+    return .{ .enemy_key = o.aggressor.faction_key, .force = o.strike_force };
+}
 
 /// An offensive conflict's aggressor-side parts, all present together.
 pub const Offense = struct {
@@ -292,7 +317,7 @@ pub fn localForceLances(rolled: u8, security: i16) u8 {
 // strike < expires` holds for every conflict `politics.runSchemes` opens.
 // A chance is a share of 10 000 bp and loyalty sits on the 1–100 scale. A
 // preparing aggressor side hires at least one merc company, and the
-// escalation chance is a share of the whole.
+// escalation and quiet-threat chances are shares of the whole.
 comptime {
     const pol = tuning.politics;
     const file = "data/tables/tuning.zon: politics.";
@@ -309,6 +334,7 @@ comptime {
     if (pol.standing_lifetime_days < 1) @compileError(file ++ "standing_lifetime_days must be positive");
     if (pol.npc_hires_per_side < 1) @compileError(file ++ "npc_hires_per_side must be positive");
     if (pol.npc_escalation_chance_bp < 0 or pol.npc_escalation_chance_bp > types.full_bp) @compileError(file ++ "npc_escalation_chance_bp must lie in 0..10000");
+    if (pol.quiet_threat_chance_bp < 0 or pol.quiet_threat_chance_bp > types.full_bp) @compileError(file ++ "quiet_threat_chance_bp must lie in 0..10000");
 }
 
 test "status follows the days and the outcome" {
@@ -495,6 +521,24 @@ test "an offensive conflict's contracts fight from its strike day, a standing co
     c.expires_day = null;
     c.outcome = null;
     try std.testing.expectEqual(@as(?u32, null), fightingFrom(&c));
+}
+
+test "a threat faces its parent's positions with its aggressor faction and strike force only while it is open" {
+    // docs/p5d-conflict-world-design.md §E; decisions Q5, F4.
+    var c = offensiveForTest();
+    c.strike_force = .{ .lances = 3, .quality = .veteran, .lance_bv = 1_200, .lance_tons = 220 };
+    for ([_]u32{ 10, 29, 30, 49 }) |day| try std.testing.expectEqual(@as(?Threat, null), threatFacing(&c, day));
+    for ([_]u32{ 50, 90 }) |day| {
+        const t = threatFacing(&c, day).?;
+        try std.testing.expectEqualStrings("FWL", t.enemy_key);
+        try std.testing.expectEqual(c.strike_force.?, t.force);
+    }
+    c.outcome = .defender_held;
+    try std.testing.expectEqual(@as(?Threat, null), threatFacing(&c, 60));
+    // A standing conflict threatens nothing.
+    c.outcome = null;
+    c.family = .standing;
+    try std.testing.expectEqual(@as(?Threat, null), threatFacing(&c, 60));
 }
 
 test "a side's NPC position wants its company by the strike while the conflict prepares or is threatened, by the resolution once open, and offers none for the defender before discovery or a standing or resolved conflict; its kind follows the side and station day" {

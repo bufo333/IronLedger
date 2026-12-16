@@ -55,6 +55,16 @@ pub fn standingKind(kind: contract.ContractKind) bool {
     return kind == .garrison_duty or kind == .cadre_duty;
 }
 
+/// Whether a row may open a threat against a garrisoned or trained world
+/// (docs/p5d-conflict-world-design.md §E "Threat emergence": "a pirate
+/// organization ... or an NPC company hired by a personage with a grudge
+/// against the ruler"; decision Q3): an `opening` row whose instigator is a
+/// pirate or that targets a grudge seat. The one quiet-threat template
+/// rule; `sim/politics.zig` reads it. Pure.
+pub fn quietThreat(row: *const Row) bool {
+    return row.family == .opening and (row.pirate or row.target == .grudge_seat);
+}
+
 /// The placeholders a cause sentence may hold: the instigator's and the
 /// target personage's title and name, the world's name, and the two sides'
 /// faction names.
@@ -219,6 +229,24 @@ test "the stock table holds both families, and every ruler's motives meet a stan
         } else false;
         try std.testing.expect(met);
     };
+}
+
+test "the quiet-threat templates are the opening rows of a pirate or against a grudge seat, and the stock table holds one of each" {
+    // Decision Q3.
+    var pirate = false;
+    var grudge = false;
+    for (table.events) |*row| {
+        const want = row.family == .opening and (row.pirate or row.target == .grudge_seat);
+        try std.testing.expectEqual(want, quietThreat(row));
+        pirate = pirate or (quietThreat(row) and row.pirate);
+        grudge = grudge or (quietThreat(row) and row.target == .grudge_seat);
+    }
+    try std.testing.expect(pirate and grudge);
+    try std.testing.expect(quietThreat(find("pirate_predation").?));
+    try std.testing.expect(quietThreat(find("grudge_strike").?));
+    try std.testing.expect(!quietThreat(find("border_grab").?));
+    // A standing row is never a threat, its pirate's included.
+    try std.testing.expect(!quietThreat(find("den_guard").?));
 }
 
 test "every stock row is found by its key, and its cause splits into known parts" {

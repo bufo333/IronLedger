@@ -790,8 +790,10 @@ const PoolResolution = union(enum) {
 /// The pool contract `c`'s engagement today draws from, the player's or an
 /// NPC contract's alike (ARCHITECTURE.md §7 "NPC engagements"), in order:
 /// the abstraction when nothing is seeded; then the NPC companies on
-/// station on the other side of `c`'s conflict
-/// (`merc_contracts.forcesPresent`), each fighting with its own units, the
+/// station on the side `c`'s position fights (`merc_contracts.opposingSide`:
+/// the other side of its conflict, or a standing need's known threat's
+/// aggressor side; decisions K3, Q5; `merc_contracts.forcesPresent`), each
+/// fighting with its own units, the
 /// rotation starting at the `battles_fought mod n`-th in arrival order and
 /// taking the first with a unit in its pool (`mercCompanyFields`), a
 /// company that fields none passed over (decision K3); then, when none is
@@ -809,8 +811,8 @@ fn opforPool(gs: *GameState, c: *const contract_mod.Contract, alloc: std.mem.All
     // In a real campaign, execCreateCommander seeds all would-be factions
     // before the first engagement, so this branch never fires in production.
     if (gs.faction_rosters.count() == 0 and gs.merc_companies.count() == 0) return .abstraction;
-    if (c.conflict_id != .none) {
-        const present = try merc_contracts.forcesPresent(gs, alloc, c.conflict_id, c.side.other(), gs.clock.day_index);
+    if (merc_contracts.opposingSide(gs, c, gs.clock.day_index)) |opposing| {
+        const present = try merc_contracts.forcesPresent(gs, alloc, opposing.conflict, opposing.side, gs.clock.day_index);
         defer alloc.free(present);
         for (0..present.len) |i| {
             const company = present[(c.battles_fought + i) % present.len].company;
@@ -7208,6 +7210,49 @@ fn unseatMercCompanyForTest(gs: *GameState, id: types.MercCompanyId) void {
     for (gs.units.values()) |*u| if (rivals.ownedByMercCompany(u.outfit, id)) {
         u.pilot = .none;
     };
+}
+
+test "a garrison under threat is routed to its threat's aggressor company on station from the threat's discovery, never to one in transit, before the discovery or once the threat resolves, and fights from the strike" {
+    // docs/p5d-conflict-world-design.md §E; decisions Q5, Q10, K3.
+    const testing = std.testing;
+    const politics = @import("politics.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 93201 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const o = conflict_mod.offense(&child).?;
+    const company = try mercPoolCompanyForTest(&gs, 4);
+    const npc = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
+    const met = struct {
+        fn of(g: *GameState, id: types.ContractId) !types.MercCompanyId {
+            var arena = std.heap.ArenaAllocator.init(testing.allocator);
+            defer arena.deinit();
+            return metCompany(try opforPool(g, g.contracts.getPtr(id).?, arena.allocator()));
+        }
+    }.of;
+    // Secret: the threat's companies are no one the garrison meets.
+    gs.clock.day_index = child.discovery_day - 1;
+    try testing.expectEqual(types.MercCompanyId.none, try met(&gs, t.contract));
+    // Discovered: routed to the company, yet no fight before the strike.
+    gs.clock.day_index = child.discovery_day;
+    try testing.expectEqual(company, try met(&gs, t.contract));
+    try testing.expect(!fightsEngagements(&gs, gs.contracts.getPtr(t.contract).?));
+    // The strike: the garrison joins the threat's opposition and fights.
+    gs.clock.day_index = o.strike_day;
+    gs.clock.date = .{ .year = 3025, .month = 3, .day = 15 };
+    try politics.advanceWorld(&gs);
+    try testing.expect(fightsEngagements(&gs, gs.contracts.getPtr(t.contract).?));
+    try testing.expectEqual(company, try met(&gs, t.contract));
+    // A company in transit is no one to meet.
+    gs.contracts.getPtr(npc).?.status = .transit;
+    try testing.expectEqual(types.MercCompanyId.none, try met(&gs, t.contract));
+    gs.contracts.getPtr(npc).?.status = .active;
+    // Resolved: the garrison faces nothing and meets no one.
+    gs.clock.day_index = o.expires_day;
+    try politics.advanceWorld(&gs);
+    try testing.expect(gs.conflicts.get(t.child).?.outcome != null);
+    try testing.expectEqual(types.MercCompanyId.none, try met(&gs, t.contract));
+    try testing.expect(!fightsEngagements(&gs, gs.contracts.getPtr(t.contract).?));
 }
 
 test "only the world a merc company is on station on meets it: the other world's defender meets its house force exactly as with the company on station nowhere, and that fight leaves the company's units untouched" {

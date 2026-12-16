@@ -903,8 +903,9 @@ const max_rivals_per_arc: usize = 16;
 /// The overlay links each rival to the merc company it is, drawing none
 /// (docs/p5d-conflict-world-design.md §D "Rival overlay", decision K1): the
 /// k-th enemy-side rival, in archetype table order, names the k-th company
-/// on station on the other side of `c`'s conflict today
-/// (`merc_contracts.forcesPresent`); every other rival, employer-side ones
+/// on station today on the side `c`'s position fights
+/// (`merc_contracts.opposingSide`, `merc_contracts.forcesPresent`; none
+/// when it fights no side); every other rival, employer-side ones
 /// included, names none. The link is shown on the company sheet and the
 /// rival row and read back as the rival met (`opposingRival`); it routes no
 /// battle and commits no company. The `.rivals`
@@ -934,7 +935,11 @@ pub fn instantiateRivals(gs: *GameState, c: *contract_mod.Contract, id_start: u3
 
     const alloc = gs.allocator();
     // Read before the first draw, so a failure here advances no stream.
-    const present = try merc_contracts.forcesPresent(gs, gs.scratch(), c.conflict_id, c.side.other(), gs.clock.day_index);
+    const today = gs.clock.day_index;
+    const present: []const merc_contracts.PresentForce = if (merc_contracts.opposingSide(gs, c, today)) |opposing|
+        try merc_contracts.forcesPresent(gs, gs.scratch(), opposing.conflict, opposing.side, today)
+    else
+        &.{};
     defer gs.scratch().free(present);
     var enemy_rivals: usize = 0;
     // PREPARE: generate all rivals + reserve map capacity.

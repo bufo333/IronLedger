@@ -350,6 +350,21 @@ pub const Contract = struct {
         return self.status == .completed or self.status == .breached or self.status == .failed;
     }
 
+    /// Set who the position fights (§A "The opposing force is built from
+    /// records"; docs/p5d-conflict-world-design.md decisions F4, Q5): the
+    /// enemy faction keyed `enemy_key` and its `force`, or with no force no
+    /// opposing force (0 lances, regular, 0 BV, 0 t). The one writer of the
+    /// five opposition fields. `enemy_key` is not copied: the caller keeps it
+    /// alive as long as the contract. Mutates only `self`.
+    pub fn setOpposition(self: *Contract, enemy_key: []const u8, force: ?@import("opfor.zig").Force) void {
+        const f = force orelse @import("opfor.zig").Force{ .lances = 0, .quality = .regular, .lance_bv = 0, .lance_tons = 0 };
+        self.enemy_key = enemy_key;
+        self.enemy_lances = f.lances;
+        self.enemy_quality = f.quality;
+        self.enemy_lance_bv = f.lance_bv;
+        self.enemy_lance_tons = f.lance_tons;
+    }
+
     pub fn hasOpfor(self: *const Contract) bool {
         return self.enemy_lances > 0 and self.enemy_lance_bv > 0;
     }
@@ -461,6 +476,32 @@ pub fn monthlyPayment(
 test "garrison classification" {
     try std.testing.expect(ContractKind.garrison_duty.isGarrisonClass());
     try std.testing.expect(!ContractKind.objective_raid.isGarrisonClass());
+}
+
+test "setting a position's opposition writes its enemy and force, and no force is none" {
+    var c: Contract = .{
+        .id = @enumFromInt(1),
+        .kind = .garrison_duty,
+        .employer_key = "LC",
+        .enemy_key = "PER",
+        .planet_key = "galatea",
+        .terms = .{ .length_months = 18, .base_pay_month = 100_000 },
+    };
+    try std.testing.expect(c.facesNoThreat());
+    c.setOpposition("DC", .{ .lances = 3, .quality = .veteran, .lance_bv = 1_200, .lance_tons = 220 });
+    try std.testing.expectEqualStrings("DC", c.enemy_key);
+    try std.testing.expectEqual(@as(u8, 3), c.enemy_lances);
+    try std.testing.expectEqual(types.ExperienceLevel.veteran, c.enemy_quality);
+    try std.testing.expectEqual(@as(i64, 1_200), c.enemy_lance_bv);
+    try std.testing.expectEqual(@as(u32, 220), c.enemy_lance_tons);
+    try std.testing.expect(!c.facesNoThreat());
+    c.setOpposition("PER", null);
+    try std.testing.expectEqualStrings("PER", c.enemy_key);
+    try std.testing.expectEqual(@as(u8, 0), c.enemy_lances);
+    try std.testing.expectEqual(types.ExperienceLevel.regular, c.enemy_quality);
+    try std.testing.expectEqual(@as(i64, 0), c.enemy_lance_bv);
+    try std.testing.expectEqual(@as(u32, 0), c.enemy_lance_tons);
+    try std.testing.expect(c.facesNoThreat());
 }
 
 test "payment multiplier chain" {

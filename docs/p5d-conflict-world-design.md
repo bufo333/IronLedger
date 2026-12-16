@@ -539,6 +539,18 @@ item; an arrival opposing no player position stays quiet (R11b-D9).
   (`merc_contracts.presentFieldableBv`), still one `.politics` draw in the
   same place (`conflict.aggressorWinChanceBp`, sums in i128). With none
   present the chance is the two forces' alone. No faction weight is added.
+- **Landed in P5d.1m.** `parent_conflict` is persisted at schema v93 (with a
+  transactional v92 → v93 rebuild of `conflict`: every v92 row keeps its
+  `ord` and id and gains `parent_conflict` NULL, since no v92 conflict
+  threatens a standing need). It is set only on an offensive child conflict
+  `politics.threatEmerges` opens against a standing need (§E): the parent is
+  a standing conflict on the same world with a lower id, opened no later,
+  whose defender faction the child shares, and the child's template is a
+  quiet threat (`political_event.quietThreat`). The schema refuses a
+  negative or overflowing value, one on a standing row, a self-parent and a
+  dangling parent; `politics.validate` refuses the rest. A child is an
+  ordinary offensive conflict in every other respect: its own §A timeline,
+  news, positions, hires and resolution.
 
 ## §D NPC hires are contracts (P5, D13, D14)
 
@@ -787,6 +799,38 @@ no row (`migrateV91ToV92`).
   and/or cadre duty for its world's faction with no named threat (enemy
   `PER`, no opposition lances); threat emergence and `parent_conflict` are
   1m's.
+- **Landed in P5d.1m** (decisions Q1–Q10). On each 1st, after
+  `runSchemes`, `politics.threatEmerges(gs)` walks the unresolved standing
+  needs in `ConflictId` order; a need whose position a contract of any
+  outfit holds on station (`.active`) may draw a threat (Q1), while the
+  unresolved offensive conflicts are below `max_open_conflicts` and its
+  world holds none (Q4). Its candidates are `runSchemes`'s own candidate
+  rules restricted to its world and the quiet-threat templates
+  (`political_event.quietThreat`: an `opening` row of a pirate or against a
+  grudge seat, in the stock table `pirate_predation` and `grudge_strike`;
+  Q3); with none it draws nothing; else one `.politics` draw below
+  `quiet_threat_chance_bp` (2 000, `// TUNE`; Q2) opens a child conflict
+  planned by `runSchemes`'s step-3 rules, `parent_conflict` the need. The
+  child's aggressor hires through R11b unchanged and its defender reacts by
+  H2 and H3 (Q7). On the child's `discovery_day` every player contract
+  holding the need's position gets one `.contract` line, "[threat] <world>
+  is threatened by <aggressor faction>: <cause>; strike expected <eta>", and
+  the `threat_discovered` stop, after `employer_notice` and before
+  `payday`, opening F4 Contracts (Q6). From the child's strike day every
+  contract holding the position faces the child's strike force and
+  aggressor faction (`conflict.threatFacing`, through the one opposition
+  owner `politics.positionOpposition`), at garrison cadence and probe scale
+  (Q5); a garrison posted or accepted while the child is open carries it.
+  From the child's discovery its aggressor side is the side the position
+  fights (`merc_contracts.opposingSide`; Q10): the `[opposition]` arrival
+  and leaving notices, battle routing, the rival overlay and the `against`
+  line read it. At the child's resolution the opposition returns to none
+  and `PER`, and the engagement schedule and confirmed orders clear (Q5);
+  the outcome changes nothing else of the garrison contract (Q9). A
+  garrison holder may take the child's defender positions, not its
+  aggressor's, and a holder of the child's aggressor position is refused the
+  need's (`politics.warOf`; Q8). The arrival-day wording above is replaced
+  by the strike day (Q5, H1).
 
 ## §F Narrative surfaces
 
@@ -973,7 +1017,13 @@ rule-51 refusal applies to older stores. The loader fails closed on:
 - a company's `band_since_day` (schema v89, R13-D6) NULL, negative, not an
   integer, before its `founded_day` or after the campaign day. Its v88 →
   v89 migration sets it to the row's `founded_day` and refuses a founding
-  day that is not an integer day not after its campaign's.
+  day that is not an integer day not after its campaign's;
+- a conflict's `parent_conflict` (schema v93, P5d.1m) on a standing row,
+  unknown, or naming a conflict that is not standing, is on another world,
+  has an id not below the child's or opened after it; a child whose
+  defender faction differs from its parent's or whose template is not a
+  quiet threat; and a contract holding a standing need's position whose
+  opposition is not `politics.positionOpposition` today.
 
 Every field is classified (rule 45) and digest-covered (rule 53). `.politics`
 is a new stream with a permanent salt (rule 57). §L's draws stay on the
@@ -1037,7 +1087,11 @@ contracts and movements equal.
   movement state, while their news logs differ.
 - **Exception:** the player's own contract results and decision answers do
   change progression, and that is the point of them. Accepting a position does
-  not change discovery (§A).
+  not change discovery (§A). One bounded exception more (decision Q1): a
+  garrison or cadre position held on station is an input to threat
+  emergence (§E), so a standing need draws a threat only while a contract
+  holds it on station; nothing else of the player's is, and a campaign
+  holding no such contract draws exactly as one never offered it.
 
 **Reach: who hears about it.** One sim owner,
 `politics.newsReach(gs, planet_key) ?Reach`, returns the nearest player
@@ -1427,7 +1481,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **R13** NPC policy growth (landed) | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof; NPC armour bought by the parts pass; the reserve floor on every NPC hull buy; schema v89 (`band_since_day`) (R13-D1–D10) | R12 | §L9 recovery and its no-supply twin |
 | **P5d.1k** present forces are the opposition (landed) | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
 | **P5d.1l** defender reaction and late hiring (landed) | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause (H1–H5; schema v92) | 1k | hire only if it can arrive; escalation independent of the player |
-| **P5d.1m** quiet-contract threats | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery | 1k | stop the day of discovery; opposition joins on arrival |
+| **P5d.1m** quiet-contract threats (landed) | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery (Q1–Q10; schema v93) | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
@@ -1471,7 +1525,7 @@ removed.
 | --- | --- | --- |
 | Direction 1 — each company keeps its own roster | §D, §L | 4b (band roster target); R2 (its units in its own force); 1k (a present company fights with its own units); P5d.5d (landed: an NPC contract fights its own engagements with its own units, NPC-vs-NPC included, X1–X5) |
 | Direction 2 — contracts come from employer-backed conflicts | §B, §C | 1e (conflicts); 1f (offers only from conflicts) |
-| Direction 3 — garrison/cadre exception | §E | 1f (`stability` postings); 1m (threat emerges later) |
+| Direction 3 — garrison/cadre exception | §E | 1f (`stability` postings); 1m (landed: a threat emerges while the position is held on station, Q1–Q10) |
 | Direction 4 — no post-acceptance counter-hire | §A, §D "Rival overlay" | 1k (counter-hire deleted) |
 | Direction 5 — characters and political conflict, canon kept apart | §B, §H, §I | 1a, 1b, 1c, 1d |
 | Direction 6 — progression without the player; news within 100 ly; news vs decisions | §K | 1e (progression); 1g (reach and news); 1n (beats and intrigue); 1p (decisions) |
@@ -1480,7 +1534,7 @@ removed.
 | Direction 9 — NPC companies run as companies | §L | 4a–4c; 1h (base); R1–R13 (on the player's systems) |
 | Direction 10 — scale and provenance | §B coverage, §H, §I | 1a (procedural rulers); 1d (canon and authored rows); content expansion |
 | P5d.1 — shared world conflicts | §C | 1e |
-| P5d.1 — typed opposing forces (faction, pirate or named merc company) | §A "opposing force", §E | 1f (faction local/strike forces); 1m (pirate and merc threats to quiet contracts); 1k (named merc companies present) |
+| P5d.1 — typed opposing forces (faction, pirate or named merc company) | §A "opposing force", §E | 1f (faction local/strike forces); 1m (landed: pirate and grudge threats to quiet contracts, their companies on contract; Q3, Q5, Q7); 1k (named merc companies present) |
 | P5d.1 — player offers | §A, §C | 1f |
 | P5d.1 — NPC commitments | §D | R11 (an NPC company's contract) |
 | P5d.1 — location and transit | §A | 1h (location); R6b.1 (base HQ); R11 (transit) |
@@ -2394,6 +2448,78 @@ whose design depends on a different choice is re-planned.
     under its `contract` line; the `against` line is unchanged. Hires stay
     quiet otherwise (R11b-D9). *Alternatives:* a Newswire item per hire
     within reach; a `[merc]` line per hire.
+- **Q1 to Q10 — quiet-contract threats. John's choices (the P5d.1m plan's
+  recommendations), settling §E:**
+  - *Q1 — what makes a threat emerge, and the §K exception.* On each 1st,
+    after `runSchemes`, each unresolved standing conflict, in `ConflictId`
+    order, whose position a contract holds on station (`.active`, any
+    outfit; only the player's can, since `conflict.hireStationDay` offers no
+    NPC standing position) draws once. Recorded as an explicit, bounded §K
+    exception beside "the player's own contract results": holding a
+    garrison or cadre position on station is an input; nothing else of the
+    player's is, and a campaign with no such contract draws exactly as
+    before. *Alternative:* every standing need draws, position-independent.
+  - *Q2 — the chance.* One `.politics` draw below
+    `tuning.politics.quiet_threat_chance_bp = 2_000` (`// TUNE`: project
+    value, per eligible standing need per 1st), bounded 0..10 000 at build
+    time with a data fixture; invented, not sourced, for the playtest gate
+    to tune. *Alternatives:* any other value.
+  - *Q3 — who may threaten.* A threat template is an `opening` row whose
+    instigator is a pirate (`row.pirate`) or that targets a grudge seat (in
+    the stock table `pirate_predation` and `grudge_strike`), by one pure
+    rule (`political_event.quietThreat`) and no data-format change.
+    Candidates are `runSchemes`'s own candidate rules restricted to the
+    guarded world (`instigatorEligible`, the row's target rule with its
+    `scheme_reach_ly` reach, a staging world), drawn by `schemeWeight`; no
+    new industry or security scoring. *Alternatives:* a data flag on rows;
+    §E's industry and security scoring as new `// TUNE` weights; a wider
+    pirate reach for threats.
+  - *Q4 — caps.* A child is an offensive conflict and obeys every existing
+    cap: one unresolved offensive conflict per world, an instigator with
+    none unresolved, and `max_open_conflicts`; a standing need with no
+    candidate makes no draw. *Alternative:* children outside the cap.
+  - *Q5 — what the garrison fights.* From the child's strike day until its
+    resolution every contract holding the standing need's position carries
+    the child's strike force and aggressor faction as its opposition (the
+    F4 shape a defender position has), and its engagements route to the
+    child's aggressor companies on station before the house roster (K3,
+    X1); garrison-class cadence and probe scale stay as for security and
+    riot defenders (H1). A garrison position posted or accepted while the
+    child is open carries the same opposition. At resolution the opposition
+    returns to none and `PER`, and the engagement schedule and confirmed
+    orders clear, so a later threat schedules afresh. *Alternatives:*
+    combat cadence and full lances while a threat is open; opposition from
+    discovery.
+  - *Q6 — the notice and the stop.* One `.contract` campaign-log line per
+    player contract holding the standing need's position on the child's
+    discovery day, tagged with that contract and company: `[threat] <world>
+    is threatened by <aggressor faction>: <child's cause>; strike expected
+    <etaText>`; and a new stop reason `threat_discovered` (that contract's
+    id), inside or between contracts, after `employer_notice` and before
+    `payday`, opening F4 Contracts. The inbox stays decisions only (K4, U3,
+    H5 deliver notices as log lines; inbox decisions are P5d.1p's).
+    *Alternative:* a new non-decision inbox event kind.
+  - *Q7 — "whose NPC companies come on a contract".* The child's aggressor
+    recruits through the R11b policy unchanged (at most
+    `npc_hires_per_side`, eligible candidates, arrival by the strike); a
+    threat with no company hired is the strike force alone.
+    *Alternative:* a grudge threat emerges only if a company can be hired.
+  - *Q8 — one side per war.* A child and its standing parent are one war
+    for D16 (`politics.warOf`): holding the parent's defender position
+    refuses the child's aggressor positions `OppositeSide`, and holding a
+    child's aggressor position refuses the parent's; the child's defender
+    positions stay open to a garrison holder. *Alternative:* sides judged
+    per conflict only.
+  - *Q9 — what the outcome does to the garrison contract.* Nothing beyond
+    today's rules: the world moves by `conflictWorldDelta`, the contract's
+    own engagements score it, and it runs to its end. *Alternative:* a
+    contract-level consequence of `aggressor_won`.
+  - *Q10 — when a garrison holder learns of the threat's companies.* The
+    child's aggressor side opposes the garrison holder's contract (the
+    `against` line, arrival and leaving notices, routing, the rival
+    overlay) only from the child's `discovery_day`, so nothing reveals a
+    secret (`preparing`) threat (§A "Who knows what"). *Alternative:* from
+    opening.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

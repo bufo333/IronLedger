@@ -18,6 +18,7 @@ const GameState = state_mod.GameState;
 const contract_mod = @import("../domain/contract.zig");
 const hq_mod = @import("../domain/hq.zig");
 const contract_control = @import("contract_control.zig");
+const politics = @import("politics.zig");
 const founding = @import("founding.zig");
 const posture = @import("posture.zig");
 const treasury = @import("treasury.zig");
@@ -199,6 +200,10 @@ pub const StopReason = enum {
     /// The employer served the combat-ineffective breach notice
     /// (`contract_control.breachNoticeServed`).
     employer_notice,
+    /// A threat to a world one of the outfit's contracts garrisons or
+    /// trains was discovered today (`threatDiscovered`;
+    /// docs/p5d-conflict-world-design.md §E, decision Q6).
+    threat_discovered,
     /// The 1st of the month: payroll and turnover rolls.
     payday,
     /// A running contract closed: completed, breached or failed.
@@ -305,6 +310,16 @@ pub fn watchDay(alloc: std.mem.Allocator, gs: *GameState) !DayWatch {
     };
 }
 
+/// Contract `c` holds a standing need's position
+/// (`Contract.holdsPosition`) and the threat to that need
+/// (`politics.threatOf`) was discovered on `day` (§E "a P5a stop";
+/// decision Q6). False for every other contract and day. Pure.
+pub fn threatDiscovered(gs: *const GameState, c: *const contract_mod.Contract, day: u32) bool {
+    if (!c.holdsPosition()) return false;
+    const child = politics.threatOf(gs, c.conflict_id) orelse return false;
+    return child.discovery_day == day;
+}
+
 /// The one stop owner: must the commander look before the next day runs?
 ///
 /// With `watch` null nothing has advanced yet, and only a decision that
@@ -322,6 +337,7 @@ pub fn advanceStop(gs: *GameState, watch: ?*const DayWatch) ?Stop {
     if (decisionDefaultsBy(gs, day + 1)) return .{ .reason = .decision_due };
     for (gs.event_queue.pending.items) |*ev| if (ev.needsDecision() and @intFromEnum(ev.id) >= w.next_event_id) return .{ .reason = .decision_due };
     for (gs.contracts.values()) |*c| if (gs.contractOwnedByPlayer(c) and contract_control.breachNoticeServed(c, day)) return .{ .reason = .employer_notice, .contract = c.id };
+    for (gs.contracts.values()) |*c| if (gs.contractOwnedByPlayer(c) and threatDiscovered(gs, c, day)) return .{ .reason = .threat_discovered, .contract = c.id };
     if (gs.clock.date.isPayday()) return .{ .reason = .payday };
     for (w.running) |was| if (gs.contracts.getPtr(was.id)) |c| if (c.isClosed()) return .{ .reason = .contract_end, .contract = c.id };
     for (w.running) |was| if (gs.contracts.getPtr(was.id)) |c| if (was.status == .transit and c.status == .active) return .{ .reason = .on_world, .contract = c.id };
@@ -1790,6 +1806,36 @@ test "advanceStop: on one day the earlier StopReason wins" {
     // A decision queued the same day outranks them all.
     try gs.event_queue.push(gs.allocator(), .{ .day = gs.clock.day_index, .kind = .off_contract_request, .options = &.{.{ .label = "ok", .effects = &.{} }}, .deadline_day = gs.clock.day_index + 5 });
     try std.testing.expectEqual(@as(?StopReason, .decision_due), reasonOf(advanceStop(&gs, &watch)));
+}
+
+test "a threat discovered on a payday stops as the threat, and an employer's breach notice the same day outranks it" {
+    // ARCH §6 "The stop model"; docs/p5d-conflict-world-design.md decision
+    // Q6: `threat_discovered` after `employer_notice`, before `payday`.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93601 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const discovery = gs.conflicts.get(t.child).?.discovery_day;
+    gs.clock.day_index = discovery;
+    gs.clock.date = .{ .year = 3025, .month = 4, .day = 1 };
+    try std.testing.expect(gs.clock.date.isPayday());
+    const watch = try watchDay(arena.allocator(), &gs);
+    const stop = advanceStop(&gs, &watch).?;
+    try std.testing.expectEqual(StopReason.threat_discovered, stop.reason);
+    try std.testing.expectEqual(t.contract, stop.contract);
+    // The day before, or for a contract that no longer holds the position,
+    // the payday stops instead.
+    gs.contracts.getPtr(t.contract).?.status = .completed;
+    try std.testing.expectEqual(@as(?StopReason, .payday), reasonOf(advanceStop(&gs, &watch)));
+    gs.contracts.getPtr(t.contract).?.status = .active;
+    gs.clock.day_index = discovery - 1;
+    try std.testing.expectEqual(@as(?StopReason, .payday), reasonOf(advanceStop(&gs, &watch)));
+    // The employer's notice served today outranks the threat.
+    gs.clock.day_index = discovery;
+    gs.contracts.getPtr(t.contract).?.ineffective_since = discovery;
+    try std.testing.expect(contract_control.breachNoticeServed(gs.contracts.getPtr(t.contract).?, discovery));
+    try std.testing.expectEqual(@as(?StopReason, .employer_notice), reasonOf(advanceStop(&gs, &watch)));
 }
 
 /// A hull of `rarity`, already numbered, that the board releases tomorrow.

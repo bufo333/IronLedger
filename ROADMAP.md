@@ -2054,7 +2054,12 @@ matter until something does.
     contract fights from its conflict's strike day; a threatened conflict's
     defender and, on each 1st, an open conflict's losing side hire merc
     companies that can arrive in time, each hire with its cause; schema v92.
-  - P5d.1m quiet-contract threats for garrison and cadre.
+  - P5d.1m quiet-contract threats (delivered): on each 1st a standing need
+    held on station may draw a pirate or grudge threat, a travelling child
+    conflict (`parent_conflict`) whose companies come on contract; a
+    `[threat]` notice and a stop on its discovery; the garrison faces its
+    strike force and companies from the strike to its resolution; a threat
+    and its need are one war for `OppositeSide`; schema v93.
   - P5d.1n intrigue and beats.
   - P5d.1o competition: NPC bids fill positions.
   - P5d.1p political decisions in the inbox.

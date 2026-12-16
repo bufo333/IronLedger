@@ -939,6 +939,7 @@ pub fn advanceStopText(stopped: @FieldType(game.commands.Result, "stopped")) []c
         .contact => "contact ahead — give battle orders",
         .decision_due => "a decision is waiting in your inbox",
         .employer_notice => "the employer has served notice: combat-ineffective, breach follows the grace window",
+        .threat_discovered => "a threat to a world you garrison has been discovered",
         .payday => "payday — salaries due",
         .contract_end => "a contract has closed",
         .on_world => "a company has arrived on its contract world",

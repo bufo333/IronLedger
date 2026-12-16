@@ -1103,9 +1103,10 @@ pub fn causeLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) 
     return table.plain(alloc, try politics.causeText(alloc, gs, backer));
 }
 
-/// The merc companies known today on the other side of an offer's or
-/// contract's conflict (docs/p5d-conflict-world-design.md §A "Briefing
-/// honesty", §F "Timing"; `merc_contracts.forcesKnown`): each by name,
+/// The merc companies known today on the side an offer's or contract's
+/// position fights (docs/p5d-conflict-world-design.md §A "Briefing
+/// honesty", §F "Timing"; decision Q10; `merc_contracts.opposingSide`,
+/// `merc_contracts.forcesKnown`): each by name,
 /// escaped (rule 41), with its employer, "on station" or arriving on its
 /// expected day (`clock_mod.etaText`), in that owner's order, and when a
 /// rival on `c` names the company (`rivals.opposingRival`) that rival's
@@ -1116,7 +1117,10 @@ pub fn causeLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) 
 /// `CorruptSave` for a company no record holds.
 pub fn opposingForcesLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) ![]const u8 {
     const day = gs.clock.day_index;
-    const known = try merc_contracts.forcesKnown(gs, alloc, c.conflict_id, c.side.other(), day);
+    const known: []const merc_contracts.KnownForce = if (merc_contracts.opposingSide(gs, c, day)) |opposing|
+        try merc_contracts.forcesKnown(gs, alloc, opposing.conflict, opposing.side, day)
+    else
+        &.{};
     if (known.len == 0) return "{d}no merc company on the other side{/}";
     var out: std.ArrayListUnmanaged(u8) = .empty;
     for (known, 0..) |k, i| {
@@ -5984,6 +5988,37 @@ test "the active contract shows its next engagement on the day it can be fought:
     try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "next engagement ~day {d}", .{strike}), (try nextEngagementTextForTest(a, &gs, cid)).?);
     c.next_battle_day = strike + 5;
     try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "next engagement ~day {d}", .{strike + 5}), (try nextEngagementTextForTest(a, &gs, cid)).?);
+}
+
+test "a garrison's against line names its threat's aggressor company only from the threat's discovery, and another world's garrison's names none" {
+    // docs/p5d-conflict-world-design.md §A "Who knows what"; decisions Q10;
+    // rule 71.
+    const politics_m = @import("politics.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93301 });
+    defer gs.deinit();
+    const t = try politics_m.threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const company = gs.merc_companies.keys()[0];
+    _ = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
+    const name = try table.plain(a, gs.merc_companies.get(company).?.unit_name);
+    // Another world's standing need held by a second garrison.
+    var other = gs.contracts.get(t.contract).?;
+    other.id = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    other.conflict_id = for (gs.conflicts.values()) |*n| {
+        if (n.family == .standing and n.outcome == null and !std.mem.eql(u8, n.planet_key, child.planet_key)) break n.id;
+    } else unreachable;
+    const none = "{d}no merc company on the other side{/}";
+    gs.clock.day_index = child.discovery_day - 1;
+    try std.testing.expectEqualStrings(none, try opposingForcesLine(a, &gs, gs.contracts.getPtr(t.contract).?));
+    gs.clock.day_index = child.discovery_day;
+    const line = try opposingForcesLine(a, &gs, gs.contracts.getPtr(t.contract).?);
+    try std.testing.expect(std.mem.startsWith(u8, line, name));
+    try std.testing.expect(std.mem.indexOf(u8, line, "{c}on station{/}") != null);
+    try std.testing.expectEqualStrings(none, try opposingForcesLine(a, &gs, &other));
 }
 
 test "the against line names, beside a known company, the rival on the contract naming it and its status, escaped; nothing beside a company no enemy-side rival names; and an offer's brief names none" {

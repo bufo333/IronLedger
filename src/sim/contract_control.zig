@@ -36,6 +36,7 @@ const rivals_m = @import("rivals.zig");
 const officers_m = @import("officers.zig");
 const personnel = @import("personnel.zig");
 const merc_contracts = @import("merc_contracts.zig");
+const politics = @import("politics.zig");
 
 pub const grace_days: u32 = tuning.contract.grace_days;
 pub const cooling_days: u32 = tuning.contract.cooling_days;
@@ -528,10 +529,11 @@ pub fn checkEffectiveness(gs: *GameState) !void {
 /// docs/p5d-conflict-world-design.md decisions U2, U3): by
 /// `breachMercCompanyContract`, the player's recall with the player's own
 /// effects omitted, so the company leaves the forces present today. Each
-/// player contract holding a position (`Contract.holdsPosition`) on the
-/// other side of `c`'s conflict gets one `.contract` log line tagged with
-/// it and its company, `[opposition]` and the company's leaving
-/// (`merc_contracts.leavingNoticeText`); none when no such position is held.
+/// player contract holding a position (`Contract.holdsPosition`) whose
+/// opposing side is `c`'s (`merc_contracts.opposes`) gets one `.contract`
+/// log line tagged with it and its company, `[opposition]` and the
+/// company's leaving (`merc_contracts.leavingNoticeText`); none when no
+/// such position is held.
 /// Every notice is formatted and its log room reserved before the breach's
 /// first change (rules 12, 17), so an error changes nothing. Draws nothing.
 fn breachIneffectiveMercContract(gs: *GameState, id: types.MercCompanyId, c: *const contract_mod.Contract) !void {
@@ -541,7 +543,7 @@ fn breachIneffectiveMercContract(gs: *GameState, id: types.MercCompanyId, c: *co
     var notices: std.ArrayListUnmanaged(state_mod.LogEntry) = .empty;
     if (c.conflict_id != .none) for (gs.contracts.values()) |*held| {
         if (!gs.contractOwnedByPlayer(held) or !held.holdsPosition()) continue;
-        if (held.conflict_id != c.conflict_id or held.side != c.side.other()) continue;
+        if (!merc_contracts.opposes(gs, held, c, gs.clock.day_index)) continue;
         const text = try merc_contracts.leavingNoticeText(sa, gs, id, c);
         try notices.append(sa, try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[opposition] {s}", .{text}));
     };
@@ -1089,10 +1091,12 @@ fn findOffer(gs: *GameState, offer_id: types.ContractId) ?usize {
 /// §A "Arriving late" and "Both sides"; decisions D15, D16):
 /// `error.TooLateToArrive` once the day is past its `close_day`, and
 /// `error.OppositeSide` while `outfit`, the accepting company's, holds a
-/// position on the other side of the same conflict
-/// (`Contract.holdsPosition`, `GameState.contractOutfit`): both sides are
-/// barred per outfit, so another outfit's position never refuses it. A
-/// position with no backer is never refused for either. Pure.
+/// position on the other side of the same war (`Contract.holdsPosition`,
+/// `GameState.contractOutfit`; `politics.warOf`: a threat and the standing
+/// need it threatens are one war, whose need's position is its defender's,
+/// decision Q8): both sides are barred per outfit, so another outfit's
+/// position never refuses it. A position with no backer is never refused
+/// for either. Pure.
 pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
     return requireSlotOpen(gs, .{ .close_day = offer.close_day, .conflict_id = offer.conflict_id, .side = offer.side }, outfit);
 }
@@ -1110,8 +1114,10 @@ pub const PositionSlot = struct {
 pub fn requireSlotOpen(gs: *const GameState, slot: PositionSlot, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
     if (slot.close_day) |close| if (gs.clock.day_index > close) return error.TooLateToArrive;
     if (slot.conflict_id == .none) return;
+    const war = politics.warOf(gs, slot.conflict_id);
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id == slot.conflict_id and c.side != slot.side and c.holdsPosition() and std.meta.eql(gs.contractOutfit(c), outfit)) return error.OppositeSide;
+        if (c.conflict_id == .none or c.side == slot.side or !c.holdsPosition()) continue;
+        if (politics.warOf(gs, c.conflict_id) == war and std.meta.eql(gs.contractOutfit(c), outfit)) return error.OppositeSide;
     }
 }
 
@@ -1202,6 +1208,13 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
     // RNG consumption order is unchanged for existing saves (plan: RNG order).
     // instantiateOfficers does NOT advance next_officer_arc_id — the commit phase does (rules 7, 11-13).
     try officers_m.instantiateOfficers(gs, &c, gs.next_officer_arc_id); // failure-atomic: c is still local
+    // The position faces what its backer gives it today, so a standing
+    // need's garrison accepted while a threat to it is open faces the
+    // threat (decision Q5); an offensive position's is the posted one.
+    if (c.conflict_id != .none) {
+        const opposition = try politics.positionOpposition(gs, c.conflict_id, c.side, gs.clock.day_index);
+        c.setOpposition(opposition.enemy_key, opposition.force);
+    }
     const money = acceptanceMoney(&c);
     c.monthly_net = money.monthly_net;
 
@@ -1395,8 +1408,9 @@ comptime {
 /// (`contract_market.drawPositionKind` among the side's `sideKinds`), the
 /// terms (`contract_market.positionTerms`) priced off its own outfit's
 /// `companyOpsCost` with the market margin, a neutral rating, standing 0,
-/// no cooling and no beachhead premium, the side's opposition, the
-/// objective (`setObjective`) and the money (`acceptanceMoney`). Committed
+/// no cooling and no beachhead premium, the side's opposition and enemy
+/// (`politics.positionOpposition`), the objective (`setObjective`) and the
+/// money (`acceptanceMoney`). Committed
 /// under the next `ContractId`: the contract in transit from where the
 /// company stands, employer the side's faction and enemy the other side's,
 /// posted by no board; the company off its world; its base HQ's funds moved
@@ -1417,7 +1431,7 @@ pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: cont
     const conflict = gs.conflicts.getPtr(conflict_id) orelse return error.UnknownConflict;
     const on_station_by = conflict_mod.hireStationDay(conflict, side, gs.clock.day_index) orelse return error.NoPosition;
     const employer = conflict_mod.sideFaction(conflict, side) orelse return error.CorruptSave;
-    const enemy = conflict_mod.sideFaction(conflict, side.other()) orelse return error.CorruptSave;
+    const opposition = try politics.positionOpposition(gs, conflict_id, side, gs.clock.day_index);
     const world = planet_mod.find(conflict.planet_key) orelse return error.CorruptSave;
     const from = planet_mod.find(sites.sitePlanetKey(gs, .{ .company = company_force }) orelse return error.CorruptSave) orelse return error.CorruptSave;
     const dist = planet_mod.distanceLy(from, world);
@@ -1435,7 +1449,7 @@ pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: cont
     var c = contract_market.positionTerms(&rng, .politics, .{
         .kind = kind,
         .employer_key = employer,
-        .enemy_key = enemy,
+        .enemy_key = opposition.enemy_key,
         .world = world,
         .beachhead = false,
         .dist_ly = dist,
@@ -1444,7 +1458,7 @@ pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: cont
         .rating_pay_bp = types.full_bp,
         .employer_cooling = false,
         .employer_standing = 0,
-        .opposition = conflict_mod.opposition(conflict, side),
+        .opposition = opposition.force,
         .conflict_id = conflict_id,
         .side = side,
         .on_station_by = on_station_by,
@@ -1667,6 +1681,61 @@ test "accepting a position changes nothing when any allocation fails" {
         defer copy.arena.child_allocator = backing;
         if (acceptContract(&copy, w.defender, w.alpha)) |_| {
             try std.testing.expectEqual(contract_mod.ConflictSide.defender, copy.contracts.get(w.defender).?.side);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&copy));
+            failures += 1;
+        }
+    }
+    try std.testing.expect(failures > 0);
+}
+
+test "a garrison accepted while its need's threat is open takes the threat's opposition, its first enemy-side rival naming the threat's company on station, and accepting it changes nothing when any allocation fails" {
+    // docs/p5d-conflict-world-design.md §D "Rival overlay"; decisions Q5,
+    // Q10, K1; rules 12, 69.
+    const digest = @import("digest.zig");
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93401 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    const o = conflict_mod.offense(&child).?;
+    gs.clock.day_index = o.strike_day;
+    gs.clock.date = .{ .year = 3025, .month = 3, .day = 15 };
+    try politics.advanceWorld(&gs);
+    const company = gs.merc_companies.keys()[0];
+    _ = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
+    // A garrison position on the same need, posted before the threat struck.
+    const bravo = try @import("starter_company.zig").generateInto(&gs, "Bravo");
+    const need = gs.conflicts.get(t.need).?;
+    const offer_id: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contract_offers.append(gs.allocator(), .{ .id = offer_id, .kind = .garrison_duty, .employer_key = need.defender.faction_key, .enemy_key = "PER", .planet_key = need.planet_key, .terms = .{ .length_months = 12, .base_pay_month = 100_000 }, .offer_hq = gs.seat(), .conflict_id = t.need, .side = .defender });
+    const before = digest.stateHash(&gs);
+    var failures: usize = 0;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        var copy = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&copy);
+        var failing = std.testing.FailingAllocator.init(copy.arena.child_allocator, .{ .fail_index = i });
+        const backing = copy.arena.child_allocator;
+        copy.arena.child_allocator = failing.allocator();
+        defer copy.arena.child_allocator = backing;
+        if (acceptContract(&copy, offer_id, bravo)) |_| {
+            const c = copy.contracts.get(offer_id).?;
+            try std.testing.expectEqualStrings(o.aggressor.faction_key, c.enemy_key);
+            try std.testing.expectEqual(o.strike_force.lances, c.enemy_lances);
+            try std.testing.expectEqual(o.strike_force.quality, c.enemy_quality);
+            try std.testing.expectEqual(o.strike_force.lance_bv, c.enemy_lance_bv);
+            try std.testing.expectEqual(o.strike_force.lance_tons, c.enemy_lance_tons);
+            try std.testing.expect(!c.facesNoThreat());
+            const first_enemy = for (c.rival_ids.items) |id| {
+                const rv = copy.rival(id).?;
+                if (rv.side == .enemy) break rv;
+            } else return error.TestNoEnemyRival;
+            try std.testing.expectEqual(company, first_enemy.merc_company_id);
+            try politics.validate(&copy);
             break;
         } else |err| {
             try std.testing.expectEqual(error.OutOfMemory, err);
@@ -2146,11 +2215,11 @@ test "the NPC entry refuses the defender before discovery, either side of a stan
         }
         const before = digest.stateHash(&g);
         const next_id = g.next_contract_id;
-        const politics = g.rng.encode(.politics);
+        const stream = g.rng.encode(.politics);
         try std.testing.expectError(case.expected, hireMercCompany(&g, case.conflict, case.side, root));
         try std.testing.expectEqual(before, digest.stateHash(&g));
         try std.testing.expectEqual(next_id, g.next_contract_id);
-        try std.testing.expectEqualSlices(u8, &politics, &g.rng.encode(.politics));
+        try std.testing.expectEqualSlices(u8, &stream, &g.rng.encode(.politics));
     }
 }
 
@@ -2190,7 +2259,7 @@ fn expectHireAtomicForTest(kind: conflict_mod.HireKind) !void {
         }
         const before = digest.stateHash(&gs);
         const next_id = gs.next_contract_id;
-        const politics = gs.rng.encode(.politics);
+        const stream = gs.rng.encode(.politics);
         // Every further campaign allocation reaches the failing allocator.
         gs.arena.state.used_list = null;
         gs.arena.state.free_list = null;
@@ -2204,7 +2273,7 @@ fn expectHireAtomicForTest(kind: conflict_mod.HireKind) !void {
             try std.testing.expectEqual(error.OutOfMemory, err);
             try std.testing.expectEqual(before, digest.stateHash(&gs));
             try std.testing.expectEqual(next_id, gs.next_contract_id);
-            try std.testing.expectEqualSlices(u8, &politics, &gs.rng.encode(.politics));
+            try std.testing.expectEqualSlices(u8, &stream, &gs.rng.encode(.politics));
             failures += 1;
         }
     }

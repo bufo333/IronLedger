@@ -81,12 +81,48 @@ fn runReturns(gs: *GameState) void {
     }
 }
 
+/// The side a contract's position fights on `day` (§A "Battle routing";
+/// docs/p5d-conflict-world-design.md decisions K3, Q5, Q10): a conflict and
+/// one of its sides.
+pub const OpposingSide = struct {
+    conflict: types.ConflictId,
+    side: contract_mod.ConflictSide,
+};
+
+/// The side contract `c`'s position fights on `day`: for an offensive
+/// backer, its other side; for a standing need, its threat's aggressor side
+/// (`politics.threatOf`) from that threat's `discovery_day` while it is
+/// unresolved, so nothing names a secret threat's companies (§A "Who knows
+/// what"; decision Q10); null for a standing need with no known threat and
+/// a contract with no loaded backer. The one opposing-side owner: arrival
+/// and leaving notices, battle routing (`battle.opforPool`), the rival
+/// overlay (`rivals.instantiateRivals`) and the against line
+/// (`queries.opposingForcesLine`) read it. Pure.
+pub fn opposingSide(gs: *const GameState, c: *const contract_mod.Contract, day: u32) ?OpposingSide {
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return null;
+    switch (backer.family) {
+        .offensive => return .{ .conflict = c.conflict_id, .side = c.side.other() },
+        .standing => {
+            const child = politics.threatOf(gs, c.conflict_id) orelse return null;
+            if (day < child.discovery_day) return null;
+            return .{ .conflict = child.id, .side = .aggressor };
+        },
+    }
+}
+
+/// Whether `held`'s position fights NPC contract `npc`'s side on `day`
+/// (`opposingSide`): the notices' one matching rule. Pure.
+pub fn opposes(gs: *const GameState, held: *const contract_mod.Contract, npc: *const contract_mod.Contract, day: u32) bool {
+    const opp = opposingSide(gs, held, day) orelse return false;
+    return opp.conflict == npc.conflict_id and opp.side == npc.side;
+}
+
 /// The arrivals step: each NPC contract whose arrival day has come is on
 /// station (`contract_control.arrive`), in merc company id order. Each
 /// arrival opposing a player position is announced (§A "Briefing
 /// honesty"): for every player contract that holds a position
-/// (`Contract.holdsPosition`) on the other side of the arrival's conflict,
-/// one `.contract` log line tagged with that contract and its company,
+/// (`Contract.holdsPosition`) whose opposing side (`opposes`) is the
+/// arrival's, one `.contract` log line tagged with that contract and its company,
 /// naming who arrives, for whom and why (`arrivalNoticeText`). Every
 /// notice is formatted and its log room reserved before the first arrival
 /// commits (rules 12, 17), so an error changes nothing. An arrival
@@ -103,7 +139,7 @@ fn runArrivals(gs: *GameState) !void {
         if (!contract_control.arrivalDue(c, today) or c.conflict_id == .none) continue;
         for (gs.contracts.values()) |*held| {
             if (!gs.contractOwnedByPlayer(held) or !held.holdsPosition()) continue;
-            if (held.conflict_id != c.conflict_id or held.side != c.side.other()) continue;
+            if (!opposes(gs, held, c, today)) continue;
             const text = try arrivalNoticeText(sa, gs, id, c);
             try notices.append(sa, try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[opposition] {s}", .{text}));
         }
@@ -1716,6 +1752,74 @@ test "an NPC contract breached as combat-ineffective tells each player position 
     }
     try std.testing.expectEqual(news_count, gs.news_items.count());
     try std.testing.expectEqual(ledger, gs.ledger.transactions.items.len);
+}
+
+test "a garrison is told of its threat's aggressor companies only from the threat's discovery: an arrival before it is quiet, and an arrival after it and that company's combat-ineffective breach are each announced to the garrison once" {
+    // docs/p5d-conflict-world-design.md §A "Who knows what"; decisions Q10,
+    // K4, U3.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 93101 });
+    defer gs.deinit();
+    const t = try politics.threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    // Two of the threat's aggressor hires, in transit, each committing its
+    // company's fieldable line.
+    const companies = [2]types.MercCompanyId{ gs.merc_companies.keys()[0], gs.merc_companies.keys()[1] };
+    var hires: [2]types.ContractId = undefined;
+    for (companies, &hires) |company, *hire| {
+        hire.* = try onStationForTest(&gs, company, t.child, .aggressor);
+        const c = gs.contracts.getPtr(hire.*).?;
+        c.status = .transit;
+        c.start_day = null;
+        c.end_day = null;
+        c.committed_bv = contract_control.fieldableBv(&gs, c.assigned_company);
+        try std.testing.expect(c.committed_bv > 0);
+    }
+    const notices = struct {
+        fn since(g: *const GameState, from: usize) usize {
+            var count: usize = 0;
+            for (g.event_log.items[from..]) |e| count += @intFromBool(std.mem.indexOf(u8, e.text, "[opposition]") != null);
+            return count;
+        }
+    }.since;
+    // The first arrives the day before the discovery: quiet.
+    gs.contracts.getPtr(hires[0]).?.arrive_day = child.discovery_day - 1;
+    gs.contracts.getPtr(hires[1]).?.arrive_day = child.discovery_day + 1;
+    gs.clock.day_index = child.discovery_day - 2;
+    gs.clock.advance();
+    var log = gs.event_log.items.len;
+    try runDaily(&gs);
+    try std.testing.expectEqual(contract_mod.ContractStatus.active, gs.contracts.get(hires[0]).?.status);
+    try std.testing.expectEqual(@as(usize, 0), notices(&gs, log));
+    // The second arrives after it: announced to the garrison.
+    gs.clock.day_index = child.discovery_day;
+    gs.clock.advance();
+    log = gs.event_log.items.len;
+    try runDaily(&gs);
+    try std.testing.expectEqual(contract_mod.ContractStatus.active, gs.contracts.get(hires[1]).?.status);
+    try std.testing.expectEqual(@as(usize, 1), notices(&gs, log));
+    var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer scratch.deinit();
+    const arrival = for (gs.event_log.items[log..]) |e| {
+        if (std.mem.indexOf(u8, e.text, "[opposition]") != null) break e;
+    } else unreachable;
+    try std.testing.expectEqual(t.contract, arrival.contract);
+    try std.testing.expectEqual(t.company, arrival.company);
+    const reaches = try arrivalNoticeText(scratch.allocator(), &gs, companies[1], gs.contracts.getPtr(hires[1]).?);
+    try std.testing.expect(std.mem.endsWith(u8, arrival.text, reaches));
+    // Mauled past the grace window, it leaves, and the garrison is told.
+    try unseatForTest(&gs, companies[1], null);
+    gs.contracts.getPtr(hires[1]).?.ineffective_since = gs.clock.day_index;
+    for (0..contract_control.grace_days) |_| gs.clock.advance();
+    log = gs.event_log.items.len;
+    try contract_control.checkEffectiveness(&gs);
+    try std.testing.expectEqual(contract_mod.ContractStatus.breached, gs.contracts.get(hires[1]).?.status);
+    try std.testing.expectEqual(@as(usize, 1), notices(&gs, log));
+    const leaving = for (gs.event_log.items[log..]) |e| {
+        if (std.mem.indexOf(u8, e.text, "[opposition]") != null) break e;
+    } else unreachable;
+    try std.testing.expectEqual(t.contract, leaving.contract);
+    const leaves = try leavingNoticeText(scratch.allocator(), &gs, companies[1], gs.contracts.getPtr(hires[1]).?);
+    try std.testing.expect(std.mem.endsWith(u8, leaving.text, leaves));
 }
 
 test "the clock judges only a merc company's contract on station: on two worlds only the mauled company's contract breaches, and a company off contract or a contract in transit is never judged" {

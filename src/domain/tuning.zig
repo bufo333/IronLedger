@@ -1015,6 +1015,12 @@ pub const Tuning = struct {
         /// docs/p5d-conflict-world-design.md §D "Emergency late hiring",
         /// decisions D14, H3). Drawn on `.politics`.
         npc_escalation_chance_bp: types.Bp,
+        /// Chance, in basis points of `types.full_bp` per 1st of the month,
+        /// that an unresolved standing need whose position a contract holds
+        /// on station draws a threat (`politics.threatEmerges`;
+        /// docs/p5d-conflict-world-design.md §E "Threat emergence", decisions
+        /// Q1, Q2). Drawn on `.politics`, once per eligible need.
+        quiet_threat_chance_bp: types.Bp,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

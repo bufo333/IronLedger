@@ -751,7 +751,8 @@ medbay or restless crew stay on the Desk) ·
 no contract runs and nothing is building, and every log row the advance
 produced (`queries.logSpan`), oldest first, in front of the screen the stop
 is about — the tab where it is acted on (F4 Contracts for new positions
-posted between contracts), or the after-action, battle
+posted between contracts and for a threat discovered against a world a
+contract garrisons), or the after-action, battle
 decision, battle screen or battle orders it waits on, which Enter or Esc
 then opens; an outfit that folds goes to the saved GAME OVER instead) ·
 **Decision** (options with effects, default marked; a line too long for
