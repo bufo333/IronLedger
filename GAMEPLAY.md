@@ -355,9 +355,23 @@ company would on the same route, and is paid by the same terms (an advance,
 a signing bonus less its share of the freight, then the monthly net while it
 is on station), all quietly: nothing reaches your ledger or news, and
 nothing reaches your log unless it arrives or leaves against you (below). A company
-that arrives too late is not hired. Its sheet on the Merc companies report
-shows where it is — on its way, on the contract's world, or home — and the
-contract it is on.
+that arrives too late is not hired. Once the defender learns a strike is
+coming, the defending house hires one company of its own the same way —
+one that can reach the world by the strike, of neither the attacker's house
+nor one of its own foes; a company of the defender's own house may defend
+it. And while the fighting runs, on the 1st of each month the side that is
+losing (its share of the strength on the world, house forces and hired
+companies together, below half) may hire one more company that can arrive
+before the war is decided. Your own contracts never decide who is hired.
+Its sheet on the Merc companies report shows where it is — on its way, on
+the contract's world, or home — the contract it is on, and why it was
+hired: the war's own cause, the defender holding its world, or a losing
+side hiring against the other.
+
+Fighting starts on the strike day, for everyone: a company that reaches the
+world earlier, yours or a hired one, holds its position until the strike,
+and the local garrison, warned since the defender learned of the strike,
+meets everyone opposing it from that day.
 
 A hired company on the world fights its own war there, on the schedule your
 companies keep: the house force or the local garrison it was hired against,
@@ -384,7 +398,8 @@ the Contracts screen and the offer on the board each name the companies on
 the other side that you know of: those on the world, and those on their way
 with the day they are due once their hire is known. When a company arrives
 on the world while you hold the other side of its war, the campaign log
-says who arrived, for whom and why; it does not stop the clock. A company
+says who arrived, for whom and why — why that company was hired; it does
+not stop the clock. A company
 that a rival on your contract names shows that rival and whether it is
 hostile, active or allied beside it; nothing says which company the next
 battle will meet, since that is settled on the day. After the battle, the
@@ -563,9 +578,12 @@ rival or at the target of a grudge, a disloyal governor declares its world
 free and its liege sends troops, a pirate world sends raiders to plunder.
 Each war is prepared in secret, then the threatened side discovers it —
 sooner if it keeps an intelligence chief, and always some days before the
-blow lands — then the strike force arrives from its nearest world and the
-fighting starts, and some weeks later the war is decided by the strength
-of the two forces. The result changes the world fought over: a world that
+blow lands, and its garrison stands to and its house hires a company if one
+can arrive in time — then the strike force arrives from its nearest world
+and the fighting starts, for every company on the world at once; a losing
+side may hire another company on a 1st while the fighting runs; and some
+weeks later the war is decided by the strength of the two forces and the
+companies each side has on the world. The result changes the world fought over: a world that
 falls loses security and its holder's grip, and one that holds is the
 stronger for it, though either way the fighting strains it. In the
 console, `conflicts` lists every war its defender has discovered, with the

@@ -216,6 +216,11 @@ on `.politics`. Each is shown on the conflict record.
 | `strike_day` reached | Fighting starts. State `open`. | — |
 | `expires_day` / resolution | §C resolution | — |
 
+*Landed in P5d.1l (H1):* fighting starts on the strike day for every
+contract the conflict backs, the player's included: a company on station
+before it holds its position, and its first engagement is scheduled from
+the strike day (`conflict.fightingFrom`, `battle.fightsEngagements`).
+
 **Discovery (D12):**
 
 - intelligence day = T0 + an intelligence lag drawn on `.politics`, shortened by
@@ -589,10 +594,10 @@ advance and signing bonus less the outbound freight, and each payday's
 monthly net, move quietly into its base HQ's funds. It completes at its end
 day with no player effect and travels home by the recall rule (R11b-D6). A
 company on its own contract is committed and never drawn by the rival
-overlay (R11b-D8). Not landed: defender and late hiring (P5d.1l, P5d.1m) and
-release at the conflict's resolution (R11b-D6). The overlay's replacement by
-`forcesPresent` and commitments in the resolution sum (R11b-D10) landed in
-P5d.1k.
+overlay (R11b-D8). Not landed: release at the conflict's resolution
+(R11b-D6). The overlay's replacement by `forcesPresent` and commitments in
+the resolution sum (R11b-D10) landed in P5d.1k; defender and escalation
+hires landed in P5d.1l (below).
 
 *Landed in R12:* the dissolving company's breach (R11b-D7, R12-D4). A
 company that folds (§L7) walks out on its running contract by the player's
@@ -720,12 +725,43 @@ contract's line holds and recovered or dispersed by the P4 rule on one the
 house holds), the contract's `battles_fought` and `casualties`, and each
 fighting company's repair push. Nothing else, and nothing the player sees
 but through the company sheet, the `against` line and the leaving notice a
-beaten company's breach writes (X5). Only aggressor sides hire today, so
-in play an NPC contract meets the defender's house or local force; company
-against company is reached once defender sides hire (P5d.1l), with no
-further rule. No new number, table row, verb, screen or stream; no schema
-step: every value lies in an existing column or record the loader already
-admits.
+beaten company's breach writes (X5). No new number, table row, verb,
+screen or stream; no schema step: every value lies in an existing column or
+record the loader already admits. Since P5d.1l both sides hire, so company
+against company is reached in play with no further rule.
+
+*Landed in P5d.1l:* defender reaction and late hiring (D13, D14; decisions
+H1–H5). Fighting starts on the strike day (H1): a contract an offensive
+conflict backs, every outfit's, fights no engagement before that
+conflict's `strike_day` (`conflict.fightingFrom`, read by
+`battle.fightsEngagements`), so a company on station early holds its
+position and the local force, standing to from discovery, fights every
+contract opposing it from the strike; a v91 save's pre-strike schedule is
+not due before the strike and falls due on it. The hire command takes a
+side (`contract_control.hireMercCompany`): the position a side offers
+today (`conflict.hireStationDay`) wants its company by the strike day for
+the aggressor while `preparing` or `threatened` and for the defender while
+`threatened`, and by the conflict's `expires_day` for either side while
+`open`; none otherwise (`NoPosition`). The policy (`merc_contracts.runDaily`)
+hires, conflict by conflict: the aggressor while it prepares (R11b-D3); the
+defender while it is threatened, at most `npc_hires_per_side` (1), the
+candidates mirrored (neither the aggressor's faction nor a foe of the
+defender's; a defender-faction company may defend its own house's world)
+and each refused `TooLateToArrive` unless it reaches the strike (H2); and
+on each 1st an open conflict's losing side (`conflict.losingSide` of
+`politics.resolutionChanceBp` today, the resolution's own strength sum),
+when its faction hires, draws once on `.politics` below
+`npc_escalation_chance_bp` (3 000, `// TUNE`) and on a hit hires one company
+that can arrive before the resolution, the draw spent when none can (H3).
+Each hire's cause is derived from its side and station day
+(`conflict.hireKind`, `politics.hireCauseText`): a recruitment carries the
+conflict's cause, a defence "<defender personage> hires to hold <world>
+against <aggressor faction>", an escalation "<side personage>, losing ground
+on <world>, hires against <other faction>" (H4), named in the late-arrival
+notice and on the company sheet's `cause` line and nowhere else (H5).
+Schema v92 admits an escalation's station day on another outfit's contract
+whose company left on or after the strike; the v91 → v92 migration changes
+no row (`migrateV91ToV92`).
 
 ## §E Garrison and cadre: the threat that chooses to come (D3)
 
@@ -1390,7 +1426,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **R12** operating costs and solvency (landed) | The player's monthly bill, payroll and HQ upkeep owners charge NPC outfits; dissolution follows P6 (R12-D1–D6; schema v88) | R11b, P6 | an idle company's burn equals the player owners' for the same assets |
 | **R13** NPC policy growth (landed) | Upgrades, the cash-pressure ladder, earned air and promotion (former 4g–4j policy) as policy calling R9/R10; the §L9 recovery proof; NPC armour bought by the parts pass; the reserve floor on every NPC hull buy; schema v89 (`band_since_day`) (R13-D1–D10) | R12 | §L9 recovery and its no-supply twin |
 | **P5d.1k** present forces are the opposition (landed) | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
-| **P5d.1l** defender reaction and late hiring | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause | 1k | hire only if it can arrive; escalation independent of the player |
+| **P5d.1l** defender reaction and late hiring (landed) | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause (H1–H5; schema v92) | 1k | hire only if it can arrive; escalation independent of the player |
 | **P5d.1m** quiet-contract threats | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
@@ -1599,11 +1635,13 @@ whose design depends on a different choice is re-planned.
     companies that can arrive by the strike day.
   - *Alternatives:* positions only (no NPC defender hires); add a house
     reinforcement force that travels from the nearest own world (mirrors D19).
+  - *Settled by P5d.1l decisions H1, H2, H4, H5* (below).
 - **D14 — emergency late hiring.**
   - *Recommended:* a monthly escalation hire during `open` fighting, each with
     a cause beat, joining only on arrival.
   - *Alternatives:* none after discovery; or unlimited hiring until resolution
     (more volatile).
+  - *Settled by P5d.1l decisions H3, H4, H5* (below).
 - **D15 — what posts when, and board cadence.**
   - *Recommended:* aggressor positions from T0, defender positions from
     discovery, and garrison/cadre any time. Positions post daily with their own
@@ -2299,6 +2337,63 @@ whose design depends on a different choice is re-planned.
     leaving notice (the R11b-D9 and R12-D6 pattern). *Alternatives:* an
     `[opposition]` line to a player holding the other side when an opposing
     company fights; a Newswire item per NPC engagement in reach.
+- **H1 to H5 — defender reaction and late hiring. John's choices (the
+  P5d.1l plan's recommendations), settling D13 and D14:**
+  - *H1 — what "the local force is alerted" means.* Fighting starts on the
+    strike day: no contract an offensive conflict backs, any outfit's, the
+    player's included, fights an engagement before that conflict's strike
+    day (`conflict.fightingFrom`, read by `battle.fightsEngagements`); a
+    company on station early holds its position and is first scheduled
+    from the strike day by `nextBattleGap`. From discovery the local force
+    stands to, and it fights every contract opposing it from the strike.
+    *Alternatives:* the discovery news is the alert and contracts fight from
+    arrival; an `[opposition]` alert line to each player position on the
+    aggressor side on discovery, contracts fighting from arrival.
+  - *H2 — defender hires.* Daily while the conflict is `threatened`, in
+    `ConflictId` order, its defender side hires up to `npc_hires_per_side`
+    (1) NPC contracts, candidates in (arrival day, `MercCompanyId`) order,
+    eligible as R11b-D3 mirrored (undissolved, ready, not under strength,
+    home, uncommitted, of neither the aggressor's faction nor a foe of the
+    defender's; a defender-faction company may defend its own house's
+    world), through the player's acceptance: one that cannot arrive by the
+    known strike day is refused `TooLateToArrive` and the next is tried. Its
+    kind is drawn among the defender kinds, the terms as R11b-D2, the
+    opposition the strike force and the enemy the aggressor's faction. A
+    faction that hires no one makes no hire; a standing need's defender
+    makes none. *Alternatives:* discovery day only; up to
+    `positions_per_side` (2) hires; positions only.
+  - *H3 — escalation hires.* On each 1st every `open` offensive conflict is
+    checked in `ConflictId` order. Its losing side is the side whose share
+    of today's resolution chance (`conflict.losingSide` of
+    `politics.resolutionChanceBp`, the forces and each side's present
+    companies' fieldable BV) is below half; at exactly half neither loses.
+    When that side's faction hires, one `.politics` draw below
+    `npc_escalation_chance_bp` (3 000, `// TUNE`) lets it hire one company
+    whose position wants it on the world by the conflict's `expires_day`,
+    refused `TooLateToArrive` unless it can arrive before the resolution;
+    with no candidate there is no hire and the draw stays spent. The
+    player's acceptance, presence and contracts are never inputs; the
+    player's own engagement results can change a present company's
+    fieldable BV (§K "Exception"). A hire joins `forcesPresent` only once on
+    station. *Alternatives:* none after discovery; unlimited hiring until
+    resolution; either side may escalate; a certain hire each month; a
+    different chance.
+  - *H4 — each with a cause.* A hire's cause has three kinds, derived from
+    the contract's side and station day and never stored
+    (`conflict.hireKind`): a recruitment (aggressor, strike day) carries the
+    conflict's cause; a defence (defender, strike day) reads "<defender
+    personage> hires to hold <world> against <aggressor faction>"; an
+    escalation (either side, `expires_day`) reads "<side personage>, losing
+    ground on <world>, hires against <other faction>"; each personage by the
+    one personage formatter (`politics.hireCauseText`). *Alternatives:* a
+    persisted cause or kind column; beat-family templates in
+    `political_events.zon` now (P5d.1n's scope).
+  - *H5 — what the player sees.* The hire's cause where an NPC contract
+    already reaches the player: the late-arrival notice names it in place
+    of the conflict's, and the merc company sheet gets one `cause` line
+    under its `contract` line; the `against` line is unchanged. Hires stay
+    quiet otherwise (R11b-D9). *Alternatives:* a Newswire item per hire
+    within reach; a `[merc]` line per hire.
 
 ## Implementation choices (planner-owned; not decisions for John)
 
@@ -2335,8 +2430,15 @@ Each increment plan may refine these under the contract:
 - **Opposition gap between 1f and 1k (closed by 1k).** From 1f until 1k, the
   opposition was local and house forces only, and the old counter-hire still
   ran. 1k deleted it and routes the companies present; no increment re-adds
-  it. Until 1l only aggressor sides hire, so a player defender meets a
-  company mainly from the strike day and a player aggressor meets none.
+  it. Since 1l both sides hire and every backed contract fights from the
+  strike day, so a player on either side meets the other side's companies
+  on station from the strike.
+- **Late hires are rare (1l).** An escalation hire must arrive before the
+  resolution and a defence hire before the strike, so only companies near
+  the world answer, and a busy year commits most companies; in fixed-seed
+  24-month runs escalations hire one or two companies. The chance
+  (`npc_escalation_chance_bp`) and the windows are `// TUNE` for the
+  playtest gate.
 - **Canon drift.** Canon personages can meet non-canon fates after 3025 (D7).
   No label marks them as canon.
 - **Licensing.** GFDL text is not copied into the GPLv3 tree (D8). The

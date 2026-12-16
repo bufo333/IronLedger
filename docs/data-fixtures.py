@@ -99,6 +99,7 @@ CASES = [
     ("a negative NPC upgrade margin", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.npc_upgrade_margin_cbills = [\d_]+,", ".npc_upgrade_margin_cbills = -1,")}, True),
     ("a negative NPC air margin", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.npc_air_margin_cbills = [\d_]+,", ".npc_air_margin_cbills = -1,")}, True),
     ("an NPC promotion needing no completed contract", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.npc_promotion_contracts = \d+,", ".npc_promotion_contracts = 0,")}, True),
+    ("an NPC escalation chance above the whole", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.npc_escalation_chance_bp = [\d_]+,", ".npc_escalation_chance_bp = 10_001,")}, True),
     ("control: an unchanged personage table", lambda: {"tables/personages.zon": stock("tables/personages.zon")}, False),
     ("two personages with one key", lambda: {"tables/personages.zon": mutate("tables/personages.zon", r'\.key = "katrina_steiner"', '.key = "hanse_davion"')}, True),
     ("a personage key that is a planet key", lambda: {"tables/personages.zon": mutate("tables/personages.zon", r'\.key = "melissa_steiner"', '.key = "tharkad"')}, True),

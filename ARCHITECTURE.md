@@ -330,10 +330,16 @@ cheap, copyable, and impossible to mix up.
   is per outfit: `contract_control.requireOpenPosition` refuses only a
   position the accepting company's outfit holds on the other side. **A
   merc company's contracts are its hires** (`merc_contracts`,
-  `contract_control.hireMercCompany`; docs/p5d-conflict-world-design.md
-  R11b): while an offensive conflict prepares, its aggressor side takes a
-  merc company's root company force as a contract of the player's type,
-  and every effect goes through the player's acceptance, travel, arrival,
+  `contract_control.hireMercCompany` for a side; docs/p5d-conflict-world-design.md
+  R11b, decisions H1–H5): an offensive conflict's side takes a merc
+  company's root company force as a contract of the player's type, by
+  recruitment (the aggressor while the conflict prepares), defence (the
+  defender from discovery to the strike) or escalation (a losing side on a
+  1st while the fighting runs, its station day the conflict's
+  `expires_day`; `conflict.hireStationDay`, `conflict.losingSide`), and
+  each hire carries its cause, derived and never stored
+  (`politics.hireCauseText`); every effect goes through the player's
+  acceptance, travel, arrival,
   completion and recall cores (`requireCompany`, `requireCompanyFree`,
   `requireSlotOpen`, `transitDaysFor`, `setObjective`, `acceptanceMoney`,
   `arrive`, `closeCompleted`, `returnDays`, `startHome`, `reachHome`). A
@@ -353,8 +359,8 @@ cheap, copyable, and impossible to mix up.
   daily tick and quietly (§7 "NPC engagements"). The lines an NPC contract
   writes are the late-arrival notice and the leaving notice: arriving
   while the player holds the other side of its conflict, it logs one
-  `.contract` line per such player position naming who, for whom and why
-  (`merc_contracts.runArrivals`); breached on station as
+  `.contract` line per such player position naming who, for whom and why,
+  the hire's cause (`merc_contracts.runArrivals`); breached on station as
   combat-ineffective (§7 "Victory conditions & contract control") while
   the player holds the other side, one such line per position names the
   company, its world and the cause (`merc_contracts.leavingNoticeText`).
@@ -362,7 +368,10 @@ cheap, copyable, and impossible to mix up.
   merc company's root company force only in its hire's shape (no board,
   arc, operation, actor, rival, officer arc or situation, a backing
   conflict, an undissolved company while it runs), never an offer, at most
-  one running contract per company, and no player record naming one. A
+  one running contract per company, and no player record naming one; from
+  schema v92 it admits an escalation's station day, the conflict's
+  `expires_day`, on such a contract whose company left on or after the
+  strike (`politics.validateBacker`). A
   unit's force, pilot and tech, a force's
   parent, children and units, a person's force, and a non-player unit's
   hull instance share one owner, and the seat owners
@@ -573,7 +582,11 @@ cheap, copyable, and impossible to mix up.
   `strike_force`, a standing need's no named threat; decision F4). The pure rules are `domain/conflict.zig`: `aggressorWinChanceBp`
   (the aggressor's side over both sides, each side its force's BV plus the
   fieldable BV of the merc companies on station for it on the resolution
-  day, `merc_contracts.presentFieldableBv`; decision E4, R11b-D10),
+  day, `merc_contracts.presentFieldableBv`; decision E4, R11b-D10), and
+  `losingSide` of it on any day (the side whose share is below half; H3),
+  `fightingFrom` (the strike day, from which an offensive conflict's
+  contracts fight; H1), `hireStationDay` and `hireKind` (an NPC hire's
+  station day and its recruitment, defence or escalation; H2–H4),
   `discoveryDay` (the earlier
   of the intelligence day, `opened + lag − chief cut`, and the detection
   day, `strike − detection_lead_days`; D12, E6) and `localForceLances`
@@ -816,9 +829,12 @@ part of the spec:
    standing need stands on while a contract it backs holds its position.
    News never stops time. Then the merc companies' contracts run
    (`merc_contracts.runDaily`, §K step 1): their returns, arrivals,
-   releases and, on payday, their monthly net, then the preparing
-   conflicts' aggressor hires (§5 "Ownership"), all quiet but an arrival's
-   late-arrival notice to a player holding the other side of its conflict.
+   releases and, on payday, their monthly net, then the hires conflict by
+   conflict (§5 "Ownership"): a preparing conflict's aggressor and a
+   threatened one's defender hire for the strike, and on the 1st an open
+   conflict's losing side draws once on `.politics` for an escalation, all
+   quiet but an arrival's late-arrival notice to a player holding the
+   other side of its conflict.
    Then the
    contract board posts the day's positions from the conflicts and retires
    the closed ones (§9.2).
@@ -831,7 +847,9 @@ part of the spec:
    a contract whose arc has situations raises its next due situation in place
    of the monthly roll, drawing no dice (§8 "Situations").
 8. **Battle resolution** — engagements are scheduled, every outfit's
-   contract on its own stream; the player's engagement whose day has come
+   contract on its own stream, a contract an offensive conflict backs from
+   that conflict's strike day (`conflict.fightingFrom`; a company on
+   station earlier holds its position); the player's engagement whose day has come
    does not resolve here, it **comes due** and holds the turn. The
    commander fights it after the day's tick and before the next turn, so
    that day's phases 9–11 run before the fight; the order that ends it
@@ -1009,9 +1027,14 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   drawn hulls take no hits: each rolls one outcome
   (`opfor.hullOutcomePursued`, docs/p3c-economy-design.md §8.E).
 - **NPC engagements** (P5d.5d; docs/p5d-conflict-world-design.md decisions
-  X1–X5). Every active contract that faces a threat fights engagements,
-  every outfit's alike (`battle.fightsEngagements`), scheduled by
-  `nextBattleGap` on its engagement stream. Another outfit's engagement
+  X1–X5, H1). Every active contract that faces a threat fights engagements,
+  every outfit's alike (`battle.fightsEngagements`), from its backing
+  conflict's first fighting day (`conflict.fightingFrom`: an offensive
+  conflict's strike day, so the local force stands to from discovery and
+  fights from the strike; a standing need's and an unbacked contract's
+  from arrival), scheduled by `nextBattleGap` on its engagement stream. A
+  schedule a format before schema v92 holds from before the strike is not
+  due before it and falls due on the strike day. Another outfit's engagement
   whose day has come is fought in the battle-resolution phase, never
   holding the turn (`engagementDue`, `dueEngagement`, the contact window,
   the stops and the battle order command stay the player's), in contract
@@ -1044,10 +1067,10 @@ roll and `tuning.battle.outcome_at`; there is no second engine.
   points, experience, kills, awards, morale, fatigue, prisoners, salvage or
   player statistic. The effects show through the company sheet, the
   `against` line and the effectiveness clock (U2), whose leaving notice
-  (U3) is the one line a beaten company can cause. Only aggressor sides
-  hire today, so in play an NPC contract on station meets the defender's
-  house or local force; company against company is reached once defender
-  sides hire (P5d.1l), with no further rule.
+  (U3) is the one line a beaten company can cause. Both sides hire
+  (§5 "Ownership"), so company against company is reached in play: once
+  both sides' hires are on station after the strike, each one's routing
+  meets the other side's company, with no further rule.
 
 Between phases the turn pauses on a **phase report**: the margin, the hits
 taken so far (nothing lands until the battle ends), the momentum, the ROE
@@ -2270,15 +2293,15 @@ one version to the next (`Store.migrate`; schema 71 is the oldest
 supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
-v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90 and v90 →
-v91; a v72 store the last nineteen; a v73 store the last eighteen; a v74
-store the last seventeen; a v75 store the last sixteen; a v76 store the
-last fifteen; a v77 store the last fourteen; a v78 store the last thirteen;
-a v79 store the last twelve; a v80 store the last eleven; a v81 store the
-last ten; a v82 store the last nine; a v83 store the last eight; a v84 store
-the last seven; a v85 store the last six; a v86 store the last five; a v87
-store the last four; a v88 store the last three; a v89 store the last two; a
-v90 store only v90 → v91. The
+v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91
+and v91 → v92; a v72 store the last twenty; a v73 store the last nineteen;
+a v74 store the last eighteen; a v75 store the last seventeen; a v76 store
+the last sixteen; a v77 store the last fifteen; a v78 store the last
+fourteen; a v79 store the last thirteen; a v80 store the last twelve; a v81
+store the last eleven; a v82 store the last ten; a v83 store the last nine;
+a v84 store the last eight; a v85 store the last seven; a v86 store the last
+six; a v87 store the last five; a v88 store the last four; a v89 store the
+last three; a v90 store the last two; a v91 store only v91 → v92. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2575,9 +2598,21 @@ the current `index_ddl` is v84's unchanged.
   (`battle_phases.reportPhasesConsistent`), and a battle in progress whose
   ROE is neither standard nor the company met's (`battle.validateInProgress`);
   the schema checks the tags, the integer and the report relation.
+- **v91 → v92** (`migrateV91ToV92`; docs/p5d-conflict-world-design.md
+  §D "Emergency late hiring", decisions D14, H3). Rows only: from v92 an
+  NPC escalation hire's contract wants its company on the world by its
+  conflict's `expires_day`, which the v91 loader refused. No table, column,
+  constraint, index or value changes. The source check: every v91 table,
+  column and index (`ddl_v91`, `index_ddl_v84`), only v91 campaigns, and no
+  offer or contract backed by a conflict wanting its company on another day
+  than that conflict's strike day (the v91 loader's check, which v92
+  widens). It sets every campaign and the store to 92; it reconstructs
+  nothing, reads no seed and draws nothing. A v91 campaign's schedule from
+  before its conflict's strike is kept and falls due on the strike day
+  (§7 "NPC engagements").
 
 A migrated campaign loads with the digest of the same state saved directly
-at v91 — for a campaign with merc companies migrated from before v79, the
+at v92 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2738,8 +2773,12 @@ close no later than the station day, and tie `conflict_id` to a `conflict`
 row by foreign key. `politics.validate` refuses a backer the campaign does
 not hold, an employer other than the backer's faction on that side (a
 standing need has no aggressor side), an `on_station_by` other than the
-backer's (`conflict.onStationBy`), a close day without a station day or
-after it, and a row without a backer holding a side or a day.
+backer's (`conflict.onStationBy`) except, from schema 92, an escalation
+hire's: another outfit's contract, never an offer or the player's, that
+wants its company by the backer's `expires_day` and whose company left on
+or after the strike (`arrive_day − transit_days`); a close day without a
+station day or after it, and a row without a backer holding a side or a
+day.
 
 **Personage relations are saved** (schema 71): one `personage_relation` row
 each (ordinal, from and to personage ids, kind tag, weight). SQL checks bound

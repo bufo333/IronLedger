@@ -539,16 +539,18 @@ const PreparedDue = struct {
     }
 };
 
-/// The aggressor's chance to win offensive conflict `c` today, its
-/// resolution day (§C resolution; decision E4 with its commitment term,
+/// The aggressor's chance to win offensive conflict `c` as it stands on
+/// `day`, today (§C resolution; decision E4 with its commitment term,
 /// R11b-D10): `conflict.aggressorWinChanceBp` of its strike and local
 /// forces and each side's present companies' fieldable BV
-/// (`merc_contracts.presentFieldableBv` on `expires_day`). With no company
-/// present it is the two forces' chance alone. Reads only; allocates from
-/// `alloc`; draws nothing.
-fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Conflict, o: conflict.Offense) error{ OutOfMemory, CorruptSave }!types.Bp {
-    const aggressor_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .aggressor, o.expires_day);
-    const defender_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .defender, o.expires_day);
+/// (`merc_contracts.presentFieldableBv` on `day`). With no company present
+/// it is the two forces' chance alone. The one strength sum: resolution
+/// draws against it on `expires_day`, and a monthly escalation reads its
+/// losing side from it (`conflict.losingSide`; decision H3). Reads only;
+/// allocates from `alloc`; draws nothing.
+pub fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Conflict, o: conflict.Offense, day: u32) error{ OutOfMemory, CorruptSave }!types.Bp {
+    const aggressor_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .aggressor, day);
+    const defender_bv = try merc_contracts.presentFieldableBv(gs, alloc, c.id, .defender, day);
     return conflict.aggressorWinChanceBp(o.strike_force, c.local_force, aggressor_bv, defender_bv);
 }
 
@@ -607,7 +609,7 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
             sentence = try std.fmt.allocPrint(ta, "fighting begins on {s}: {s} against {s}", .{ world, aggressor, defender });
         } else if (o.expires_day == today) {
             const row = political_event.find(c.template_key) orelse return error.CorruptSave;
-            const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o);
+            const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o, today);
             const outcome: conflict.Outcome = if (won) .aggressor_won else .defender_held;
             step = .{
                 .index = index,
@@ -910,6 +912,41 @@ pub fn causeText(alloc: std.mem.Allocator, gs: *const GameState, c: *const Confl
     return out.toOwnedSlice(alloc);
 }
 
+/// The cause an NPC hire carries (docs/p5d-conflict-world-design.md §D,
+/// §K "beat cause"; decisions H4, H5; rule 28: the one hire-cause
+/// formatter), by the kind derived from contract `c`'s backing conflict,
+/// side and station day (`conflict.hireKind`): a `recruitment` carries the
+/// conflict's cause (`causeText`); a `defence` reads "<defender personage>
+/// hires to hold <world> against <aggressor faction>"; an `escalation`
+/// reads "<side personage>, losing ground on <world>, hires against <other
+/// side's faction>". Each personage is written by the one personage
+/// formatter `causeText` uses ("First Last (Title)"), each world and
+/// faction by name. Plain text, not escaped and not stored; `alloc` owns
+/// it. `CorruptSave` for a contract with no loaded backer, a station day no
+/// hire kind has, or a personage, title, world or faction that does not
+/// resolve.
+pub fn hireCauseText(alloc: std.mem.Allocator, gs: *const GameState, c: *const contract_mod.Contract) CauseError![]const u8 {
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return error.CorruptSave;
+    const kind = conflict.hireKind(backer, c.side, c.on_station_by) orelse return error.CorruptSave;
+    if (kind == .recruitment) return causeText(alloc, gs, backer);
+    const world = (planet.find(backer.planet_key) orelse return error.CorruptSave).name;
+    const enemy_key = conflict.sideFaction(backer, c.side.other()) orelse return error.CorruptSave;
+    const enemy = (faction.find(enemy_key) orelse return error.CorruptSave).name;
+    const hirer = switch (c.side) {
+        .aggressor => (backer.aggressor orelse return error.CorruptSave).personage,
+        .defender => backer.defender.personage,
+    };
+    var out: std.ArrayListUnmanaged(u8) = .empty;
+    errdefer out.deinit(alloc);
+    try appendPersonage(alloc, &out, gs, hirer);
+    switch (kind) {
+        .defence => try out.print(alloc, " hires to hold {s} against {s}", .{ world, enemy }),
+        .escalation => try out.print(alloc, ", losing ground on {s}, hires against {s}", .{ world, enemy }),
+        .recruitment => unreachable,
+    }
+    return out.toOwnedSlice(alloc);
+}
+
 fn appendPersonage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), gs: *const GameState, id: types.PersonageId) CauseError!void {
     const p = gs.personages.get(id) orelse return error.CorruptSave;
     const title = personage.titleText(alloc, &p) catch |err| switch (err) {
@@ -971,18 +1008,21 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         }
     }
     // Every outfit's contracts: integrity validation sees every owner.
-    for ([_][]const contract_mod.Contract{ gs.contracts.values(), gs.contract_offers.items }) |list| {
-        for (list) |*c| try validateBacker(gs, c);
-    }
+    for (gs.contracts.values()) |*c| try validateBacker(gs, c, .contract);
+    for (gs.contract_offers.items) |*c| try validateBacker(gs, c, .offer);
 }
+
+/// Where `validateBacker` finds a position: on the board or taken.
+const Held = enum { offer, contract };
 
 /// An offer's or contract's backer (§C "No contract without a backer";
 /// rule 47): with no `conflict_id` (a row a schema v73 store held) it has
 /// the default side and neither day; otherwise the conflict is loaded, its
 /// `side` faction is the employer (a standing conflict has no aggressor
-/// side), `on_station_by` is the conflict's (`conflict.onStationBy`), and
-/// `close_day` is set exactly when `on_station_by` is and is no later.
-fn validateBacker(gs: *const GameState, c: *const contract_mod.Contract) error{CorruptSave}!void {
+/// side), `on_station_by` is the conflict's (`conflict.onStationBy`) or an
+/// escalation hire's (`escalationStation`), and `close_day` is set exactly
+/// when `on_station_by` is and is no later.
+fn validateBacker(gs: *const GameState, c: *const contract_mod.Contract, held: Held) error{CorruptSave}!void {
     if (c.conflict_id == .none) {
         if (c.side != .defender or c.on_station_by != null or c.close_day != null) return error.CorruptSave;
         return;
@@ -990,9 +1030,22 @@ fn validateBacker(gs: *const GameState, c: *const contract_mod.Contract) error{C
     const backer = gs.conflicts.getPtr(c.conflict_id) orelse return error.CorruptSave;
     const employer = conflict.sideFaction(backer, c.side) orelse return error.CorruptSave;
     if (!std.mem.eql(u8, employer, c.employer_key)) return error.CorruptSave;
-    if (c.on_station_by != conflict.onStationBy(backer)) return error.CorruptSave;
+    if (c.on_station_by != conflict.onStationBy(backer) and !escalationStation(gs, c, backer, held)) return error.CorruptSave;
     if ((c.close_day == null) != (c.on_station_by == null)) return error.CorruptSave;
     if (c.close_day) |close| if (close > c.on_station_by.?) return error.CorruptSave;
+}
+
+/// Whether contract `c` holds an escalation hire's station day (decisions
+/// D14, H3; from schema v92): another outfit's contract, never an offer or
+/// the player's, that offensive conflict `backer` wants on the world by its
+/// `expires_day`, whose company departed (`arrive_day − transit_days`) on
+/// or after the conflict's strike day, when escalations are hired. Pure.
+fn escalationStation(gs: *const GameState, c: *const contract_mod.Contract, backer: *const Conflict, held: Held) bool {
+    if (held == .offer or gs.contractOwnedByPlayer(c)) return false;
+    const o = conflict.offense(backer) orelse return false;
+    if (c.on_station_by != o.expires_day) return false;
+    const arrive = c.arrive_day orelse return false;
+    return arrive -| c.transit_days >= o.strike_day;
 }
 
 fn validateStanding(c: *const Conflict, row: *const Row, wi: usize, held: *[world_count]bool) error{CorruptSave}!void {
@@ -1659,7 +1712,9 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     try createdForTest(&b);
     a.hqs.getPtr(a.seat()).?.planet_key = "skye";
     b.hqs.getPtr(b.seat()).?.planet_key = "tharkad";
-    for (0..12) |_| {
+    // Two years: long enough for defender hires and an escalation, which
+    // only a company that can arrive before the resolution answers.
+    for (0..24) |_| {
         for ([_]*GameState{ &a, &b }) |g| {
             g.clock.advance();
             try advanceWorld(g);
@@ -1698,6 +1753,11 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
         resolved += @intFromBool(c.outcome != null);
     };
     try std.testing.expect(discovered > 0 and struck > 0 and resolved > 0);
+    // The window holds defender hires and escalations (decisions H2, H3),
+    // which read no presence either.
+    const kinds = hireKindsForTest(&a);
+    try std.testing.expect(kinds.defence > 0);
+    try std.testing.expect(kinds.escalation > 0);
     inline for (.{ "personages", "conflicts", "world_states" }) |field| {
         var ha = std.hash.Wyhash.init(0);
         var hb = std.hash.Wyhash.init(0);
@@ -1714,6 +1774,100 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     try std.testing.expect(na.final() != nb.final());
     try news.validate(&a);
     try news.validate(&b);
+}
+
+/// How many of `gs`'s NPC contracts are defence and escalation hires
+/// (`conflict.hireKind`). Tests only.
+fn hireKindsForTest(gs: *const GameState) struct { defence: usize, escalation: usize } {
+    var defence: usize = 0;
+    var escalation: usize = 0;
+    for (gs.contracts.values()) |*c| {
+        if (gs.contractOwnedByPlayer(c)) continue;
+        const k = gs.conflicts.getPtr(c.conflict_id) orelse continue;
+        const kind = conflict.hireKind(k, c.side, c.on_station_by) orelse continue;
+        defence += @intFromBool(kind == .defence);
+        escalation += @intFromBool(kind == .escalation);
+    }
+    return .{ .defence = defence, .escalation = escalation };
+}
+
+/// Every NPC contract's hire as it stands, in contract order, ids aside:
+/// its company, conflict, side, kind, station and arrival days, status and
+/// terms. Tests only.
+fn npcHiresHashForTest(gs: *const GameState) u64 {
+    var h = std.hash.Wyhash.init(0);
+    for (gs.contracts.values()) |*c| {
+        if (gs.contractOwnedByPlayer(c)) continue;
+        digest.update(&h, .{ c.assigned_company, c.conflict_id, c.side, c.kind, c.on_station_by, c.arrive_day, c.status, c.terms });
+    }
+    return h.final();
+}
+
+test "a campaign whose player holds an accepted, unfought position in a conflict and its twin that holds none hire the same merc companies, draw the same escalations and keep the same political world and .politics stream" {
+    // §K "Progression is independent of the player"; decision D14: the
+    // player's acceptance is never an input to a hire or an escalation.
+    var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    defer a.deinit();
+    var b = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    defer b.deinit();
+    try createdForTest(&a);
+    try createdForTest(&b);
+    a.hqs.getPtr(a.seat()).?.planet_key = "skye";
+    b.hqs.getPtr(b.seat()).?.planet_key = "skye";
+    var held: ?types.ConflictId = null;
+    // Two years, as the presence twin's.
+    for (0..24) |_| {
+        for ([_]*GameState{ &a, &b }) |g| {
+            g.clock.advance();
+            try advanceWorld(g);
+            try merc_contracts.runDaily(g);
+            while (g.clock.date.day != 1) {
+                g.clock.advance();
+                try advanceWorld(g);
+                try merc_contracts.runDaily(g);
+            }
+        }
+        // Once the first offensive conflict opens, b's player takes its
+        // defender position, accepted and never fought.
+        if (held == null) for (b.conflicts.values()) |*k| {
+            if (k.family != .offensive or k.outcome != null) continue;
+            const company = try b.createForce("Player Co", .company, .none);
+            const cid: types.ContractId = @enumFromInt(b.next_contract_id);
+            b.next_contract_id += 1;
+            try b.contracts.put(b.allocator(), cid, .{
+                .id = cid,
+                .kind = .recon_raid,
+                .employer_key = k.defender.faction_key,
+                .enemy_key = k.aggressor.?.faction_key,
+                .planet_key = k.planet_key,
+                .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
+                .status = .accepted,
+                .assigned_company = company,
+                .conflict_id = k.id,
+                .side = .defender,
+                .on_station_by = k.strike_day,
+                .close_day = k.strike_day,
+            });
+            held = k.id;
+            break;
+        };
+    }
+    try std.testing.expect(held != null);
+    const kinds = hireKindsForTest(&a);
+    try std.testing.expect(kinds.defence > 0 and kinds.escalation > 0);
+    // The held conflict's own hires follow its twin's.
+    var held_hires: usize = 0;
+    for (a.contracts.values()) |*c| held_hires += @intFromBool(c.conflict_id == held.? and !a.contractOwnedByPlayer(c));
+    try std.testing.expect(held_hires > 0);
+    try std.testing.expectEqual(npcHiresHashForTest(&a), npcHiresHashForTest(&b));
+    inline for (.{ "personages", "conflicts", "world_states" }) |field| {
+        var ha = std.hash.Wyhash.init(0);
+        var hb = std.hash.Wyhash.init(0);
+        digest.update(&ha, @field(a, field));
+        digest.update(&hb, @field(b, field));
+        try std.testing.expectEqual(ha.final(), hb.final());
+    }
+    try std.testing.expectEqualSlices(u8, &a.rng.encode(.politics), &b.rng.encode(.politics));
 }
 
 test "a day whose only happening is news within reach stops time no more than the same day out of reach" {
@@ -2037,6 +2191,112 @@ test "every hiring world with a ruler holds one standing need from the campaign'
     defer std.testing.allocator.free(text);
     try std.testing.expect(std.mem.indexOf(u8, text, gs.personages.get(c.instigator).?.last_name) != null);
     try std.testing.expect(std.mem.indexOf(u8, text, planet.find(c.planet_key).?.name) != null);
+    try validate(&gs);
+}
+
+test "a hire's cause is its conflict's for a recruitment, the defender's hold for a defence and the hiring side's lost ground for an escalation, in plain text, and a broken reference or a station day no hire has is CorruptSave" {
+    // Decisions H4, H5; rule 28 (one personage formatter).
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 73024 });
+    defer gs.deinit();
+    const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+    const k = gs.conflicts.getPtr(id).?;
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const ruler = gs.personages.get(k.defender.personage).?;
+    const steward = try std.fmt.allocPrint(a, "{s} {s} (Steward of Skye)", .{ ruler.first_name, ruler.last_name });
+    const marik = "Janos Marik (Captain-General of the Free Worlds League)";
+    const fwl = faction.find("FWL").?.name;
+    const lc = faction.find("LC").?.name;
+    var c: contract_mod.Contract = .{
+        .id = @enumFromInt(1),
+        .kind = .recon_raid,
+        .employer_key = "FWL",
+        .enemy_key = "LC",
+        .planet_key = "skye",
+        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
+        .conflict_id = id,
+        .side = .aggressor,
+        .on_station_by = k.strike_day,
+    };
+    try std.testing.expectEqualStrings(try causeText(a, &gs, k), try hireCauseText(a, &gs, &c));
+    c.side = .defender;
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s} hires to hold Skye against {s}", .{ steward, fwl }), try hireCauseText(a, &gs, &c));
+    c.on_station_by = k.expires_day;
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}, losing ground on Skye, hires against {s}", .{ steward, fwl }), try hireCauseText(a, &gs, &c));
+    c.side = .aggressor;
+    const escalation = try hireCauseText(a, &gs, &c);
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}, losing ground on Skye, hires against {s}", .{ marik, lc }), escalation);
+    try std.testing.expect(table.markupSafe(escalation));
+    try std.testing.expectError(error.OutOfMemory, hireCauseText(std.testing.failing_allocator, &gs, &c));
+    // A station day no hire has, no backer, and a personage the campaign
+    // does not hold.
+    c.on_station_by = k.strike_day.? + 1;
+    try std.testing.expectError(error.CorruptSave, hireCauseText(a, &gs, &c));
+    c.on_station_by = k.expires_day;
+    c.conflict_id = .none;
+    try std.testing.expectError(error.CorruptSave, hireCauseText(a, &gs, &c));
+    c.conflict_id = id;
+    k.aggressor.?.personage = @enumFromInt(std.math.maxInt(u32) - 1);
+    try std.testing.expectError(error.CorruptSave, hireCauseText(a, &gs, &c));
+}
+
+test "the loader admits an escalation station day on another outfit's contract whose company left on or after the strike, and refuses it on the player's contract, on an offer and on one that left before the strike, and any other station day" {
+    // Rule 47; decision H3 (from schema v92).
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 73025 });
+    defer gs.deinit();
+    const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+    const k = gs.conflicts.get(id).?;
+    // A day the fighting runs.
+    gs.clock.day_index = k.strike_day.? + 5;
+    try validate(&gs);
+    const root = @import("rivals.zig").mercCompanyForce(&gs, gs.merc_companies.keys()[0]).?;
+    const player = try gs.createForce("Player Co", .company, .none);
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    const hire: contract_mod.Contract = .{
+        .id = cid,
+        .kind = .recon_raid,
+        .employer_key = k.aggressor.?.faction_key,
+        .enemy_key = k.defender.faction_key,
+        .planet_key = k.planet_key,
+        .terms = .{ .length_months = 3, .base_pay_month = 100_000 },
+        .status = .transit,
+        .assigned_company = root,
+        .transit_days = 10,
+        .arrive_day = k.strike_day.? + 10,
+        .conflict_id = id,
+        .side = .aggressor,
+        .on_station_by = k.expires_day,
+        .close_day = k.expires_day.? - 15,
+    };
+    try gs.contracts.put(gs.allocator(), cid, hire);
+    try std.testing.expect(!gs.contractOwnedByPlayer(gs.contracts.getPtr(cid).?));
+    try validate(&gs);
+    const Case = enum { left_before_strike, other_day, player_contract, offer };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        const c = gs.contracts.getPtr(cid).?;
+        c.* = hire;
+        switch (case) {
+            .left_before_strike => c.arrive_day = k.strike_day.? - 1 + c.transit_days,
+            .other_day => c.on_station_by = k.expires_day.? - 1,
+            .player_contract => c.assigned_company = player,
+            .offer => {
+                var offer = hire;
+                offer.status = .offer;
+                offer.assigned_company = .none;
+                try gs.contract_offers.append(gs.allocator(), offer);
+                _ = gs.contracts.orderedRemove(cid);
+            },
+        }
+        try std.testing.expectError(error.CorruptSave, validate(&gs));
+        if (case == .offer) {
+            _ = gs.contract_offers.pop();
+            try gs.contracts.put(gs.allocator(), cid, hire);
+        }
+    }
+    gs.contracts.getPtr(cid).?.* = hire;
     try validate(&gs);
 }
 

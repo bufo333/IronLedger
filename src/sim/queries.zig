@@ -5880,8 +5880,10 @@ test "the battle orders, the active contract and the offer name the merc compani
     const cid = (try battle.seedMercPoolContractForTest(&gs, co, 2, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
     const conflict_id = gs.contracts.get(cid).?.conflict_id;
     const k = gs.conflicts.get(conflict_id).?;
-    // The defender has learnt of the conflict.
-    gs.clock.day_index = k.discovery_day + 20;
+    // The defender has learnt of the conflict, and it has struck, so the
+    // contract's engagement can be due (decision H1).
+    gs.clock.day_index = k.strike_day.?;
+    try std.testing.expect(gs.clock.day_index > k.discovery_day);
     const today = gs.clock.day_index;
     const present = gs.merc_companies.keys()[0];
     // A hostile name crosses as plain text.
@@ -7355,8 +7357,9 @@ pub fn crewStateText(seated: ?*const person_mod.Person, today: u32) []const u8 {
 /// current world (`rivals.mercCompanyCurrentWorld`: the destination en
 /// route, the contract's world on station, its base on the road home or at
 /// home), its running contract when it is out on one (world, employer,
-/// side, and the arrival day en route or the end day on station;
-/// docs/p5d-conflict-world-design.md §L10, R11b-D9) and ready day
+/// side, and the arrival day en route or the end day on station, then the
+/// hire's cause; docs/p5d-conflict-world-design.md §L10, R11b-D9, H5) and
+/// ready day
 /// (`rivals.mercCompanyReadyOn`), lifecycle, its band's label
 /// (`rivals.mercCompanyBand`), treasury (its base HQ's funds), strength
 /// (crewed fieldable BV, tagged `(under strength)` by
@@ -7382,7 +7385,7 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     const location = try rivals_m.mercCompanyCurrentWorld(gs, id);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  base        {s}", .{(try rivals_m.mercCompanyBaseWorld(gs, id)).name}));
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  location    {s}", .{location.name}));
-    if (try mercCompanyContractLine(alloc, gs, id)) |line| try lines.append(alloc, line);
+    if (try mercCompanyContractLines(alloc, gs, id)) |contract_lines| try lines.appendSlice(alloc, &contract_lines);
     const ready: []const u8 = if (rivals_m.mercCompanyReadyOn(mc.*, today)) "{g}ready{/}" else try clock_mod.etaText(alloc, mc.ready_day, today);
     try lines.append(alloc, try std.fmt.allocPrint(alloc, "  ready       {s}", .{ready}));
     try lines.append(alloc, "");
@@ -7428,12 +7431,15 @@ pub fn mercCompanyDetail(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) 
     return lines.toOwnedSlice(alloc);
 }
 
-/// The merc company sheet's contract line: the contract its root company
+/// The merc company sheet's contract lines: the contract its root company
 /// force is out on (`posture.companyPosture`), its world, employer and
-/// side, with the arrival day en route or the end day on station; null
-/// when it is out on none. `CorruptSave` for a contract world that names no
-/// world or a running contract without its day.
-fn mercCompanyContractLine(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) !?[]const u8 {
+/// side, with the arrival day en route or the end day on station; then its
+/// hire's cause (`politics.hireCauseText`: recruitment, defence or
+/// escalation; docs/p5d-conflict-world-design.md decision H5), as plain
+/// text (rule 41). Null when it is out on none. `CorruptSave` for a
+/// contract world that names no world, a running contract without its day,
+/// or a cause that does not resolve.
+fn mercCompanyContractLines(alloc: Alloc, gs: *GameState, id: types.MercCompanyId) !?[2][]const u8 {
     const root = rivals_m.mercCompanyForce(gs, id) orelse return null;
     const c, const when = switch (posture.companyPosture(gs, root)) {
         .en_route => |c| .{ c, try std.fmt.allocPrint(alloc, "en route, arrives {s}", .{try clock_mod.etaText(alloc, c.arrive_day orelse return error.CorruptSave, gs.clock.day_index)}) },
@@ -7441,7 +7447,10 @@ fn mercCompanyContractLine(alloc: Alloc, gs: *GameState, id: types.MercCompanyId
         .home, .returning, .idle_afield => return null,
     };
     const world = planet_mod.find(c.planet_key) orelse return error.CorruptSave;
-    return try std.fmt.allocPrint(alloc, "  contract    {s}  for {s}  {s}  {s}", .{ world.name, c.employer_key, c.side.label(), when });
+    return .{
+        try std.fmt.allocPrint(alloc, "  contract    {s}  for {s}  {s}  {s}", .{ world.name, c.employer_key, c.side.label(), when }),
+        try std.fmt.allocPrint(alloc, "  cause       {s}", .{try table.plain(alloc, try politics.hireCauseText(alloc, gs, c))}),
+    };
 }
 
 test "leaderboard: row per company, sorted by its base HQ's cash desc, active/dissolved tags, hull count" {
@@ -7660,19 +7669,26 @@ test "a merc company's sheet stands it at its destination en route, the contract
         fn contractLine(all: []const []const u8) bool {
             return line(all, "  contract    ");
         }
+        fn causeLine(all: []const []const u8) bool {
+            return line(all, "  cause       ");
+        }
     };
     const home = try mercCompanyDetail(a, &gs, first);
     try std.testing.expect(has.line(home, try std.fmt.allocPrint(a, "location    {s}", .{base})));
     try std.testing.expect(!has.contractLine(home));
+    try std.testing.expect(!has.causeLine(home));
+    // The recruitment's cause is its conflict's (decision H4).
+    const cause = try std.fmt.allocPrint(a, "  cause       {s}", .{try politics.causeText(a, &gs, gs.conflicts.getPtr(id).?)});
     const other_before = try mercCompanyDetail(a, &gs, other);
     const board_before = try leaderboard(a, &gs);
 
-    const cid = try contract_control.hireMercCompany(&gs, id, root);
+    const cid = try contract_control.hireMercCompany(&gs, id, .aggressor, root);
     const c = gs.contracts.getPtr(cid).?;
     const world = planet_mod.find(c.planet_key).?.name;
     const en_route = try mercCompanyDetail(a, &gs, first);
     try std.testing.expect(has.line(en_route, try std.fmt.allocPrint(a, "location    {s}", .{world})));
     try std.testing.expect(has.line(en_route, try std.fmt.allocPrint(a, "  contract    {s}  for {s}  aggressor  en route, arrives {s}", .{ world, c.employer_key, try clock_mod.etaText(a, c.arrive_day.?, gs.clock.day_index) })));
+    try std.testing.expect(has.line(en_route, cause));
     // Another company's sheet, and every leaderboard row but the hired
     // company's cash, read as before.
     const other_after = try mercCompanyDetail(a, &gs, other);
@@ -7692,6 +7708,7 @@ test "a merc company's sheet stands it at its destination en route, the contract
     const on_station = try mercCompanyDetail(a, &gs, first);
     try std.testing.expect(has.line(on_station, try std.fmt.allocPrint(a, "location    {s}", .{world})));
     try std.testing.expect(has.line(on_station, try std.fmt.allocPrint(a, "aggressor  on station until {s}", .{try clock_mod.etaText(a, c.end_day.?, gs.clock.day_index)})));
+    try std.testing.expect(has.line(on_station, cause));
 
     const days = contract_control.returnDays(&gs, root, c.planet_key).?;
     contract_control.closeCompleted(&gs, c);
@@ -7699,10 +7716,12 @@ test "a merc company's sheet stands it at its destination en route, the contract
     const returning = try mercCompanyDetail(a, &gs, first);
     try std.testing.expect(has.line(returning, try std.fmt.allocPrint(a, "location    {s}", .{base})));
     try std.testing.expect(!has.contractLine(returning));
+    try std.testing.expect(!has.causeLine(returning));
     contract_control.reachHome(gs.force(root).?);
     const back = try mercCompanyDetail(a, &gs, first);
     try std.testing.expect(has.line(back, try std.fmt.allocPrint(a, "location    {s}", .{base})));
     try std.testing.expect(!has.contractLine(back));
+    try std.testing.expect(!has.causeLine(back));
 }
 
 test "a fixed-seed run whose merc companies are hired shows no NPC contract in any player contract view, stop, ledger row or log line" {

@@ -15,6 +15,7 @@ const types = @import("../domain/types.zig");
 const autoresolve = @import("../domain/autoresolve.zig");
 const readiness = @import("readiness.zig");
 const contract_mod = @import("../domain/contract.zig");
+const conflict_mod = @import("../domain/conflict.zig");
 const chassis_mod = @import("../domain/chassis.zig");
 const after_action = @import("after_action.zig");
 const battle_report = @import("../domain/battle_report.zig");
@@ -119,11 +120,13 @@ const HitStreams = struct {
     const npc: HitStreams = .{ .battle = .rivals, .medical = .rivals };
 };
 
-/// Days until the contract's next engagement; null when none is scheduled
-/// and for another outfit's contract, which has no contact window, stop or
-/// warning of the player's (`GameState.contractOwnedByPlayer`).
+/// Days until the contract's next engagement; null when none is scheduled,
+/// before its backing conflict's strike (`fightingStarted`: a schedule a
+/// format before schema v92 may hold included), and for another outfit's
+/// contract, which has no contact window, stop or warning of the player's
+/// (`GameState.contractOwnedByPlayer`).
 pub fn daysToContact(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
-    if (c.status != .active or !gs.contractOwnedByPlayer(c)) return null;
+    if (c.status != .active or !gs.contractOwnedByPlayer(c) or !fightingStarted(gs, c)) return null;
     const day = c.next_battle_day orelse return null;
     return day -| gs.clock.day_index;
 }
@@ -191,15 +194,27 @@ fn opposingRoe(gs: *GameState, c: *const contract_mod.Contract, resolution: Pool
     return record.opposing_roe;
 }
 
-/// An active contract with someone to fight, every outfit's alike
+/// An active contract with someone to fight today, every outfit's alike
 /// (ARCHITECTURE.md §7 "NPC engagements"; docs/p5d-conflict-world-design.md
-/// decision X1). Garrison work fights too (ARCH §8): the enemy probes the
-/// perimeter, but garrison work with no opposing force has nothing to probe
-/// with (`Contract.facesNoThreat`). A contract in transit or closed fights
-/// nothing.
-fn fightsEngagements(c: *const contract_mod.Contract) bool {
-    if (c.status != .active) return false;
-    return !c.facesNoThreat();
+/// decisions X1, H1). Garrison work fights too (ARCH §8): the enemy probes
+/// the perimeter, but garrison work with no opposing force has nothing to
+/// probe with (`Contract.facesNoThreat`). A contract in transit or closed
+/// fights nothing, and one its backing conflict holds back fights nothing
+/// before that conflict's first fighting day (`conflict.fightingFrom`, the
+/// strike day of an offensive conflict). A contract with no backer, or a
+/// standing need's, fights from arrival. Pure.
+fn fightsEngagements(gs: *const GameState, c: *const contract_mod.Contract) bool {
+    if (c.status != .active or c.facesNoThreat()) return false;
+    return fightingStarted(gs, c);
+}
+
+/// Contract `c`'s backing conflict lets it fight today: today is on or after
+/// the conflict's first fighting day (`conflict.fightingFrom`; decision
+/// H1). True for a contract with no backer and a standing need's. Pure.
+fn fightingStarted(gs: *const GameState, c: *const contract_mod.Contract) bool {
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return true;
+    const first = conflict_mod.fightingFrom(backer) orelse return true;
+    return gs.clock.day_index >= first;
 }
 
 /// battle_resolution phase, daily (ARCH §6 step 8). First, each contract
@@ -215,7 +230,7 @@ fn fightsEngagements(c: *const contract_mod.Contract) bool {
 /// advance command's campaign backup restores the day (rule 17).
 pub fn runDaily(gs: *GameState) !void {
     for (gs.contracts.values()) |*c| {
-        if (!fightsEngagements(c) or c.next_battle_day != null) continue;
+        if (!fightsEngagements(gs, c) or c.next_battle_day != null) continue;
         try scheduleNextEngagement(gs, c);
     }
     // Published engagements replace contract values in place and add no
@@ -232,7 +247,7 @@ pub fn runDaily(gs: *GameState) !void {
 /// phase publishes and the next engagement is scheduled. Never another
 /// outfit's (`GameState.contractOwnedByPlayer`; `npcEngagementDue`).
 pub fn engagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    if (!gs.contractOwnedByPlayer(c) or !fightsEngagements(c)) return false;
+    if (!gs.contractOwnedByPlayer(c) or !fightsEngagements(gs, c)) return false;
     const day = c.next_battle_day orelse return false;
     return gs.clock.day_index >= day;
 }
@@ -241,7 +256,7 @@ pub fn engagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool
 /// battle-resolution phase fights it the same day (`runDaily`), with no
 /// hold, stop or order of the player's. Pure.
 fn npcEngagementDue(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    if (gs.contractOwnedByPlayer(c) or !fightsEngagements(c)) return false;
+    if (gs.contractOwnedByPlayer(c) or !fightsEngagements(gs, c)) return false;
     const day = c.next_battle_day orelse return false;
     return gs.clock.day_index >= day;
 }
@@ -6396,6 +6411,15 @@ fn conflictOnForTest(gs: *GameState, world: []const u8) !types.ConflictId {
     return @import("politics.zig").openConflictForTest(gs, world, "border_grab");
 }
 
+/// Move the clock to conflict `id`'s strike day, the first day a contract
+/// it backs fights (`conflict.fightingFrom`; docs/p5d-conflict-world-design.md
+/// decision H1), its timeline as opening drew it, so a save still admits
+/// it. Tests only.
+pub fn toStrikeForTest(gs: *GameState, id: types.ConflictId) void {
+    std.debug.assert(@import("builtin").is_test);
+    gs.clock.day_index = gs.conflicts.get(id).?.strike_day.?;
+}
+
 /// A DC merc company based on Luthien owning `n` LCT-1V hulls as its
 /// crewed units, of the attritional doctrine, so its line fights at
 /// standard ROE (`rivals.mercCompanyStandingRoe`): the merc-pool tests built
@@ -7348,6 +7372,8 @@ fn rivalMetFixtureForTest(gs: *GameState) !RivalMetForTest {
     const company = try mercCompanyOfContractForTest(gs, gs.contracts.getPtr(id).?);
     const absent = try mercPoolCompanyForTest(gs, 2);
     const c = gs.contracts.getPtr(id).?;
+    // Due today: its conflict has struck (decision H1).
+    toStrikeForTest(gs, c.conflict_id);
     c.next_battle_day = gs.clock.day_index;
     const met = try linkRivalForTest(gs, c, company, "Kell Raiders");
     const unmet = try linkRivalForTest(gs, c, absent, "Ward Lancers");
@@ -8019,6 +8045,8 @@ pub fn doctrineEngagementForTest(gs: *GameState, doctrine: rival_mod.RivalDoctri
     const id = try poolDrawFixture(gs, true);
     const c = gs.contracts.getPtr(id).?;
     gs.merc_companies.getPtr(try mercCompanyOfContractForTest(gs, c)).?.doctrine = doctrine;
+    // Due today: its conflict has struck (decision H1).
+    toStrikeForTest(gs, c.conflict_id);
     c.next_battle_day = gs.clock.day_index;
     return id;
 }
@@ -8851,6 +8879,8 @@ test "an NPC contract arriving on station is scheduled that day on the merc comp
     defer gs.deinit();
     try npcCampaignForTest(&gs);
     const galatea = try conflictOnForTest(&gs, "galatea");
+    // It arrives on the strike day, the first its contract fights (H1).
+    toStrikeForTest(&gs, galatea);
     const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 40);
     const c = gs.contracts.getPtr(x.contract).?;
     const today = gs.clock.day_index;
@@ -8897,6 +8927,68 @@ test "an NPC contract arriving on station is scheduled that day on the merc comp
     try testing.expect(fought.next_battle_day.? > gs.clock.day_index);
     try testing.expectEqual(@as(?checklist.Hold, null), checklist.turnHold(&gs));
     try testing.expectEqual(@as(usize, 0), gs.battle_reports.kept.items.len);
+}
+
+test "contracts an offensive conflict backs fight from its strike day: on station before it nothing is scheduled, fought, due or in contact, a stale schedule waits, and on the strike day each is scheduled by the gap on its own stream" {
+    // docs/p5d-conflict-world-design.md §A ("`strike_day` reached — Fighting
+    // starts"), decisions D13, H1: the local force fights from the strike,
+    // every outfit's contract alike.
+    const testing = std.testing;
+    const checklist = @import("checklist.zig");
+    const digest = @import("digest.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 5091 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    try @import("tick.zig").clearHolds(&gs);
+    const galatea = try @import("politics.zig").openConflictForTest(&gs, "galatea", "border_grab");
+    const strike = gs.conflicts.get(galatea).?.strike_day.?;
+    try testing.expect(strike > gs.clock.day_index + 2);
+    // An NPC company and the player's company both on station early.
+    const x = try npcOnStationForTest(&gs, 4, .attritional, galatea, .aggressor, 40);
+    const held = (try defendingContractForTest(&gs, co, galatea, .{ .length_months = 6, .base_pay_month = 400_000 })).id;
+    // Before the strike: nothing scheduled, fought, due or in contact, and
+    // nothing at all changes.
+    while (gs.clock.day_index < strike) : (gs.clock.advance()) {
+        const before = digest.stateHash(&gs);
+        try runDaily(&gs);
+        try testing.expectEqual(@as(?u32, null), gs.contracts.get(x.contract).?.next_battle_day);
+        try testing.expectEqual(@as(?u32, null), gs.contracts.get(held).?.next_battle_day);
+        try testing.expectEqual(before, digest.stateHash(&gs));
+        try testing.expect(!engagementDue(&gs, gs.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?u32, null), daysToContact(&gs, gs.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?types.ContractId, null), dueEngagement(&gs));
+    }
+    {
+        // A stale schedule from before the strike (a format before schema
+        // v92 may hold one) is not due before it and falls due on the
+        // strike day; the NPC's is not fought before it.
+        var stale = try @import("campaign_backup.zig").take(&gs);
+        defer @import("campaign_backup.zig").discard(&stale);
+        stale.clock.day_index = strike - 1;
+        stale.contracts.getPtr(x.contract).?.next_battle_day = strike - 2;
+        stale.contracts.getPtr(held).?.next_battle_day = strike - 2;
+        try testing.expect(!engagementDue(&stale, stale.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?u32, null), daysToContact(&stale, stale.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?checklist.Hold, null), checklist.turnHold(&stale));
+        try runDaily(&stale);
+        try testing.expectEqual(@as(u8, 0), stale.contracts.get(x.contract).?.battles_fought);
+        stale.clock.day_index = strike;
+        try testing.expect(engagementDue(&stale, stale.contracts.getPtr(held).?));
+        try testing.expectEqual(@as(?types.ContractId, held), dueEngagement(&stale));
+        try runDaily(&stale);
+        try testing.expectEqual(@as(u8, 1), stale.contracts.get(x.contract).?.battles_fought);
+    }
+    // The strike day: each is scheduled one gap away on its own stream.
+    try testing.expectEqual(strike, gs.clock.day_index);
+    var expected = gs.rng;
+    const npc_gap = nextBattleGap(&expected, .rivals, gs.contracts.getPtr(x.contract).?);
+    const player_gap = nextBattleGap(&expected, .battle, gs.contracts.getPtr(held).?);
+    try runDaily(&gs);
+    try testing.expectEqual(@as(?u32, strike + npc_gap), gs.contracts.get(x.contract).?.next_battle_day);
+    try testing.expectEqual(@as(?u32, strike + player_gap), gs.contracts.get(held).?.next_battle_day);
+    try testing.expect(std.meta.eql(expected, gs.rng));
+    try testing.expectEqual(@as(?u32, player_gap), daysToContact(&gs, gs.contracts.getPtr(held).?));
 }
 
 test "an NPC contract's engagement against the house force fights under its doctrine's ROE through the unattended course, its line taking exactly that course's hits on the merc companies' stream, and leaves only its records, counters, push and next schedule" {
@@ -9224,9 +9316,12 @@ test "a campaign whose NPC contract fights over an advance and its twin whose NP
         try npcCampaignForTest(g);
         _ = try @import("starter_company.zig").generateInto(g, "Alpha");
         const galatea = try conflictOnForTest(g, "galatea");
-        // The conflict resolves well after the window, so the fights' toll
-        // on the company moves no resolution.
-        merc_contracts.strikeInForTest(g, galatea, 200);
+        // The conflict has struck, so its contracts fight (decision H1), and
+        // it resolves well after the window, so the fights' toll on the
+        // company moves no resolution.
+        merc_contracts.strikeInForTest(g, galatea, 2);
+        toStrikeForTest(g, galatea);
+        g.conflicts.getPtr(galatea).?.expires_day = g.clock.day_index + 200;
         x = try npcOnStationForTest(g, 12, .aggressive, galatea, .aggressor, 40);
         const c = g.contracts.getPtr(x.contract).?;
         c.next_battle_day = g.clock.day_index + 2;
@@ -9434,11 +9529,16 @@ test "an NPC engagement failing at every allocation leaves the complete campaign
 /// (`mercLineRoe`) and fails `CorruptSave`. Every merc company is held back
 /// from hire (`campaign_scripts.holdHiresForTest`), so the defender, which
 /// stands on no contract of its root force, is not hired before the phase.
-/// Returns the two contracts.
-fn npcSecondFailsForTest(gs: *GameState, due: u32) ![2]types.ContractId {
+/// The clock stands on the later strike, so both conflicts' contracts fight
+/// (decision H1), and both engagements are due `days` days from it. Returns
+/// the two contracts.
+fn npcSecondFailsForTest(gs: *GameState, days: u32) ![2]types.ContractId {
     try npcCampaignForTest(gs);
     const galatea = try conflictOnForTest(gs, "galatea");
     const skye = try conflictOnForTest(gs, "skye");
+    toStrikeForTest(gs, galatea);
+    if (gs.conflicts.get(skye).?.strike_day.? > gs.clock.day_index) toStrikeForTest(gs, skye);
+    const due = gs.clock.day_index + days;
     const first = try npcOnStationForTest(gs, 4, .attritional, galatea, .aggressor, 40);
     const second = try npcOnStationForTest(gs, 4, .attritional, skye, .aggressor, 40);
     const defender = try npcOnStationForTest(gs, 4, .attritional, skye, .defender, 40);
@@ -9463,17 +9563,123 @@ test "an NPC engagement failing after an earlier one published leaves the advanc
     // The phase itself: the first engagement publishes, the second fails.
     var phase = GameState.init(testing.allocator, .{ .seed = 5911 });
     defer phase.deinit();
-    const ids = try npcSecondFailsForTest(&phase, 1);
+    const ids = try npcSecondFailsForTest(&phase, 0);
     try testing.expectError(error.CorruptSave, runDaily(&phase));
     try testing.expectEqual(@as(u8, 1), phase.contracts.get(ids[0]).?.battles_fought);
     try testing.expectEqual(@as(u8, 0), phase.contracts.get(ids[1]).?.battles_fought);
     // The advance whose tick runs that phase changes nothing.
     var gs = GameState.init(testing.allocator, .{ .seed = 5911 });
     defer gs.deinit();
-    _ = try npcSecondFailsForTest(&gs, 2);
+    _ = try npcSecondFailsForTest(&gs, 1);
     const before = digest.stateHash(&gs);
     try testing.expectError(error.CorruptSave, commands.execute(&gs, .advance_day));
     try testing.expectEqual(before, digest.stateHash(&gs));
+}
+
+test "a fixed-seed world reaches a struck conflict with merc companies on station on both sides: each NPC engagement routes to the other side's company and each company's line takes hits in its own, and a player position on the aggressor side was told of the defender's arrival and meets that company" {
+    // docs/p5d-conflict-world-design.md §A "Battle routing", decisions D13,
+    // H1, H2, H5, X1–X5: company against company is reached in play.
+    const testing = std.testing;
+    const politics = @import("politics.zig");
+    var gs = GameState.init(testing.allocator, .{ .seed = 5701 });
+    defer gs.deinit();
+    try npcCampaignForTest(&gs);
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    // Day by day, the political world, the merc companies' contracts and
+    // the engagements, as the markets and battle-resolution phases run
+    // them. Once a defender company is en route to a conflict whose
+    // aggressor side has hired, the player takes that conflict's aggressor
+    // position.
+    var target: types.ConflictId = .none;
+    var held: types.ContractId = .none;
+    var defence: types.ContractId = .none;
+    const pair = while (true) {
+        if (gs.clock.day_index > 1_000) return error.TestUnexpectedResult;
+        gs.clock.advance();
+        try politics.advanceWorld(&gs);
+        try merc_contracts.runDaily(&gs);
+        try runDaily(&gs);
+        if (target == .none) {
+            for (gs.contracts.values()) |*c| {
+                if (gs.contractOwnedByPlayer(c) or c.side != .defender or c.status != .transit) continue;
+                const k = gs.conflicts.getPtr(c.conflict_id) orelse continue;
+                if (k.family != .offensive or k.outcome != null or merc_contracts.sideHires(&gs, k.id, .aggressor) == 0) continue;
+                target = k.id;
+                defence = c.id;
+                break;
+            }
+            if (target == .none) continue;
+            const k = gs.conflicts.get(target).?;
+            const company = try gs.createForce("Player Co", .company, .none);
+            held = @enumFromInt(gs.next_contract_id);
+            gs.next_contract_id += 1;
+            try gs.contracts.put(gs.allocator(), held, .{
+                .id = held,
+                .kind = .recon_raid,
+                .employer_key = k.aggressor.?.faction_key,
+                .enemy_key = k.defender.faction_key,
+                .planet_key = k.planet_key,
+                .terms = .{ .length_months = 6, .base_pay_month = 400_000 },
+                .status = .active,
+                .assigned_company = company,
+                .start_day = gs.clock.day_index,
+                .enemy_lances = k.local_force.lances,
+                .enemy_quality = k.local_force.quality,
+                .enemy_lance_bv = k.local_force.lance_bv,
+                .conflict_id = target,
+                .side = .aggressor,
+                .on_station_by = k.strike_day,
+                .close_day = k.strike_day,
+            });
+            continue;
+        }
+        const k = gs.conflicts.get(target).?;
+        if (gs.clock.day_index < k.strike_day.?) continue;
+        const attackers = try merc_contracts.forcesPresent(&gs, a, target, .aggressor, gs.clock.day_index);
+        const defenders = try merc_contracts.forcesPresent(&gs, a, target, .defender, gs.clock.day_index);
+        if (attackers.len == 0 or defenders.len == 0) continue;
+        break [2]merc_contracts.PresentForce{ attackers[0], defenders[0] };
+    };
+    try testing.expectEqual(defence, pair[1].contract);
+    // Each NPC engagement routes to the other side's company, and so does
+    // the player's aggressor position.
+    try testing.expectEqual(pair[1].company, try npcMetForTest(&gs, pair[0].contract));
+    try testing.expectEqual(pair[0].company, try npcMetForTest(&gs, pair[1].contract));
+    try testing.expectEqual(pair[1].company, try npcMetForTest(&gs, held));
+    // The player was told of the defender's arrival, with its hire's cause.
+    const told = try std.fmt.allocPrint(a, "[opposition] {s} reaches", .{gs.merc_companies.get(pair[1].company).?.unit_name});
+    const cause = try politics.hireCauseText(a, &gs, gs.contracts.getPtr(pair[1].contract).?);
+    var notices: usize = 0;
+    for (gs.event_log.items) |e| {
+        if (e.contract != held or std.mem.indexOf(u8, e.text, told) == null) continue;
+        try testing.expect(std.mem.endsWith(u8, e.text, cause));
+        notices += 1;
+    }
+    try testing.expectEqual(@as(usize, 1), notices);
+    // Each company's own line, before it fights.
+    var lines: [2]std.ArrayListUnmanaged(types.HullInstanceId) = .{ .empty, .empty };
+    for (pair, &lines) |p, *line| for (gs.units.values()) |u| if (rivals.ownedByMercCompany(u.outfit, p.company)) {
+        try line.append(a, u.hull_instance_id);
+    };
+    const records_before = gs.hull_combat_records.items.len;
+    while (gs.contracts.get(pair[0].contract).?.battles_fought == 0 or gs.contracts.get(pair[1].contract).?.battles_fought == 0) {
+        if (gs.clock.day_index > gs.conflicts.get(target).?.strike_day.? + 120) return error.TestUnexpectedResult;
+        gs.clock.advance();
+        try politics.advanceWorld(&gs);
+        try merc_contracts.runDaily(&gs);
+        try runDaily(&gs);
+    }
+    // Each engagement put hits on its own company's line.
+    for (pair, lines) |p, line| {
+        var hit = false;
+        for (gs.hull_combat_records.items[records_before..]) |rec| {
+            if (rec.contract_id != p.contract or rec.hits_taken == 0) continue;
+            hit = hit or std.mem.indexOfScalar(types.HullInstanceId, line.items, rec.hull_instance_id) != null;
+        }
+        try testing.expect(hit);
+    }
 }
 
 /// A founded campaign's NPC contracts after an engagement between them, for
@@ -9486,6 +9692,8 @@ test "an NPC engagement failing after an earlier one published leaves the advanc
 /// and Y's first are scheduled. Asserts that shape. Tests only.
 pub fn npcEngagementsFoughtForTest(gs: *GameState) !void {
     const galatea = try conflictOnForTest(gs, "galatea");
+    // On the strike day, the first its contracts fight (decision H1).
+    toStrikeForTest(gs, galatea);
     const x = try npcOnStationForTest(gs, 12, .aggressive, galatea, .aggressor, 40);
     const y = try npcOnStationForTest(gs, 8, .cautious, galatea, .defender, 40);
     try runDaily(gs);

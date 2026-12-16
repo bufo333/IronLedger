@@ -147,6 +147,79 @@ pub fn onStationBy(c: *const Conflict) ?u32 {
     return c.strike_day;
 }
 
+/// The first day a contract conflict `c` backs may fight an engagement
+/// (§A "`strike_day` reached — Fighting starts"; decisions D13, H1): the
+/// strike day of an offensive conflict, for every outfit's position on
+/// either side, so a company on station before it holds its position and
+/// the local force stands to from discovery; null for a standing conflict,
+/// whose positions fight from arrival. A resolved conflict is past its
+/// strike. Pure.
+pub fn fightingFrom(c: *const Conflict) ?u32 {
+    return if (c.family == .offensive) c.strike_day else null;
+}
+
+/// Why an NPC company holds a side's position (docs/p5d-conflict-world-design.md
+/// §D, §K "beat cause"; decision H4), derived from the contract's side and
+/// station day (`hireKind`), never stored.
+pub const HireKind = enum {
+    /// The aggressor's hire for the strike: the conflict's own cause.
+    recruitment,
+    /// The defender's hire to hold the world by the strike (D13, H2).
+    defence,
+    /// A losing side's hire while the fighting runs (D14, H3).
+    escalation,
+};
+
+/// The day a merc company `side` of conflict `c` hires on `day` must be on
+/// the world (§A `on_station_by`; decisions R11b-D3, D13, D14, H2, H3): the
+/// strike day for the aggressor while `preparing` or `threatened` and for
+/// the defender while `threatened`; the conflict's `expires_day`, its
+/// resolution, for either side while `open` (an escalation). Null when the
+/// side offers no NPC position that day: a standing or resolved conflict,
+/// the defender before discovery, or a day before the conflict opened.
+/// The hire command's one position rule (`contract_control.hireMercCompany`).
+/// Pure.
+pub fn hireStationDay(c: *const Conflict, side: ConflictSide, day: u32) ?u32 {
+    const o = offense(c) orelse return null;
+    if (day < c.opened_day) return null;
+    return switch (status(c, day)) {
+        .preparing => if (side == .aggressor) o.strike_day else null,
+        .threatened => o.strike_day,
+        .open => o.expires_day,
+        .standing, .resolved => null,
+    };
+}
+
+/// Why a position on `side` of conflict `c` that wants its company on the
+/// world by `on_station_by` is held (decision H4): `recruitment` for the
+/// aggressor's and `defence` for the defender's strike-day positions,
+/// `escalation` for either side's position on the conflict's `expires_day`.
+/// Null for a standing conflict, a record missing an aggressor-side part,
+/// or any other station day. Pure.
+pub fn hireKind(c: *const Conflict, side: ConflictSide, on_station_by: ?u32) ?HireKind {
+    const o = offense(c) orelse return null;
+    const day = on_station_by orelse return null;
+    if (day == o.strike_day) return switch (side) {
+        .aggressor => .recruitment,
+        .defender => .defence,
+    };
+    if (day == o.expires_day) return .escalation;
+    return null;
+}
+
+/// The side losing an offensive conflict at the aggressor's chance
+/// `aggressor_chance_bp` (decision H3): the side whose share of the
+/// resolution chance (`aggressorWinChanceBp`, of the forces and each side's
+/// present companies) is below half, the aggressor's being the chance and
+/// the defender's the rest of `types.full_bp`. At exactly half neither side
+/// is losing (null). Pure.
+pub fn losingSide(aggressor_chance_bp: types.Bp) ?ConflictSide {
+    const half = @divTrunc(types.full_bp, 2);
+    if (aggressor_chance_bp < half) return .aggressor;
+    if (aggressor_chance_bp > half) return .defender;
+    return null;
+}
+
 /// The faction a side's positions hire for (§C "The posting faction is that
 /// side's faction"); null for a standing conflict's aggressor side.
 pub fn sideFaction(c: *const Conflict, side: ConflictSide) ?[]const u8 {
@@ -218,7 +291,8 @@ pub fn localForceLances(rolled: u8, security: i16) u8 {
 // The timeline bounds every draw keeps: with these, `opened < discovery <
 // strike < expires` holds for every conflict `politics.runSchemes` opens.
 // A chance is a share of 10 000 bp and loyalty sits on the 1–100 scale. A
-// preparing aggressor side hires at least one merc company.
+// preparing aggressor side hires at least one merc company, and the
+// escalation chance is a share of the whole.
 comptime {
     const pol = tuning.politics;
     const file = "data/tables/tuning.zon: politics.";
@@ -234,6 +308,7 @@ comptime {
     if (pol.schemes_per_month < 1 or pol.max_open_conflicts < 1) @compileError(file ++ "schemes_per_month and max_open_conflicts must be positive");
     if (pol.standing_lifetime_days < 1) @compileError(file ++ "standing_lifetime_days must be positive");
     if (pol.npc_hires_per_side < 1) @compileError(file ++ "npc_hires_per_side must be positive");
+    if (pol.npc_escalation_chance_bp < 0 or pol.npc_escalation_chance_bp > types.full_bp) @compileError(file ++ "npc_escalation_chance_bp must lie in 0..10000");
 }
 
 test "status follows the days and the outcome" {
@@ -384,6 +459,104 @@ test "the aggressor's chance keeps its ratio at the largest forces a save holds"
     // A one-BV strike against the largest local force is not certain loss
     // by overflow but a share that rounds down to nil.
     try std.testing.expectEqual(@as(types.Bp, 0), aggressorWinChanceBp(lance(1, 1), lance(max_lances, max_bv), 0, 0));
+}
+
+/// An offensive conflict opened day 10, discovered day 30, striking day 50
+/// and resolving day 90, from LC's Skye by the FWL. Tests only.
+fn offensiveForTest() Conflict {
+    const force: Force = .{ .lances = 1, .quality = .regular, .lance_bv = 1, .lance_tons = 1 };
+    return .{
+        .id = @enumFromInt(1),
+        .template_key = "border_grab",
+        .planet_key = "skye",
+        .aggressor = .{ .faction_key = "FWL", .personage = @enumFromInt(1) },
+        .defender = .{ .faction_key = "LC", .personage = @enumFromInt(2) },
+        .instigator = @enumFromInt(1),
+        .staging_planet_key = "atreus",
+        .opened_day = 10,
+        .discovery_day = 30,
+        .strike_day = 50,
+        .expires_day = 90,
+        .local_force = force,
+        .strike_force = force,
+    };
+}
+
+test "an offensive conflict's contracts fight from its strike day, a standing conflict's from arrival" {
+    // docs/p5d-conflict-world-design.md §A "`strike_day` reached — Fighting
+    // starts"; decision H1.
+    var c = offensiveForTest();
+    try std.testing.expectEqual(@as(?u32, 50), fightingFrom(&c));
+    c.outcome = .defender_held;
+    try std.testing.expectEqual(@as(?u32, 50), fightingFrom(&c));
+    c.family = .standing;
+    c.aggressor = null;
+    c.strike_day = null;
+    c.expires_day = null;
+    c.outcome = null;
+    try std.testing.expectEqual(@as(?u32, null), fightingFrom(&c));
+}
+
+test "a side's NPC position wants its company by the strike while the conflict prepares or is threatened, by the resolution once open, and offers none for the defender before discovery or a standing or resolved conflict; its kind follows the side and station day" {
+    // Decisions R11b-D3, D13, D14, H2, H3, H4.
+    var c = offensiveForTest();
+    const Case = struct { day: u32, aggressor: ?u32, defender: ?u32 };
+    const cases = [_]Case{
+        .{ .day = 9, .aggressor = null, .defender = null },
+        .{ .day = 10, .aggressor = 50, .defender = null },
+        .{ .day = 29, .aggressor = 50, .defender = null },
+        .{ .day = 30, .aggressor = 50, .defender = 50 },
+        .{ .day = 49, .aggressor = 50, .defender = 50 },
+        .{ .day = 50, .aggressor = 90, .defender = 90 },
+        .{ .day = 89, .aggressor = 90, .defender = 90 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("day {d}\n", .{case.day});
+        try std.testing.expectEqual(case.aggressor, hireStationDay(&c, .aggressor, case.day));
+        try std.testing.expectEqual(case.defender, hireStationDay(&c, .defender, case.day));
+    }
+    try std.testing.expectEqual(@as(?HireKind, .recruitment), hireKind(&c, .aggressor, 50));
+    try std.testing.expectEqual(@as(?HireKind, .defence), hireKind(&c, .defender, 50));
+    try std.testing.expectEqual(@as(?HireKind, .escalation), hireKind(&c, .aggressor, 90));
+    try std.testing.expectEqual(@as(?HireKind, .escalation), hireKind(&c, .defender, 90));
+    try std.testing.expectEqual(@as(?HireKind, null), hireKind(&c, .defender, 70));
+    try std.testing.expectEqual(@as(?HireKind, null), hireKind(&c, .aggressor, null));
+    c.outcome = .aggressor_won;
+    try std.testing.expectEqual(@as(?u32, null), hireStationDay(&c, .aggressor, 60));
+    try std.testing.expectEqual(@as(?u32, null), hireStationDay(&c, .defender, 60));
+    c.outcome = null;
+    c.family = .standing;
+    c.aggressor = null;
+    c.strike_day = null;
+    c.expires_day = null;
+    c.strike_force = null;
+    c.discovery_day = c.opened_day;
+    for ([_]ConflictSide{ .aggressor, .defender }) |side| {
+        try std.testing.expectEqual(@as(?u32, null), hireStationDay(&c, side, 60));
+        try std.testing.expectEqual(@as(?HireKind, null), hireKind(&c, side, null));
+    }
+}
+
+test "the losing side is the one whose share of the resolution chance is below half, neither at exactly half, its present companies counted and negative present BV as none" {
+    // Decision H3: the resolution chance's own strength sum (E4, R11b-D10).
+    const lance = struct {
+        fn of(lances: u8, bv: i64) Force {
+            return .{ .lances = lances, .quality = .regular, .lance_bv = bv, .lance_tons = 0 };
+        }
+    }.of;
+    try std.testing.expectEqual(@as(?ConflictSide, .aggressor), losingSide(4_999));
+    try std.testing.expectEqual(@as(?ConflictSide, null), losingSide(5_000));
+    try std.testing.expectEqual(@as(?ConflictSide, .defender), losingSide(5_001));
+    try std.testing.expectEqual(@as(?ConflictSide, .aggressor), losingSide(0));
+    try std.testing.expectEqual(@as(?ConflictSide, .defender), losingSide(types.full_bp));
+    // 1 000 strike against 2 000 local: the aggressor loses; 1 000 present
+    // on its side evens it; 2 000 more turns it.
+    try std.testing.expectEqual(@as(?ConflictSide, .aggressor), losingSide(aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 0, 0)));
+    try std.testing.expectEqual(@as(?ConflictSide, null), losingSide(aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 1_000, 0)));
+    try std.testing.expectEqual(@as(?ConflictSide, .defender), losingSide(aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), 3_000, 0)));
+    // A negative present term counts as none.
+    try std.testing.expectEqual(@as(?ConflictSide, .aggressor), losingSide(aggressorWinChanceBp(lance(1, 1_000), lance(1, 2_000), -3_000, 0)));
+    try std.testing.expectEqual(@as(?ConflictSide, .defender), losingSide(aggressorWinChanceBp(lance(1, 3_000), lance(1, 2_000), 0, -3_000)));
 }
 
 test "discovery is the earlier of intelligence and detection, and an intelligence chief brings it forward" {

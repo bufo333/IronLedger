@@ -1004,10 +1004,17 @@ pub const Tuning = struct {
         /// runs (§E; decision F1).
         standing_lifetime_days: u32,
         /// Most merc companies an offensive conflict's aggressor side hires
-        /// while it prepares, in NPC contracts per side over the conflict's
-        /// life (`merc_contracts.runDaily`; docs/p5d-conflict-world-design.md
-        /// §D, decision R11b-D3). The player's contracts never count.
+        /// while it prepares, and its defender side while it is threatened,
+        /// in NPC contracts per side over the conflict's life
+        /// (`merc_contracts.runDaily`; docs/p5d-conflict-world-design.md
+        /// §D, decisions R11b-D3, H2). The player's contracts never count.
         npc_hires_per_side: u8,
+        /// Chance, in basis points of `types.full_bp` per 1st of the month,
+        /// that an open offensive conflict's losing side hires one more
+        /// merc company (`merc_contracts.runDaily`;
+        /// docs/p5d-conflict-world-design.md §D "Emergency late hiring",
+        /// decisions D14, H3). Drawn on `.politics`.
+        npc_escalation_chance_bp: types.Bp,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

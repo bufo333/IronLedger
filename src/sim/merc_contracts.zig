@@ -1,14 +1,17 @@
 //! NPC contract policy: every effect through the player's contract owners
 //! (docs/p5d-conflict-world-design.md §A "NPC company location and
 //! travel", §D "NPC hires are contracts", §K step 1, §L principle 3,
-//! decision P5, R11b). While an offensive conflict prepares, its aggressor
-//! side hires merc companies as contracts of the player's type through the
-//! player's acceptance (`contract_control.hireMercCompany`); each travels,
-//! arrives, is paid, completes and goes home by the player's travel,
-//! arrival, payday, completion and recall cores, quietly, fights its own
-//! engagements on station by the player's battle owners
-//! (`battle.runDaily`; ARCHITECTURE.md §7 "NPC engagements", decisions
-//! X1–X5), and below half strength past the grace window is breached by the
+//! decisions P5, D13, D14, H1–H5, R11b). An offensive conflict's sides hire
+//! merc companies as contracts of the player's type through the player's
+//! acceptance (`contract_control.hireMercCompany`): its aggressor while it
+//! prepares, its defender while it is threatened, and on a 1st its losing
+//! side by escalation while it is open, each hire carrying its cause
+//! (`politics.hireCauseText`); each travels, arrives, is paid, completes and
+//! goes home by the player's travel, arrival, payday, completion and recall
+//! cores, quietly, fights its own engagements on station from its
+//! conflict's strike by the player's battle owners (`battle.runDaily`;
+//! ARCHITECTURE.md §7 "NPC engagements", decisions X1–X5, H1), and below
+//! half strength past the grace window is breached by the
 //! player's combat-ineffectiveness clock
 //! (`contract_control.checkEffectiveness`; decision U2), a player holding
 //! the other side told. The companies on station for a side are that
@@ -31,6 +34,7 @@ const contract_control = @import("contract_control.zig");
 const politics = @import("politics.zig");
 const posture = @import("posture.zig");
 const rivals = @import("rivals.zig");
+const rng_mod = @import("rng.zig");
 
 /// The markets-phase NPC contract step (§K step 1), after the political
 /// world moves (`politics.advanceWorld`) and before the board posts. In
@@ -114,17 +118,17 @@ fn runArrivals(gs: *GameState) !void {
 }
 
 /// The late-arrival notice's sentence (§A "Briefing honesty": who, for
-/// whom and why): "<company> reaches <world> for <employer>: <cause>", the
-/// company's `unit_name`, the contract's world and employer faction by
-/// name, and its conflict's cause (`politics.causeText`). Into `alloc`.
-/// `CorruptSave` for a company, conflict, world or faction no record or
-/// table holds.
+/// whom and why; decision H5): "<company> reaches <world> for <employer>:
+/// <cause>", the company's `unit_name`, the contract's world and employer
+/// faction by name, and its hire's cause (`politics.hireCauseText`:
+/// recruitment, defence or escalation). Into `alloc`. `CorruptSave` for a
+/// company, conflict, world or faction no record or table holds, or a
+/// station day no hire kind has.
 pub fn arrivalNoticeText(alloc: std.mem.Allocator, gs: *const GameState, id: types.MercCompanyId, c: *const contract_mod.Contract) ![]const u8 {
     const company = gs.merc_companies.get(id) orelse return error.CorruptSave;
-    const conflict = gs.conflicts.getPtr(c.conflict_id) orelse return error.CorruptSave;
     const world = planet.find(c.planet_key) orelse return error.CorruptSave;
     const employer = faction_mod.find(c.employer_key) orelse return error.CorruptSave;
-    return std.fmt.allocPrint(alloc, "{s} reaches {s} for {s}: {s}", .{ company.unit_name, world.name, employer.name, try politics.causeText(alloc, gs, conflict) });
+    return std.fmt.allocPrint(alloc, "{s} reaches {s} for {s}: {s}", .{ company.unit_name, world.name, employer.name, try politics.hireCauseText(alloc, gs, c) });
 }
 
 /// The leaving notice's sentence (§D "Release": a company dropping out of
@@ -267,35 +271,43 @@ fn runPayday(gs: *GameState) error{CorruptSave}!void {
     }
 }
 
-/// Conflict `c` hires for its aggressor side on `day` (§D; decision
-/// R11b-D3): an unresolved offensive conflict, opened, and `preparing`
-/// (`conflict.status`). Pure.
-pub fn aggressorHiring(c: *const conflict_mod.Conflict, day: u32) bool {
-    return c.family == .offensive and day >= c.opened_day and conflict_mod.status(c, day) == .preparing;
+/// Side `side` of conflict `c` hires for the strike on `day` (§D;
+/// decisions R11b-D3, D13, H2): an offensive conflict, opened, whose
+/// aggressor hires while it is `preparing` and whose defender hires while
+/// it is `threatened`, from discovery until the strike (`conflict.status`).
+/// A standing need's side never hires. Pure.
+pub fn sideHiring(c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide, day: u32) bool {
+    if (c.family != .offensive or day < c.opened_day) return false;
+    const window: conflict_mod.Status = switch (side) {
+        .aggressor => .preparing,
+        .defender => .threatened,
+    };
+    return conflict_mod.status(c, day) == window;
 }
 
-/// The NPC contracts conflict `id`'s aggressor side has hired, in any
-/// status (decision R11b-D3): each contract it backs on that side that is
-/// not the player's (`GameState.contractOwnedByPlayer`). The player's never
+/// The NPC contracts side `side` of conflict `id` has hired, in any status
+/// (decisions R11b-D3, H2): each contract it backs on that side that is not
+/// the player's (`GameState.contractOwnedByPlayer`). The player's never
 /// count. Pure.
-pub fn aggressorHires(gs: *const GameState, id: types.ConflictId) usize {
+pub fn sideHires(gs: *const GameState, id: types.ConflictId, side: contract_mod.ConflictSide) usize {
     var n: usize = 0;
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id == id and c.side == .aggressor and !gs.contractOwnedByPlayer(c)) n += 1;
+        if (c.conflict_id == id and c.side == side and !gs.contractOwnedByPlayer(c)) n += 1;
     }
     return n;
 }
 
-/// Merc company `id` may be hired by `employer`'s side against `defender`
-/// today (§D "NPC hires are contracts"; decision R11b-D3): undissolved,
-/// ready (`rivals.mercCompanyReadyOn`), not under strength
+/// Merc company `id` may be hired by `employer`'s side against the faction
+/// keyed `enemy` today (§D "NPC hires are contracts"; decisions R11b-D3,
+/// H2): undissolved, ready (`rivals.mercCompanyReadyOn`), not under strength
 /// (`rivals.mercCompanyBelowLine`, the player's crewed readiness), home
 /// (`posture.isCompanyHome` of its root company force), not out on its own
 /// contract (`rivals.mercCompanyOnContract`), and of a faction neither in
-/// the employer's `foes` (factions.zon) nor the defender's. No player
-/// contract, rival or presence is read (§K). False for an id with no
-/// company or no root force. Pure.
-pub fn hireCandidate(gs: *GameState, id: types.MercCompanyId, employer: *const faction_mod.FactionRow, defender: []const u8) bool {
+/// the employer's `foes` (factions.zon) nor the enemy's. A company of the
+/// employer's own faction is eligible. No player contract, rival or
+/// presence is read (§K). False for an id with no company or no root
+/// force. Pure.
+pub fn hireCandidate(gs: *GameState, id: types.MercCompanyId, employer: *const faction_mod.FactionRow, enemy: []const u8) bool {
     const company = gs.merc_companies.get(id) orelse return false;
     if (company.dissolved_day != 0) return false;
     if (!rivals.mercCompanyReadyOn(company, gs.clock.day_index)) return false;
@@ -303,7 +315,7 @@ pub fn hireCandidate(gs: *GameState, id: types.MercCompanyId, employer: *const f
     const root = rivals.mercCompanyForce(gs, id) orelse return false;
     if (!posture.isCompanyHome(gs, root)) return false;
     if (rivals.mercCompanyOnContract(gs, id)) return false;
-    if (std.mem.eql(u8, company.faction_key, defender)) return false;
+    if (std.mem.eql(u8, company.faction_key, enemy)) return false;
     for (employer.foes) |foe| if (std.mem.eql(u8, foe, company.faction_key)) return false;
     return true;
 }
@@ -320,46 +332,113 @@ const Candidate = struct {
     }
 };
 
-/// The hires (§D; decisions R11b-D1, R11b-D3): for each conflict hiring
-/// for its aggressor side today (`aggressorHiring`) whose aggressor faction
-/// hires, in `ConflictId` order, while fewer than `npc_hires_per_side` NPC
-/// contracts back that side (`aggressorHires`), the candidates
-/// (`hireCandidate`) are tried earliest arrival first, by the travel rule
-/// from where each stands (`contract_control.transitDaysFor`), then lower
-/// `MercCompanyId`, through `contract_control.hireMercCompany`. An expected
-/// refusal (`contract_control.HireRefusal`), a late candidate's
-/// `TooLateToArrive` above all, leaves that company unhired and the next is
-/// tried; allocation and corruption errors propagate. Reads no player
-/// input at all: no presence, HQ, board, rating, standing, cooling,
-/// difficulty, contract or rival (§K "player presence and visibility are
-/// never inputs to progression"). Each hire is failure-atomic.
+/// The hires (§D; decisions R11b-D1, R11b-D3, D13, D14, H2, H3), conflict
+/// by conflict in `ConflictId` order:
+/// - for the strike: each side hiring today (`sideHiring`: the aggressor
+///   while the conflict prepares, the defender while it is threatened)
+///   whose faction hires hires while fewer than `npc_hires_per_side` NPC
+///   contracts back that side (`sideHires`);
+/// - on the 1st of the month, an escalation (`runEscalation`) for an open
+///   conflict with a losing side.
+/// Each hire tries the side's candidates in order (`rankCandidates`)
+/// through `contract_control.hireMercCompany`: an expected refusal
+/// (`contract_control.HireRefusal`), a late candidate's `TooLateToArrive`
+/// above all, leaves that company unhired and the next is tried;
+/// allocation and corruption errors propagate. Reads no player input at
+/// all: no presence, HQ, board, rating, standing, cooling, difficulty,
+/// contract or rival (§K "player presence and visibility are never inputs
+/// to progression"); the player's acceptance is never an input (D14). Each
+/// hire and each escalation is failure-atomic.
 fn runHires(gs: *GameState) !void {
     const today = gs.clock.day_index;
     var scratch = std.heap.ArenaAllocator.init(gs.scratch());
     defer scratch.deinit();
     var candidates: std.ArrayListUnmanaged(Candidate) = .empty;
     for (gs.conflicts.values()) |*c| {
-        if (!aggressorHiring(c, today)) continue;
-        const employer_key = conflict_mod.sideFaction(c, .aggressor) orelse return error.CorruptSave;
-        const employer = faction_mod.find(employer_key) orelse return error.CorruptSave;
-        if (!employer.hires) continue;
-        var hired = aggressorHires(gs, c.id);
-        if (hired >= tuning.politics.npc_hires_per_side) continue;
-        candidates.clearRetainingCapacity();
-        for (gs.merc_companies.keys()) |id| {
-            if (!hireCandidate(gs, id, employer, c.defender.faction_key)) continue;
-            const root = rivals.mercCompanyForce(gs, id).?;
-            try candidates.append(scratch.allocator(), .{ .arrive_day = today + contract_control.transitDaysFor(gs, root, c.planet_key, 0), .id = id, .force = root });
+        for ([_]contract_mod.ConflictSide{ .aggressor, .defender }) |side| {
+            if (!sideHiring(c, side, today)) continue;
+            const employer = try hiringFaction(c, side) orelse continue;
+            var hired = sideHires(gs, c.id, side);
+            if (hired >= tuning.politics.npc_hires_per_side) continue;
+            try rankCandidates(gs, scratch.allocator(), &candidates, c, side, employer);
+            for (candidates.items) |candidate| {
+                if (hired >= tuning.politics.npc_hires_per_side) break;
+                if (try tryHire(gs, c.id, side, candidate.force) != null) hired += 1;
+            }
         }
-        std.mem.sort(Candidate, candidates.items, {}, Candidate.before);
-        for (candidates.items) |candidate| {
-            if (hired >= tuning.politics.npc_hires_per_side) break;
-            _ = contract_control.hireMercCompany(gs, c.id, candidate.force) catch |err| switch (err) {
-                error.OutOfMemory, error.CorruptSave => |e| return e,
-                error.UnknownForce, error.NotACompany, error.CompanyDissolved, error.CompanyDeployed, error.CompanyInTransit, error.UnknownConflict, error.NoAggressorPosition, error.TooLateToArrive, error.OppositeSide => continue,
-            };
-            hired += 1;
-        }
+        if (gs.clock.date.day == 1) try runEscalation(gs, scratch.allocator(), &candidates, c);
+    }
+}
+
+/// The faction row of side `side` of conflict `c` when that faction hires
+/// (`FactionRow.hires`); null for one that hires no one. `CorruptSave` for a
+/// side with no faction or an unknown one.
+fn hiringFaction(c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide) error{CorruptSave}!?*const faction_mod.FactionRow {
+    const key = conflict_mod.sideFaction(c, side) orelse return error.CorruptSave;
+    const row = faction_mod.find(key) orelse return error.CorruptSave;
+    return if (row.hires) row else null;
+}
+
+/// Side `side` of conflict `c`'s candidates today (`hireCandidate`, hired
+/// by `employer` against the other side's faction) into `out`, replacing
+/// its contents: earliest arrival first, by the travel rule from where each
+/// stands (`contract_control.transitDaysFor`), then lower `MercCompanyId`.
+/// Allocates from `alloc`; draws nothing.
+fn rankCandidates(gs: *GameState, alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(Candidate), c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide, employer: *const faction_mod.FactionRow) !void {
+    const enemy = conflict_mod.sideFaction(c, side.other()) orelse return error.CorruptSave;
+    const today = gs.clock.day_index;
+    out.clearRetainingCapacity();
+    for (gs.merc_companies.keys()) |id| {
+        if (!hireCandidate(gs, id, employer, enemy)) continue;
+        const root = rivals.mercCompanyForce(gs, id).?;
+        try out.append(alloc, .{ .arrive_day = today + contract_control.transitDaysFor(gs, root, c.planet_key, 0), .id = id, .force = root });
+    }
+    std.mem.sort(Candidate, out.items, {}, Candidate.before);
+}
+
+/// One hire of company force `force` for side `side` of conflict `id`
+/// (`contract_control.hireMercCompany`): its contract, or null for an
+/// expected refusal, which changes nothing. Allocation and corruption
+/// errors propagate, changing nothing.
+fn tryHire(gs: *GameState, id: types.ConflictId, side: contract_mod.ConflictSide, force: types.ForceId) error{ OutOfMemory, CorruptSave }!?types.ContractId {
+    return contract_control.hireMercCompany(gs, id, side, force) catch |err| switch (err) {
+        error.OutOfMemory, error.CorruptSave => |e| return e,
+        error.UnknownForce, error.NotACompany, error.CompanyDissolved, error.CompanyDeployed, error.CompanyInTransit, error.UnknownConflict, error.NoPosition, error.TooLateToArrive, error.OppositeSide => return null,
+    };
+}
+
+/// An escalation on the 1st of the month (§D "Emergency late hiring";
+/// decisions D14, H3): for conflict `c` while `open`, its losing side
+/// (`conflict.losingSide` of `politics.resolutionChanceBp` today, the
+/// resolution's own strength sum), when that side's faction hires, draws
+/// once on `.politics` below `npc_escalation_chance_bp`; on a hit it hires
+/// one company, its candidates tried in order (`rankCandidates`) for the
+/// position that wants it on the world by the conflict's `expires_day`
+/// (`conflict.hireStationDay`), so a company that cannot arrive before the
+/// resolution is refused `TooLateToArrive`. With no candidate the draw
+/// stays spent. No draw on another conflict, with no losing side, or for a
+/// faction that hires no one. The candidates are ranked before the draw;
+/// an allocation or corruption error from the hire puts the stream back
+/// (rule 12's rollback guard), so the escalation changes nothing on error.
+fn runEscalation(gs: *GameState, alloc: std.mem.Allocator, candidates: *std.ArrayListUnmanaged(Candidate), c: *const conflict_mod.Conflict) !void {
+    const today = gs.clock.day_index;
+    if (conflict_mod.status(c, today) != .open) return;
+    const o = conflict_mod.offense(c) orelse return error.CorruptSave;
+    const side = conflict_mod.losingSide(try politics.resolutionChanceBp(gs, alloc, c, o, today)) orelse return;
+    const employer = try hiringFaction(c, side) orelse return;
+    try rankCandidates(gs, alloc, candidates, c, side, employer);
+    const stream = @intFromEnum(rng_mod.Stream.politics);
+    const prior = gs.rng.prngs[stream];
+    var rng = gs.rng;
+    const hit = rng.random(.politics).uintLessThan(u32, @intCast(types.full_bp)) < tuning.politics.npc_escalation_chance_bp;
+    gs.rng.prngs[stream] = rng.prngs[stream];
+    if (!hit) return;
+    for (candidates.items) |candidate| {
+        const hired = tryHire(gs, c.id, side, candidate.force) catch |err| {
+            gs.rng.prngs[stream] = prior;
+            return err;
+        };
+        if (hired != null) return;
     }
 }
 
@@ -425,19 +504,43 @@ pub fn strikeInForTest(gs: *GameState, id: types.ConflictId, lead: u32) void {
     if (c.discovery_day >= c.strike_day.?) c.discovery_day = c.strike_day.? - 1;
 }
 
-/// The merc company conflict `id`'s aggressor side hires first today: the
+/// Make conflict `id` `threatened` today: discovered today, its strike as
+/// it stands. Tests only.
+pub fn threatenForTest(gs: *GameState, id: types.ConflictId) void {
+    std.debug.assert(@import("builtin").is_test);
+    gs.conflicts.getPtr(id).?.discovery_day = gs.clock.day_index;
+}
+
+/// Make conflict `id` `open` today: discovered and struck today, resolving
+/// `lead` days on. Tests only.
+pub fn openForTest(gs: *GameState, id: types.ConflictId, lead: u32) void {
+    std.debug.assert(@import("builtin").is_test and lead >= 1);
+    const c = gs.conflicts.getPtr(id).?;
+    c.discovery_day = gs.clock.day_index;
+    c.strike_day = gs.clock.day_index;
+    c.expires_day = gs.clock.day_index + lead;
+}
+
+/// The merc company conflict `id`'s aggressor side hires first today
+/// (`firstSideCandidateForTest`). Tests only.
+pub fn firstCandidateForTest(gs: *GameState, id: types.ConflictId) ?types.MercCompanyId {
+    return firstSideCandidateForTest(gs, id, .aggressor);
+}
+
+/// The merc company side `side` of conflict `id` hires first today: the
 /// candidate (`hireCandidate`) that arrives earliest from its base by
 /// `logistics.daysBetween`, then the lowest id; null when there is none.
 /// Reckoned here apart from `runHires`. Tests only.
-pub fn firstCandidateForTest(gs: *GameState, id: types.ConflictId) ?types.MercCompanyId {
+pub fn firstSideCandidateForTest(gs: *GameState, id: types.ConflictId, side: contract_mod.ConflictSide) ?types.MercCompanyId {
     std.debug.assert(@import("builtin").is_test);
     const c = gs.conflicts.getPtr(id).?;
-    const employer = faction_mod.find(conflict_mod.sideFaction(c, .aggressor).?).?;
+    const employer = faction_mod.find(conflict_mod.sideFaction(c, side).?).?;
+    const enemy = conflict_mod.sideFaction(c, side.other()).?;
     const world = planet.find(c.planet_key).?;
     var best: ?types.MercCompanyId = null;
     var best_days: u32 = 0;
     for (gs.merc_companies.keys()) |company| {
-        if (!hireCandidate(gs, company, employer, c.defender.faction_key)) continue;
+        if (!hireCandidate(gs, company, employer, enemy)) continue;
         const days = logistics.daysBetween(rivals.mercCompanyBaseWorld(gs, company) catch unreachable, world);
         if (best == null or days < best_days or (days == best_days and @intFromEnum(company) < @intFromEnum(best.?))) {
             best = company;
@@ -463,9 +566,15 @@ fn playerPeopleHashForTest(gs: *GameState) u64 {
 /// The NPC contracts backed by conflict `id`'s aggressor side, in contract
 /// order, into `out`; how many. Tests only.
 fn hiresForTest(gs: *GameState, id: types.ConflictId, out: []types.ContractId) usize {
+    return sideHiresForTest(gs, id, .aggressor, out);
+}
+
+/// The NPC contracts backed by side `side` of conflict `id`, in contract
+/// order, into `out`; how many. Tests only.
+fn sideHiresForTest(gs: *GameState, id: types.ConflictId, side: contract_mod.ConflictSide, out: []types.ContractId) usize {
     var n: usize = 0;
     for (gs.contracts.values()) |*c| {
-        if (c.conflict_id != id or c.side != .aggressor or gs.contractOwnedByPlayer(c)) continue;
+        if (c.conflict_id != id or c.side != side or gs.contractOwnedByPlayer(c)) continue;
         out[n] = c.id;
         n += 1;
     }
@@ -480,7 +589,7 @@ test "a preparing conflict's aggressor side hires one merc company, the earliest
     const id = try conflictForTest(&gs);
     const c = gs.conflicts.get(id).?;
     try std.testing.expect(faction_mod.find(conflict_mod.sideFaction(&c, .aggressor).?).?.hires);
-    try std.testing.expect(aggressorHiring(&c, gs.clock.day_index));
+    try std.testing.expect(sideHiring(&c, .aggressor, gs.clock.day_index));
     const first = firstCandidateForTest(&gs, id).?;
     var hires: [4]types.ContractId = undefined;
     {
@@ -508,7 +617,7 @@ test "a preparing conflict's aggressor side hires one merc company, the earliest
             .discovered => k.discovery_day = g.clock.day_index,
             .non_hiring_faction => k.aggressor.?.faction_key = "CS",
         }
-        try std.testing.expect(!aggressorHiring(k, g.clock.day_index) or !faction_mod.find(k.aggressor.?.faction_key).?.hires);
+        try std.testing.expect(!sideHiring(k, .aggressor, g.clock.day_index) or !faction_mod.find(k.aggressor.?.faction_key).?.hires);
         try runDaily(&g);
         try std.testing.expectEqual(@as(usize, 0), hiresForTest(&g, id, &hires));
     }
@@ -612,7 +721,7 @@ test "candidates on one world are tried in id order, a player's contract on the 
         const cid: types.ContractId = @enumFromInt(g.next_contract_id);
         g.next_contract_id += 1;
         try g.contracts.put(g.allocator(), cid, .{ .id = cid, .kind = .recon_raid, .employer_key = g.conflicts.get(id).?.aggressor.?.faction_key, .enemy_key = "PER", .planet_key = g.conflicts.get(id).?.planet_key, .terms = .{ .length_months = 3, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = alpha, .conflict_id = id, .side = .aggressor });
-        try std.testing.expectEqual(@as(usize, 0), aggressorHires(&g, id));
+        try std.testing.expectEqual(@as(usize, 0), sideHires(&g, id, .aggressor));
         try runDaily(&g);
         try std.testing.expectEqual(@as(usize, 1), hiresForTest(&g, id, &hires));
         try std.testing.expectEqual(rivals.mercCompanyForce(&g, first).?, g.contracts.get(hires[0]).?.assigned_company);
@@ -627,6 +736,305 @@ test "candidates on one world are tried in id order, a player's contract on the 
         try runDaily(&g);
         try std.testing.expectEqual(@as(usize, 0), hiresForTest(&g, id, &hires));
         try std.testing.expectEqual(before, @import("digest.zig").stateHash(&g));
+    }
+}
+
+test "a threatened conflict's defender side hires one merc company from discovery, the earliest to arrive, for the strike, and none before discovery, once struck, for a standing need or for a faction that hires no one" {
+    // docs/p5d-conflict-world-design.md §D; decisions D13, H2.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87017 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    var hires: [4]types.ContractId = undefined;
+    {
+        // Preparing: the aggressor hires; the defender, which does not yet
+        // know, none.
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        try runDaily(&g);
+        try std.testing.expectEqual(@as(usize, 1), sideHiresForTest(&g, id, .aggressor, &hires));
+        try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&g, id, .defender, &hires));
+    }
+    threatenForTest(&gs, id);
+    const c = gs.conflicts.get(id).?;
+    try std.testing.expect(faction_mod.find(c.defender.faction_key).?.hires);
+    try std.testing.expect(sideHiring(&c, .defender, gs.clock.day_index) and !sideHiring(&c, .aggressor, gs.clock.day_index));
+    const first = firstSideCandidateForTest(&gs, id, .defender).?;
+    {
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        try runDaily(&g);
+        try std.testing.expectEqual(@as(usize, tuning.politics.npc_hires_per_side), sideHiresForTest(&g, id, .defender, &hires));
+        try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&g, id, .aggressor, &hires));
+        const hired = g.contracts.get(hires[0]).?;
+        try std.testing.expectEqual(rivals.mercCompanyForce(&g, first).?, hired.assigned_company);
+        try std.testing.expectEqual(c.strike_day, hired.on_station_by);
+        try std.testing.expectEqual(@as(?conflict_mod.HireKind, .defence), conflict_mod.hireKind(&c, .defender, hired.on_station_by));
+        // No standing need hires.
+        for (g.contracts.values()) |*k| if (!g.contractOwnedByPlayer(k)) try std.testing.expectEqual(id, k.conflict_id);
+        // A side that has its hire hires no more.
+        g.clock.advance();
+        try runDaily(&g);
+        try std.testing.expectEqual(@as(usize, tuning.politics.npc_hires_per_side), sideHiresForTest(&g, id, .defender, &hires));
+    }
+    const Case = enum { before_discovery, struck, non_hiring_faction };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        // Off the 1st, so no escalation is drawn.
+        g.clock.advance();
+        const k = g.conflicts.getPtr(id).?;
+        switch (case) {
+            .before_discovery => k.discovery_day = g.clock.day_index + 1,
+            .struck => openForTest(&g, id, 365),
+            .non_hiring_faction => k.defender.faction_key = "CS",
+        }
+        try std.testing.expect(!sideHiring(k, .defender, g.clock.day_index) or !faction_mod.find(k.defender.faction_key).?.hires);
+        try runDaily(&g);
+        try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&g, id, .defender, &hires));
+    }
+}
+
+test "the defender's hire passes over a company of the aggressor's faction or of a defender foe's, takes one of the defender's own faction, is neither counted nor blocked by a player's defender position, and hires none when every candidate is late" {
+    // Decision H2: eligibility as R11b-D3, mirrored; §A "Arriving late".
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87018 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    threatenForTest(&gs, id);
+    const first = firstSideCandidateForTest(&gs, id, .defender).?;
+    const c = gs.conflicts.get(id).?;
+    const employer = faction_mod.find(c.defender.faction_key).?;
+    try std.testing.expect(employer.foes.len > 0);
+    var hires: [4]types.ContractId = undefined;
+    const Case = enum { aggressor_faction, foe_faction, own_faction, player_position };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        const company = g.merc_companies.getPtr(first).?;
+        switch (case) {
+            .aggressor_faction => company.faction_key = c.aggressor.?.faction_key,
+            .foe_faction => company.faction_key = employer.foes[0],
+            .own_faction => company.faction_key = c.defender.faction_key,
+            .player_position => _ = try playerPositionForTest(&g, id, .defender, .transit),
+        }
+        const passed_over = case == .aggressor_faction or case == .foe_faction;
+        try std.testing.expectEqual(!passed_over, hireCandidate(&g, first, employer, c.aggressor.?.faction_key));
+        try std.testing.expectEqual(@as(usize, 0), sideHires(&g, id, .defender));
+        const want = firstSideCandidateForTest(&g, id, .defender).?;
+        try std.testing.expectEqual(!passed_over, want == first);
+        try runDaily(&g);
+        try std.testing.expectEqual(@as(usize, 1), sideHiresForTest(&g, id, .defender, &hires));
+        try std.testing.expectEqual(rivals.mercCompanyForce(&g, want).?, g.contracts.get(hires[0]).?.assigned_company);
+    }
+    // A strike two days out: every candidate would arrive too late, so none
+    // is hired and nothing changes ("hire only if it can arrive").
+    var late = try campaign_backup.take(&gs);
+    defer campaign_backup.discard(&late);
+    strikeInForTest(&late, id, 2);
+    late.clock.advance();
+    threatenForTest(&late, id);
+    try std.testing.expect(firstSideCandidateForTest(&late, id, .defender) != null);
+    const before = @import("digest.zig").stateHash(&late);
+    try runDaily(&late);
+    try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&late, id, .defender, &hires));
+    try std.testing.expectEqual(before, @import("digest.zig").stateHash(&late));
+}
+
+/// A seed whose first `.politics` basis-point draw is below
+/// `npc_escalation_chance_bp` when `below`, else at or above it. Tests only.
+fn escalationSeedForTest(below: bool) u64 {
+    var seed: u64 = 1;
+    while (true) : (seed += 1) {
+        var prng = rng_mod.Rng.fresh(seed, .politics);
+        const roll = prng.random().uintLessThan(u32, @intCast(types.full_bp));
+        if ((roll < tuning.politics.npc_escalation_chance_bp) == below) return seed;
+    }
+}
+
+/// Conflict `id` open today, the 1st of the month, resolving `lead` days
+/// on, its strike force's lances worth `strike_bv` each against its local
+/// force, and the `.politics` stream from `seed`. Tests only.
+fn escalationDayForTest(gs: *GameState, id: types.ConflictId, lead: u32, strike_bv: i64, seed: u64) void {
+    std.debug.assert(gs.clock.date.day == 1);
+    openForTest(gs, id, lead);
+    const k = gs.conflicts.getPtr(id).?;
+    k.strike_force.?.lance_bv = strike_bv;
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+}
+
+test "on the 1st an open conflict's losing side draws once on .politics and below the chance hires one company, for the resolution, as the hire command would after that draw; at or above the chance, or with every candidate too late to arrive before the resolution, it hires none with the draw spent" {
+    // docs/p5d-conflict-world-design.md §D "Emergency late hiring";
+    // decisions D14, H3.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87019 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    try std.testing.expectEqual(@as(u8, 1), gs.clock.date.day);
+    const local = gs.conflicts.get(id).?.local_force;
+    const local_bv = local.lance_bv * local.lances;
+    var hires: [4]types.ContractId = undefined;
+    // A weak strike force loses the aggressor the fight, a strong one the
+    // defender.
+    for ([_]contract_mod.ConflictSide{ .aggressor, .defender }) |losing| {
+        errdefer std.debug.print("losing {s}\n", .{@tagName(losing)});
+        const strike_bv: i64 = if (losing == .aggressor) 1 else local_bv * 10;
+        for ([_]bool{ true, false }) |below| {
+            errdefer std.debug.print("below {}\n", .{below});
+            var g = try campaign_backup.take(&gs);
+            defer campaign_backup.discard(&g);
+            escalationDayForTest(&g, id, 365, strike_bv, escalationSeedForTest(below));
+            const k = g.conflicts.get(id).?;
+            try std.testing.expectEqual(@as(?contract_mod.ConflictSide, losing), conflict_mod.losingSide(conflict_mod.aggressorWinChanceBp(k.strike_force.?, k.local_force, 0, 0)));
+            // The stream after the one escalation draw, and the hire the
+            // command makes from there.
+            var drawn = try campaign_backup.take(&g);
+            defer campaign_backup.discard(&drawn);
+            _ = drawn.rng.random(.politics).uintLessThan(u32, @intCast(types.full_bp));
+            const company = firstSideCandidateForTest(&drawn, id, losing).?;
+            const want = try contract_control.hireMercCompany(&drawn, id, losing, rivals.mercCompanyForce(&drawn, company).?);
+            var after_draw = drawn.rng;
+            if (!below) {
+                after_draw = g.rng;
+                _ = after_draw.random(.politics).uintLessThan(u32, @intCast(types.full_bp));
+            }
+            try runDaily(&g);
+            try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&g, id, losing.other(), &hires));
+            try std.testing.expectEqualSlices(u8, &after_draw.encode(.politics), &g.rng.encode(.politics));
+            if (!below) {
+                try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&g, id, losing, &hires));
+                continue;
+            }
+            try std.testing.expectEqual(@as(usize, 1), sideHiresForTest(&g, id, losing, &hires));
+            const hired = g.contracts.get(hires[0]).?;
+            try std.testing.expectEqual(want, hired.id);
+            try std.testing.expectEqualDeep(drawn.contracts.get(want).?.terms, hired.terms);
+            try std.testing.expectEqual(rivals.mercCompanyForce(&g, company).?, hired.assigned_company);
+            try std.testing.expectEqual(k.expires_day, hired.on_station_by);
+            try std.testing.expectEqual(@as(?conflict_mod.HireKind, .escalation), conflict_mod.hireKind(&k, losing, hired.on_station_by));
+        }
+    }
+    // Two days to the resolution: every candidate is too late; the draw is
+    // spent and nothing is hired.
+    var late = try campaign_backup.take(&gs);
+    defer campaign_backup.discard(&late);
+    escalationDayForTest(&late, id, 2, 1, escalationSeedForTest(true));
+    try std.testing.expect(firstSideCandidateForTest(&late, id, .aggressor) != null);
+    var spent = late.rng;
+    _ = spent.random(.politics).uintLessThan(u32, @intCast(types.full_bp));
+    try runDaily(&late);
+    try std.testing.expectEqual(@as(usize, 0), sideHiresForTest(&late, id, .aggressor, &hires));
+    try std.testing.expectEqualSlices(u8, &spent.encode(.politics), &late.rng.encode(.politics));
+}
+
+test "no escalation is drawn or hired on any other day than the 1st, for a conflict not open, with neither side losing, or for a losing faction that hires no one" {
+    // Decision H3.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87020 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    const Case = enum { second_of_month, resolved, even, non_hiring_faction };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        escalationDayForTest(&g, id, 365, 1, escalationSeedForTest(true));
+        const k = g.conflicts.getPtr(id).?;
+        switch (case) {
+            .second_of_month => g.clock.advance(),
+            .resolved => k.outcome = .defender_held,
+            .even => k.strike_force = k.local_force,
+            .non_hiring_faction => k.aggressor.?.faction_key = "CS",
+        }
+        const politics_before = g.rng.encode(.politics);
+        const contracts_before = g.contracts.count();
+        try runDaily(&g);
+        try std.testing.expectEqualSlices(u8, &politics_before, &g.rng.encode(.politics));
+        try std.testing.expectEqual(contracts_before, g.contracts.count());
+    }
+}
+
+test "on two worlds threatened the same day, each defender side hires the company that arrives earliest at its own world, and swapping the companies' bases swaps the hires" {
+    // Rule 71: two conflicts, two worlds, each company based on one of them.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87021 });
+    defer gs.deinit();
+    const near = try conflictForTest(&gs);
+    const far = try @import("contract_market.zig").worldForTest(&gs);
+    strikeInForTest(&gs, far, 365);
+    const worlds = [2][]const u8{ gs.conflicts.get(near).?.planet_key, gs.conflicts.get(far).?.planet_key };
+    try std.testing.expect(!std.mem.eql(u8, worlds[0], worlds[1]));
+    for ([_]types.ConflictId{ near, far }) |id| {
+        threatenForTest(&gs, id);
+        try std.testing.expect(faction_mod.find(gs.conflicts.get(id).?.defender.faction_key).?.hires);
+    }
+    // Two companies eligible on both defender sides.
+    var pair: [2]types.MercCompanyId = undefined;
+    var n: usize = 0;
+    for (gs.merc_companies.keys()) |company| {
+        if (n == pair.len) break;
+        var eligible = true;
+        for ([_]types.ConflictId{ near, far }) |id| {
+            const k = gs.conflicts.get(id).?;
+            eligible = eligible and hireCandidate(&gs, company, faction_mod.find(k.defender.faction_key).?, k.aggressor.?.faction_key);
+        }
+        if (!eligible) continue;
+        pair[n] = company;
+        n += 1;
+    }
+    if (n < pair.len) return error.TestUnexpectedResult;
+    for ([_]bool{ false, true }) |swapped| {
+        errdefer std.debug.print("swapped {}\n", .{swapped});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        // Each of the pair stands on one conflict's world; every other
+        // company is somewhere neither is.
+        for (pair, 0..) |company, i| (try rivals.mercCompanyBase(&g, company)).planet_key = worlds[i ^ @intFromBool(swapped)];
+        // The company on each world is the first to reach it.
+        for ([_]types.ConflictId{ near, far }, 0..) |id, i| try std.testing.expectEqual(pair[i ^ @intFromBool(swapped)], firstSideCandidateForTest(&g, id, .defender).?);
+        try runDaily(&g);
+        var hires: [4]types.ContractId = undefined;
+        for ([_]types.ConflictId{ near, far }, 0..) |id, i| {
+            try std.testing.expectEqual(@as(usize, 1), sideHiresForTest(&g, id, .defender, &hires));
+            const want = pair[i ^ @intFromBool(swapped)];
+            try std.testing.expectEqual(rivals.mercCompanyForce(&g, want).?, g.contracts.get(hires[0]).?.assigned_company);
+        }
+    }
+}
+
+test "a defence and an escalation hire arriving opposite a player position are announced with the hire's own cause" {
+    // §A "Briefing honesty"; decisions H4, H5.
+    const campaign_backup = @import("campaign_backup.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 87022 });
+    defer gs.deinit();
+    const id = try conflictForTest(&gs);
+    for ([_]conflict_mod.HireKind{ .defence, .escalation }) |kind| {
+        errdefer std.debug.print("hire {s}\n", .{@tagName(kind)});
+        var g = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&g);
+        if (kind == .defence) threatenForTest(&g, id) else openForTest(&g, id, 365);
+        const company = firstSideCandidateForTest(&g, id, .defender).?;
+        const hire = try contract_control.hireMercCompany(&g, id, .defender, rivals.mercCompanyForce(&g, company).?);
+        g.contracts.getPtr(hire).?.arrive_day = g.clock.day_index + 1;
+        const held = try playerPositionForTest(&g, id, .aggressor, .transit);
+        try @import("tick.zig").clearHolds(&g);
+        const log = g.event_log.items.len;
+        // Off the 1st, so no escalation is drawn.
+        g.clock.advance();
+        try runDaily(&g);
+        try std.testing.expectEqual(log + 1, g.event_log.items.len);
+        const entry = g.event_log.items[log];
+        try std.testing.expectEqual(held, entry.contract);
+        var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer scratch.deinit();
+        const c = g.contracts.get(hire).?;
+        try std.testing.expectEqual(@as(?conflict_mod.HireKind, kind), conflict_mod.hireKind(g.conflicts.getPtr(id).?, .defender, c.on_station_by));
+        const cause = try politics.hireCauseText(scratch.allocator(), &g, &c);
+        const want = try std.fmt.allocPrint(scratch.allocator(), "[opposition] {s} reaches {s} for {s}: {s}", .{ g.merc_companies.get(company).?.unit_name, planet.find(c.planet_key).?.name, faction_mod.find(c.employer_key).?.name, cause });
+        try std.testing.expect(std.mem.endsWith(u8, entry.text, want));
+        try std.testing.expect(std.mem.indexOf(u8, cause, if (kind == .defence) " hires to hold " else ", losing ground on ") != null);
     }
 }
 
@@ -716,7 +1124,7 @@ test "a hired merc company arrives on its day, is paid each payday on station, c
     // Home, it is a candidate again and takes a second position.
     const c = gs.conflicts.get(id).?;
     try std.testing.expect(hireCandidate(&gs, first, faction_mod.find(c.aggressor.?.faction_key).?, c.defender.faction_key));
-    const again = try contract_control.hireMercCompany(&gs, id, root);
+    const again = try contract_control.hireMercCompany(&gs, id, .aggressor, root);
     try std.testing.expect(again != cid);
     try std.testing.expectEqual(contract_mod.ContractStatus.transit, gs.contracts.get(again).?.status);
 }
@@ -727,9 +1135,9 @@ test "a payday pays an NPC contract arriving that day and not one whose term end
     defer gs.deinit();
     const id = try conflictForTest(&gs);
     const first = firstCandidateForTest(&gs, id).?;
-    const arriving = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, first).?);
+    const arriving = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals.mercCompanyForce(&gs, first).?);
     const second = firstCandidateForTest(&gs, id).?;
-    const ending = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, second).?);
+    const ending = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals.mercCompanyForce(&gs, second).?);
     gs.clock.advance();
     while (!gs.clock.date.isPayday()) gs.clock.advance();
     const payday = gs.clock.day_index;
@@ -757,7 +1165,7 @@ test "a merc company out on its own contract is no hire candidate, present only 
     const root = rivals.mercCompanyForce(&gs, first).?;
     try std.testing.expect(!rivals.mercCompanyBelowLine(&gs, first));
     try std.testing.expect(!rivals.mercCompanyOnContract(&gs, first));
-    const cid = try contract_control.hireMercCompany(&gs, id, root);
+    const cid = try contract_control.hireMercCompany(&gs, id, .aggressor, root);
     try std.testing.expect(rivals.mercCompanyOnContract(&gs, first));
     const employer = faction_mod.find(gs.conflicts.get(id).?.aggressor.?.faction_key).?;
     try std.testing.expect(!hireCandidate(&gs, first, employer, gs.conflicts.get(id).?.defender.faction_key));
@@ -787,7 +1195,7 @@ test "a merc company out on its own contract is no hire candidate, present only 
             proceeds += try market.unitSaleValue(std.testing.allocator, u);
         };
         const funds = try rivals.mercCompanyFunds(&g, first);
-        const hired = aggressorHires(&g, id);
+        const hired = sideHires(&g, id, .aggressor);
         const reputation = g.reputation;
         const cooling = g.faction_cooling.items.len;
         var standing = std.hash.Wyhash.init(0);
@@ -824,9 +1232,9 @@ test "a merc company out on its own contract is no hire candidate, present only 
         for (g.event_log.items[log..]) |entry| try std.testing.expect(std.mem.indexOf(u8, entry.text, "[merc]") != null);
         // The side still counts the contract it backed, so it hires no one
         // in its place.
-        try std.testing.expectEqual(hired, aggressorHires(&g, id));
+        try std.testing.expectEqual(hired, sideHires(&g, id, .aggressor));
         try runDaily(&g);
-        try std.testing.expectEqual(hired, aggressorHires(&g, id));
+        try std.testing.expectEqual(hired, sideHires(&g, id, .aggressor));
         // The empty skeleton is home on its return day.
         while (g.clock.day_index < home_day) {
             g.clock.advance();
@@ -953,7 +1361,7 @@ test "an NPC arrival on the other side of a player's position logs one notice pe
     defer gs.deinit();
     const id = try conflictForTest(&gs);
     const first = firstCandidateForTest(&gs, id).?;
-    const hire = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, first).?);
+    const hire = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals.mercCompanyForce(&gs, first).?);
     gs.contracts.getPtr(hire).?.arrive_day = gs.clock.day_index + 1;
     const k = gs.conflicts.get(id).?;
     const other = for (gs.conflicts.values()) |*s| {
@@ -1000,7 +1408,7 @@ test "an arrival with no opposing player position is quiet" {
     defer gs.deinit();
     const id = try conflictForTest(&gs);
     const first = firstCandidateForTest(&gs, id).?;
-    const hire = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, first).?);
+    const hire = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals.mercCompanyForce(&gs, first).?);
     gs.contracts.getPtr(hire).?.arrive_day = gs.clock.day_index + 1;
     const log = gs.event_log.items.len;
     gs.clock.advance();
@@ -1020,7 +1428,7 @@ test "advance_day over an NPC arrival and its notice to an opposing player posit
         fn of(g: *GameState) !types.ContractId {
             const id = try conflictForTest(g);
             const first = firstCandidateForTest(g, id).?;
-            const hire = try contract_control.hireMercCompany(g, id, rivals.mercCompanyForce(g, first).?);
+            const hire = try contract_control.hireMercCompany(g, id, .aggressor, rivals.mercCompanyForce(g, first).?);
             g.contracts.getPtr(hire).?.arrive_day = g.clock.day_index + 1;
             _ = try playerPositionForTest(g, id, .defender, .transit);
             try @import("tick.zig").clearHolds(g);
@@ -1057,13 +1465,91 @@ test "advance_day over an NPC arrival and its notice to an opposing player posit
     try std.testing.expect(index > 0);
 }
 
+/// A founded campaign (`conflictForTest`) whose next day is a `kind` hire's:
+/// its conflict discovered tomorrow for a `defence`; for an `escalation`
+/// open, its aggressor losing, tomorrow the 1st and `.politics` from
+/// `seed`. Returns the conflict. Tests only.
+fn hireDayForTest(gs: *GameState, kind: conflict_mod.HireKind, seed: u64) !types.ConflictId {
+    const id = try conflictForTest(gs);
+    switch (kind) {
+        .defence => gs.conflicts.getPtr(id).?.discovery_day = gs.clock.day_index + 1,
+        .escalation => {
+            gs.clock.date = .{ .year = 3025, .month = 1, .day = 31 };
+            openForTest(gs, id, 365);
+            gs.conflicts.getPtr(id).?.strike_force.?.lance_bv = 1;
+            gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+        },
+        .recruitment => unreachable,
+    }
+    try @import("tick.zig").clearHolds(gs);
+    return id;
+}
+
+/// How many NPC contracts conflict `id` backs whose hire is a `kind`
+/// (`conflict.hireKind`). Tests only.
+fn hiresOfKindForTest(gs: *const GameState, id: types.ConflictId, kind: conflict_mod.HireKind) usize {
+    const k = gs.conflicts.getPtr(id).?;
+    var n: usize = 0;
+    for (gs.contracts.values()) |*c| {
+        if (c.conflict_id != id or gs.contractOwnedByPlayer(c)) continue;
+        n += @intFromBool(conflict_mod.hireKind(k, c.side, c.on_station_by) == kind);
+    }
+    return n;
+}
+
+test "advance_day over a discovery-day defender hire, and over a 1st with an escalation draw and hire, leaves the campaign unchanged at every allocation failure, and the retry is the unfailed day" {
+    // Rules 11, 17, 69: event selection plus its effects, through the
+    // advance command's campaign backup.
+    const commands = @import("commands.zig");
+    const digest = @import("digest.zig");
+    for ([_]conflict_mod.HireKind{ .defence, .escalation }) |kind| {
+        errdefer std.debug.print("hire {s}\n", .{@tagName(kind)});
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        // The first `.politics` seed whose day hires (the escalation draw
+        // follows the month start's own draws).
+        var seed: u64 = 1;
+        while (true) : (seed += 1) {
+            if (seed > 64) return error.TestUnexpectedResult;
+            var probe = GameState.init(outer.allocator(), .{ .seed = 87023 });
+            const id = try hireDayForTest(&probe, kind, seed);
+            _ = try commands.execute(&probe, .advance_day);
+            if (hiresOfKindForTest(&probe, id, kind) > 0) break;
+        }
+        var reference = GameState.init(outer.allocator(), .{ .seed = 87023 });
+        const id = try hireDayForTest(&reference, kind, seed);
+        _ = try commands.execute(&reference, .advance_day);
+        try std.testing.expectEqual(@as(usize, 1), hiresOfKindForTest(&reference, id, kind));
+        const expected = digest.stateHash(&reference);
+
+        var gs = GameState.init(outer.allocator(), .{ .seed = 87023 });
+        _ = try hireDayForTest(&gs, kind, seed);
+        var index: usize = 0;
+        while (true) : (index += 1) {
+            const before = digest.stateHash(&gs);
+            var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = index });
+            gs.arena.child_allocator = failing.allocator();
+            const result = commands.execute(&gs, .advance_day);
+            gs.arena.child_allocator = outer.allocator();
+            if (result) |_| {
+                try std.testing.expectEqual(expected, digest.stateHash(&gs));
+                break;
+            } else |err| {
+                try std.testing.expectEqual(error.OutOfMemory, err);
+                try std.testing.expectEqual(before, digest.stateHash(&gs));
+            }
+        }
+        try std.testing.expect(index > 0);
+    }
+}
+
 /// Conflict `id`'s first candidate (`firstCandidateForTest`) hired
 /// (`contract_control.hireMercCompany`, which commits its whole fieldable
 /// line) and brought on station today (`contract_control.arrive`). Tests
 /// only.
 fn onStationHireForTest(gs: *GameState, id: types.ConflictId) !struct { company: types.MercCompanyId, contract: types.ContractId } {
     const company = firstCandidateForTest(gs, id).?;
-    const cid = try contract_control.hireMercCompany(gs, id, rivals.mercCompanyForce(gs, company).?);
+    const cid = try contract_control.hireMercCompany(gs, id, .aggressor, rivals.mercCompanyForce(gs, company).?);
     contract_control.arrive(gs, gs.contracts.getPtr(cid).?);
     std.debug.assert(gs.contracts.get(cid).?.committed_bv > 0);
     return .{ .company = company, .contract = cid };
@@ -1153,7 +1639,7 @@ test "an NPC contract on station below half its committed strength opens the pla
     try std.testing.expect(clawback > 0);
     const funds = try rivals.mercCompanyFunds(&gs, hire.company);
     const home_day = today + contract_control.returnDays(&gs, root, gs.contracts.get(hire.contract).?.planet_key).?;
-    const hired = aggressorHires(&gs, id);
+    const hired = sideHires(&gs, id, .aggressor);
     try contract_control.checkEffectiveness(&gs);
     const breached = gs.contracts.get(hire.contract).?;
     try std.testing.expectEqual(contract_mod.ContractStatus.breached, breached.status);
@@ -1172,12 +1658,12 @@ test "an NPC contract on station below half its committed strength opens the pla
     }
     // The side still counts the contract it backed, so it hires no one in
     // its place, and no payday credits it.
-    try std.testing.expectEqual(hired, aggressorHires(&gs, id));
+    try std.testing.expectEqual(hired, sideHires(&gs, id, .aggressor));
     const after = try rivals.mercCompanyFunds(&gs, hire.company);
     gs.clock.advance();
     while (!gs.clock.date.isPayday()) gs.clock.advance();
     try runDaily(&gs);
-    try std.testing.expectEqual(hired, aggressorHires(&gs, id));
+    try std.testing.expectEqual(hired, sideHires(&gs, id, .aggressor));
     try std.testing.expectEqual(after, try rivals.mercCompanyFunds(&gs, hire.company));
 }
 
@@ -1242,7 +1728,7 @@ test "the clock judges only a merc company's contract on station: on two worlds 
     } else return error.TestUnexpectedResult;
     // A company in transit to the first world, the next it would hire.
     const travelling = firstCandidateForTest(&gs, id).?;
-    const transit = try contract_control.hireMercCompany(&gs, id, rivals.mercCompanyForce(&gs, travelling).?);
+    const transit = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals.mercCompanyForce(&gs, travelling).?);
     try std.testing.expectEqual(contract_mod.ContractStatus.transit, gs.contracts.get(transit).?.status);
     try std.testing.expect(gs.contracts.get(transit).?.committed_bv > 0);
     var spare: [2]types.MercCompanyId = undefined;

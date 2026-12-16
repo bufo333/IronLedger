@@ -2050,7 +2050,10 @@ matter until something does.
     player's rules.
   - P5d.1k present forces are the opposition; the counter-hire is deleted.
     P5d.5 follows it.
-  - P5d.1l defender reaction and late hiring.
+  - P5d.1l defender reaction and late hiring (delivered): every backed
+    contract fights from its conflict's strike day; a threatened conflict's
+    defender and, on each 1st, an open conflict's losing side hire merc
+    companies that can arrive in time, each hire with its cause; schema v92.
   - P5d.1m quiet-contract threats for garrison and cadre.
   - P5d.1n intrigue and beats.
   - P5d.1o competition: NPC bids fill positions.
@@ -2137,10 +2140,8 @@ matter until something does.
   side owner without the player's field logistics, under its doctrine's
   ROE and the unattended orders; hits, casualties, wreck custody and each
   company's repair push by the player's owners, quietly; no schema step).
-  Only aggressor sides hire today, so in play an NPC contract meets the
-  defender's house or local force; company against company is reached
-  once defender sides hire (P5d.1l), with no further code. P5d.5 is
-  complete.
+  Both sides hire (P5d.1l), so company against company is reached in play
+  with no further code. P5d.5 is complete.
 - P5d.6 Employer patience: breaches and refused integrated-command mandates
   lower a house's willingness to post to the outfit. A house can drop the
   outfit from its board for a period; the Contracts screen shows the reason

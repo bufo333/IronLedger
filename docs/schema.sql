@@ -1,8 +1,8 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 91, the current store and campaign format. Schema
+-- Matches schema_version 92, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89 or v90 store reaches 91 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90 or v91 store reaches 92 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -23,9 +23,11 @@
 -- company and rival met to `battle_report`, each report meeting none, v90 →
 -- v91 adds the opposing line's ROE to `battle_report` and
 -- `battle_in_progress` and its term to `battle_report_phase`, every v90 line
--- at standard; see each at its table). Older and newer formats are refused
--- before persistent mutation under docs/engineering-contract.md rule 51;
--- only empty stores initialize schema 91.
+-- at standard, v91 → v92 changes no table and lets an NPC escalation hire's
+-- `contract` want its company by its conflict's `expires_day`; see each at
+-- its table). Older and newer formats are refused before persistent
+-- mutation under docs/engineering-contract.md rule 51; only empty stores
+-- initialize schema 92.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -582,7 +584,9 @@ CREATE TABLE contract (
     -- The position's backer (v74; docs/p5d-conflict-world-design.md §C
     -- "No contract without a backer"). The loader (politics.validate) also
     -- refuses a backer whose faction on that side is not the employer and
-    -- an on_station_by other than the backer's strike day.
+    -- an on_station_by other than the backer's strike day, except, from
+    -- v92, an NPC escalation hire's: the backer's expires_day, on another
+    -- outfit's contract whose company left on or after the strike.
     conflict_id     INTEGER CHECK (conflict_id IS NULL OR (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295)), -- -> conflict.id; NULL only on a row a v73 store held
     side            TEXT    NOT NULL DEFAULT 'defender' CHECK (typeof(side)='text' AND side IN ('aggressor','defender')), -- contract.ConflictSide
     on_station_by   INTEGER CHECK (on_station_by IS NULL OR (typeof(on_station_by)='integer' AND on_station_by BETWEEN 0 AND 4294967295)), -- the backer's strike day; NULL for a standing need's position
@@ -596,6 +600,10 @@ CREATE TABLE contract (
 -- in stored order). A v73 contract or offer has no backer: it gains
 -- conflict_id NULL, side 'defender' and no on_station_by or close_day; such
 -- an offer leaves the board at the next month start.
+-- Migration v91 → v92 (`migrateV91ToV92`; docs/p5d-conflict-world-design.md
+-- decision H3): no table or row changes. The source check refuses a v91
+-- store holding an offer or contract that wants its company on another day
+-- than its backer's strike day, which the v91 loader refused.
 
 -- Operations instantiated on a contract: missions offered during arc beats.
 -- (P4b) A row exists from instantiation through the campaign save; outcome is

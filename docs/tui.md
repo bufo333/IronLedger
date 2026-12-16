@@ -829,7 +829,9 @@ and the TUI:
   destination en route, the contract's world on station, its base on the
   road home or at home — a `contract` line only while it is out on its own
   contract (world, employer, side, and its arrival day en route or its end
-  day on station), ready day — "ready" or its date — lifecycle, treasury (the base HQ's funds), fieldable BV of
+  day on station) followed by a `cause` line naming why it was hired — its
+  conflict's cause for a recruitment, the defender holding its world for a
+  defence, the losing side for an escalation — as plain text, ready day — "ready" or its date — lifecycle, treasury (the base HQ's funds), fieldable BV of
   crewed units tagged `(under strength)` below the band's line, hull roster
   with each unit's crew and its state — `fit`, `wounded`, `unavailable` or
   `no crew` — linked rival standing)

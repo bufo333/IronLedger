@@ -3978,12 +3978,16 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // base through the player's sale owner and lists none of its hulls
     // (R10, R10-D1): its proceeds are in the projection, no later buy can
     // take a sold hull, and no listing id goes to one. Each month's new
-    // offensive conflicts hire merc companies as contracts (R11b): a hire's
-    // money and monthly pay are in their bases' funds. The first hires are
-    // on day 31, the first month start (conflicts 234 and 235 hire
-    // companies 7 and 11), and the run makes eight. Each hire on station
-    // fights its own engagements, every draw on `.rivals` (ARCHITECTURE.md
-    // §7 "NPC engagements"): its units destroyed and struck off, the house
+    // offensive conflicts hire merc companies as contracts (R11b), each
+    // defender side from discovery and each losing side by escalation on a
+    // 1st (decisions H2, H3), every hire's terms and every escalation draw
+    // on `.politics`: a hire's money and monthly pay are in their bases'
+    // funds. The first hires are on day 31, the first month start
+    // (conflicts 234 and 235 hire companies 7 and 11), and the run makes
+    // nine: eight recruitments and one escalation. Each hire on station
+    // fights its own engagements from its conflict's strike, every draw on
+    // `.rivals` (ARCHITECTURE.md §7 "NPC engagements"; decision H1): its
+    // units destroyed and struck off, the house
     // roster hulls it destroys and the wrecks a house that holds the field
     // disperses to the black market are in the projection. Each payday from
     // day 31 bills every undissolved company (R12-D1, R12-D2): the bills are in
@@ -4001,7 +4005,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 4734996125630599330), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 9771156234165622849), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

@@ -379,9 +379,20 @@ A package has one primary invariant or subsystem outcome.
   under its doctrine's ROE and the unattended orders; hits, casualties,
   wreck custody and each company's repair push by the player's owners,
   quietly; completes P5d.5; no schema step.
-- [ ] P5d.1l defender reaction and late hiring: discovery alerts, and defender
-  and escalation hires as NPC company contracts, each with a cause. Needs
-  P5d.1k.
+- [x] P5d.1l defender reaction and late hiring: a contract an
+  offensive conflict backs fights from its strike day, every outfit's
+  alike (the local force fights from the strike); while a conflict is
+  threatened its defender side hires at most `npc_hires_per_side` (1)
+  merc companies that can arrive by the strike, of neither the
+  aggressor's nor a foe's faction, through the player's acceptance
+  (`contract_control.hireMercCompany`, for either side); on each 1st
+  of an open conflict its losing side (`conflict.losingSide`) may hire
+  one company that can arrive before the resolution, on a
+  `npc_escalation_chance_bp` draw on `.politics`; each hire carries its
+  cause (recruitment, defence or escalation;
+  `politics.hireCauseText`), named in the late-arrival notice and on the
+  company sheet; company against company is reached in play; schema v92
+  with a chained v71–v91 → v92 migration that changes no row.
 - [ ] P5d.1m quiet-contract threats: garrison and cadre threats as travelling
   child conflicts whose NPC companies come on a contract; a stop on
   discovery. Needs P5d.1k.
