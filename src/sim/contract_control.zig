@@ -618,10 +618,13 @@ pub fn execRecallCompany(gs: *GameState, company: @FieldType(Command, "recall_co
 }
 
 pub fn execConfirmOrders(gs: *GameState, id: @FieldType(Command, "confirm_orders")) Error!Result {
+    const battle = @import("battle.zig");
     const c = gs.contracts.getPtr(id) orelse return Error.UnknownContract;
-    if (!@import("battle.zig").inContactWindow(gs, c)) return Error.NoContact;
+    if (!battle.inContactWindow(gs, c)) return Error.NoContact;
+    // `orders_day` keys the confirmation to the stored schedule
+    // (`battle.ordersConfirmed`); the line names the day it is fought.
     c.orders_day = c.next_battle_day;
-    try gs.log(.battle, .{ .company = c.assigned_company, .contract = id }, "[orders] battle orders given for the engagement on day {d}", .{c.next_battle_day.?});
+    try gs.log(.battle, .{ .company = c.assigned_company, .contract = id }, "[orders] battle orders given for the engagement on day {d}", .{battle.nextEngagementDay(gs, c).?});
     return .{};
 }
 

@@ -212,9 +212,16 @@ fn fightsEngagements(gs: *const GameState, c: *const contract_mod.Contract) bool
 /// the conflict's first fighting day (`conflict.fightingFrom`; decision
 /// H1). True for a contract with no backer and a standing need's. Pure.
 fn fightingStarted(gs: *const GameState, c: *const contract_mod.Contract) bool {
-    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return true;
-    const first = conflict_mod.fightingFrom(backer) orelse return true;
+    const first = firstFightingDay(gs, c) orelse return true;
     return gs.clock.day_index >= first;
+}
+
+/// The first day contract `c`'s backing conflict lets it fight
+/// (`conflict.fightingFrom`; decision H1); null for a contract with no
+/// backer and a standing need's, which fight from arrival. Pure.
+fn firstFightingDay(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
+    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return null;
+    return conflict_mod.fightingFrom(backer);
 }
 
 /// battle_resolution phase, daily (ARCH §6 step 8). First, each contract
@@ -251,8 +258,7 @@ pub fn runDaily(gs: *GameState) !void {
 /// when none is scheduled. Pure.
 pub fn nextEngagementDay(gs: *const GameState, c: *const contract_mod.Contract) ?u32 {
     const day = c.next_battle_day orelse return null;
-    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return day;
-    const first = conflict_mod.fightingFrom(backer) orelse return day;
+    const first = firstFightingDay(gs, c) orelse return day;
     return @max(day, first);
 }
 
@@ -8993,6 +8999,14 @@ test "contracts an offensive conflict backs fight from its strike day: on statio
         stale.clock.day_index = strike;
         try testing.expect(engagementDue(&stale, stale.contracts.getPtr(held).?));
         try testing.expectEqual(@as(?types.ContractId, held), dueEngagement(&stale));
+        // Battle orders given on the strike day name the day the engagement
+        // is fought (`nextEngagementDay`), never the stale schedule (rule 3).
+        try testing.expect(inContactWindow(&stale, stale.contracts.getPtr(held).?));
+        _ = try @import("commands.zig").execute(&stale, .{ .confirm_orders = held });
+        try testing.expect(ordersConfirmed(stale.contracts.getPtr(held).?));
+        var orders_buf: [96]u8 = undefined;
+        const orders_line = try std.fmt.bufPrint(&orders_buf, "[orders] battle orders given for the engagement on day {d}", .{strike});
+        try testing.expectEqualStrings(orders_line, stale.event_log.getLast().text[stale.event_log.getLast().text.len - orders_line.len ..]);
         try runDaily(&stale);
         try testing.expectEqual(@as(u8, 1), stale.contracts.get(x.contract).?.battles_fought);
     }
