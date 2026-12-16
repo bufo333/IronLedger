@@ -16132,9 +16132,6 @@ fn v71CampaignForTest(gs: *GameState, year: u16) !void {
     stripNpcBoardsForTest(gs);
 }
 
-/// A campaign as schema v72 held one: a 3025 start with its data
-/// personages, saved at day 20, before any month start, so it has no
-/// conflict and `next_conflict_id` 1.
 /// The first offer on the board whose world no threat can choose
 /// (`politics.threatenableForTest`): a format before schema v93 holds no
 /// threat to a standing need, so a fixture of one keeps a garrison only
@@ -16146,6 +16143,9 @@ fn firstQuietOfferForTest(gs: *GameState) !types.ContractId {
     return error.TestNoQuietOffer;
 }
 
+/// A campaign as schema v72 held one: a 3025 start with its data
+/// personages, saved at day 20, before any month start, so it has no
+/// conflict and `next_conflict_id` 1.
 fn v72CampaignForTest(gs: *GameState) !void {
     const commands = @import("../sim/commands.zig");
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });

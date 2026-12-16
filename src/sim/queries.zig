@@ -5993,13 +5993,12 @@ test "the active contract shows its next engagement on the day it can be fought:
 test "a garrison's against line names its threat's aggressor company only from the threat's discovery, and another world's garrison's names none" {
     // docs/p5d-conflict-world-design.md §A "Who knows what"; decisions Q10;
     // rule 71.
-    const politics_m = @import("politics.zig");
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     var gs = GameState.init(std.testing.allocator, .{ .seed = 93301 });
     defer gs.deinit();
-    const t = try politics_m.threatenedGarrisonForTest(&gs);
+    const t = try politics.threatenedGarrisonForTest(&gs);
     const child = gs.conflicts.get(t.child).?;
     const company = gs.merc_companies.keys()[0];
     _ = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
