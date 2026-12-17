@@ -4068,7 +4068,7 @@ test "the loader refuses a malformed beat schedule or record, and a held offensi
     const standing = for (gs.conflicts.values()) |*c| {
         if (c.family == .standing and c.outcome == null) break c.id;
     } else unreachable;
-    const Case = enum { schedule_on_standing, schedule_at_strike, schedule_at_resolution, schedule_today, schedule_on_resolved, unknown_conflict, standing_conflict, not_a_beat_template, sequence_not_one, day_at_strike, day_after_today, gap_below_range, out_of_order, empty_text, text_not_utf8, held_opposition, item_naming_no_record, item_twice, reference_on_another_kind };
+    const Case = enum { schedule_on_standing, schedule_at_strike, schedule_at_resolution, schedule_today, schedule_on_resolved, unknown_conflict, standing_conflict, not_a_beat_template, sequence_not_one, day_at_strike, day_at_resolution, day_after_today, gap_below_range, gap_above_range, out_of_order, empty_text, text_not_utf8, held_opposition, item_naming_no_record, item_twice, reference_on_another_kind };
     for (std.enums.values(Case)) |case| {
         errdefer std.debug.print("case {s}\n", .{@tagName(case)});
         var copy = try campaign_backup.take(&gs);
@@ -4092,8 +4092,27 @@ test "the loader refuses a malformed beat schedule or record, and a held offensi
             .not_a_beat_template => b.template_key = "border_grab",
             .sequence_not_one => b.seq = 2,
             .day_at_strike => b.day = c.strike_day.?,
+            // A conflict resolved today whose record falls on its resolution
+            // day, that day both a fighting length and a beat gap in range.
+            .day_at_resolution => {
+                const days = @max(pol.beat_gap_days_min, pol.fight_days_min);
+                try std.testing.expect(days <= pol.beat_gap_days_max and days <= pol.fight_days_max);
+                b.day = c.strike_day.? + days;
+                c.expires_day = b.day;
+                c.outcome = .defender_held;
+                c.next_beat_day = null;
+                copy.clock.day_index = b.day;
+            },
             .day_after_today => b.day = today + 1,
             .gap_below_range => b.day = c.strike_day.? + pol.beat_gap_days_min - 1,
+            // A record one day past the widest gap, before the resolution and
+            // not after today, with no schedule to refuse instead.
+            .gap_above_range => {
+                b.day = c.strike_day.? + pol.beat_gap_days_max + 1;
+                c.expires_day = b.day + 1;
+                c.next_beat_day = null;
+                copy.clock.day_index = b.day;
+            },
             .out_of_order => try copy.conflict_beats.append(copy.allocator(), b.*),
             .empty_text => b.text = "",
             .text_not_utf8 => b.text = "\xff",

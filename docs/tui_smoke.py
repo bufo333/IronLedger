@@ -250,7 +250,7 @@ send("Bravo\r", 0.8)           # so the command refuses once it is named
 assert wait_for("that HQ has no free company slot", tail=1200), plain()[-1500:]
 send("j"); send("w", 0.8)      # air wing: the starter HQ has a level-1 spaceport
 assert "no air wing slot" in plain()[-800:], plain()[-1000:]
-send(":", 0.6); send("newlance co:61 air Sky Lance\r", 1.0)
+send(":", 0.6); send("newlance co:61 air Sky Lance\r", 3.0)  # a frame per typed key before the refusal's
 assert "no air wing slot" in plain()[-800:], plain()[-1000:]
 send("k")
 send("r", 0.8)                 # readiness pane on the company row

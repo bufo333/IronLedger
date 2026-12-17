@@ -17603,28 +17603,28 @@ test "a v71 store reaches v94 through every migration, keeping every row, and it
     }
 }
 
-test "a v72 store reaches v94 withno conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v72 store reaches v94 with no conflict and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73101 });
     defer gs.deinit();
     try v72CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 72);
 }
 
-test "a v73 store reaches v94 withevery conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
+test "a v73 store reaches v94 with every conflict offensive and every position unbacked, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 74101 });
     defer gs.deinit();
     try v73CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 73);
 }
 
-test "a v74 store reaches v94 withno news and the counter at 1, keeping every row, and its campaign plays on identically" {
+test "a v74 store reaches v94 with no news and the counter at 1, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 75101 });
     defer gs.deinit();
     try v74CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 74);
 }
 
-test "a v75 store reaches v94 witheach company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
+test "a v75 store reaches v94 with each company on its compatibility base, a Periphery company on Star's End, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 76101 });
     defer gs.deinit();
     try v75CampaignForTest(&gs);
@@ -17647,14 +17647,14 @@ test "a v75 store reaches v94 witheach company on its compatibility base, a Peri
     try expectMigratedFixtureForTest(&gs, 75);
 }
 
-test "a v76 store reaches v94 withthe standard theme, keeping every row, and its campaign plays on identically" {
+test "a v76 store reaches v94 with the standard theme, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 77101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 76);
 }
 
-test "a v77 store reaches v94 withthe owner tables created, keeping every row, and its campaign plays on identically" {
+test "a v77 store reaches v94 with the owner tables created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 78101 });
     defer gs.deinit();
     try v76CampaignForTest(&gs);
@@ -17684,14 +17684,14 @@ fn v78CampaignForTest(gs: *GameState) !void {
     stripNpcBoardsForTest(gs);
 }
 
-test "a v78 store reaches v94 witheach roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
+test "a v78 store reaches v94 with each roster its company's units in its own skeleton, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 79101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
     try expectMigratedFixtureForTest(&gs, 78);
 }
 
-test "a v79 store reaches v94 withthe person owner table created, keeping every row, and its campaign plays on identically" {
+test "a v79 store reaches v94 with the person owner table created, keeping every row, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 80101 });
     defer gs.deinit();
     try v78CampaignForTest(&gs);
@@ -17699,7 +17699,7 @@ test "a v79 store reaches v94 withthe person owner table created, keeping every 
     try expectMigratedFixtureForTest(&gs, 79);
 }
 
-test "a v80 store reaches v94 withevery undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
+test "a v80 store reaches v94 with every undissolved merc company crewed from the retained seed, keeping every row, stream and other counter, and its campaign plays on identically" {
     const rivals = @import("../sim/rivals.zig");
     const personnel = @import("../sim/personnel.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 81101 });
@@ -17804,7 +17804,7 @@ fn v81CampaignForTest(gs: *GameState) !void {
     try std.testing.expect((try crewV81(gs, arena.allocator())).hires.len > 0);
 }
 
-test "a v81 store reaches v94 withthe HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
+test "a v81 store reaches v94 with the HQ owner table created, keeping every row and crew, and its campaign plays on identically" {
     var gs = GameState.init(std.testing.allocator, .{ .seed = 82101 });
     defer gs.deinit();
     try v81CampaignForTest(&gs);
@@ -17838,7 +17838,7 @@ test "a malformed or mixed-version v81 store, and stores outside v71..v94, are r
     }
 }
 
-test "a v82 store reaches v94 withevery merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
+test "a v82 store reaches v94 with every merc company based at an HQ holding its cash and staffed from the retained seed, keeping every row and crew, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D6; rule 51. A v82 campaign
     // holds the companies' crews and no NPC HQ (`v81CampaignForTest` has a
     // dissolved company and a bought hull).
@@ -18078,7 +18078,7 @@ fn v83ArrivalsForTest(gs: *GameState) ![2][2]i64 {
     return error.TestUnexpectedResult;
 }
 
-test "a v83 store reaches v94 withevery arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
+test "a v83 store reaches v94 with every arrival dropped and each hull it named fieldable at once, keeping every row, and its campaign plays on identically" {
     // docs/p5d-conflict-world-design.md R6b-D7; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 84101 });
@@ -18277,7 +18277,7 @@ fn npcBayWorkedForTest(gs: *GameState, wreck: types.UnitId) bool {
     return false;
 }
 
-test "a v84 store reaches v94 withevery row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
+test "a v84 store reaches v94 with every row unchanged, and its campaign plays on identically, its merc wrecks and damage worked in their own bays" {
     // docs/p5d-conflict-world-design.md R8; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 85101 });
@@ -18519,7 +18519,7 @@ fn npcOrdersForTest(gs: *GameState, company: types.MercCompanyId) struct { place
     return .{ .placed = placed, .delivered = delivered };
 }
 
-test "a v85 store reaches v94 withevery row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
+test "a v85 store reaches v94 with every row unchanged, and its campaign plays on identically, its merc companies buying and receiving parts" {
     // docs/p5d-conflict-world-design.md R9b; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 86101 });
@@ -18649,7 +18649,7 @@ fn npcPartOrdersForTest(gs: *const GameState) usize {
     return n;
 }
 
-test "a v86 store reaches v94 withevery row unchanged, and its campaign plays on identically, its preparing conflicts hiring merc companies the next day" {
+test "a v86 store reaches v94 with every row unchanged, and its campaign plays on identically, its preparing conflicts hiring merc companies the next day" {
     // docs/p5d-conflict-world-design.md R11b; rule 51.
     const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87101 });
@@ -18889,7 +18889,7 @@ fn v88CampaignForTest(gs: *GameState) !void {
     for (gs.merc_companies.values()) |company| if (company.band_since_day != company.founded_day) return error.TestUnexpectedResult;
 }
 
-test "a v88 store reaches v94 witheach company's band day its founding day, a replacement's not day 0, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
+test "a v88 store reaches v94 with each company's band day its founding day, a replacement's not day 0, every other row unchanged, and its campaign plays on identically through its next monthly pass" {
     // docs/p5d-conflict-world-design.md R13, decision R13-D6; rule 51: no
     // company changed band before v89, so the reconstruction is exact.
     const commands = @import("../sim/commands.zig");
