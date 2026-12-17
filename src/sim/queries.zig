@@ -1032,7 +1032,7 @@ fn companyRow(alloc: Alloc, gs: *GameState, id: types.ForceId) !table.Row {
         .home => "{g}at home{/}",
     };
     const contract_s: []const u8 = if (contract) |c| try std.fmt.allocPrint(alloc, "[{d}] {s}", .{ @intFromEnum(c.id), c.kind.label() }) else "—";
-    const location: []const u8 = if (f.location_planet) |p| planetName(p) else if (gs.hqs.getPtr(f.supplying_hq)) |h| planetName(h.planet_key) else "—";
+    const location = planetName(posture.companyWorld(gs, id));
     const site: types.Site = .{ .company = id };
     const tons = sites.siteTons(gs, site);
     const cap = sites.siteCapacityTons(gs, site) orelse 0;
@@ -3582,13 +3582,7 @@ pub fn statusText(alloc: Alloc, gs: *GameState, p: *const person_mod.Person) ![]
 }
 
 fn locationText(gs: *GameState, p: *const person_mod.Person) []const u8 {
-    if (p.posted_hq != .none) return planetName(if (gs.hqs.getPtr(p.posted_hq)) |h| h.planet_key else null);
-    const co = gs.companyOf(p.assigned_force);
-    if (gs.forces.getPtr(co)) |f| {
-        if (f.location_planet) |loc| return planetName(loc);
-        if (gs.hqs.getPtr(f.supplying_hq)) |h| return planetName(h.planet_key);
-    }
-    return "—";
+    return planetName(posture.personWorld(gs, p));
 }
 
 /// Everyone on the payroll (active, wounded, missing), filtered by role group.
@@ -5194,6 +5188,55 @@ test "manning matches the starter generator's ratios; raise candidates list pool
     const l = gs.market_listings.items[gs.market_listings.items.len - 1];
     const after = try raiseCandidates(a, &gs, co, &.{.{ .hq = l.hq, .item_key = l.item_key, .listed_day = l.listed_day, .price = l.price }});
     try std.testing.expect(after.len == cands.len - 1);
+}
+
+test "people and company rows show where each stands from the position owners: at home, afield, en route at the destination, and an unassigned person at the seat" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 5 });
+    defer gs.deinit();
+    const seat = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const home_world = gs.hqs.get(seat).?.planet_key;
+    for ([_][]const u8{ "galatea", "skye" }) |w| try std.testing.expect(!std.mem.eql(u8, home_world, w));
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var pilot: types.PersonId = .none;
+    for (gs.people.values()) |p| if (p.role == .mekwarrior and gs.companyOf(p.assigned_force) == co and p.posted_hq == .none) {
+        pilot = p.id;
+        break;
+    };
+    try std.testing.expect(pilot != .none);
+    const loose = try gs.hirePerson("Loose", "Hand", .mekwarrior);
+    const location_col = 5;
+    const Where = struct {
+        const col = 8;
+        fn of(al: Alloc, g: *GameState, id: types.PersonId) ![]const u8 {
+            for ((try people(al, g, .all)).rows) |r| if (r.id == id) return r.cells[col];
+            return error.TestUnexpectedResult;
+        }
+    };
+    try std.testing.expectEqualStrings("where", people_cols[Where.col].name);
+    try std.testing.expectEqualStrings("location", company_cols[location_col].name);
+
+    // At home: the home HQ's world, for the company and its pilot. Someone
+    // in no company stands at the seat.
+    try std.testing.expectEqualStrings(planetName(home_world), try Where.of(a, &gs, pilot));
+    try std.testing.expectEqualStrings(planetName(home_world), (try companyRow(a, &gs, co))[location_col]);
+    try std.testing.expectEqualStrings(planetName(home_world), try Where.of(a, &gs, loose));
+    // Idle afield.
+    gs.forces.getPtr(co).?.location_planet = "galatea";
+    try std.testing.expectEqualStrings(planetName("galatea"), try Where.of(a, &gs, pilot));
+    try std.testing.expectEqualStrings(planetName("galatea"), (try companyRow(a, &gs, co))[location_col]);
+    // En route: the destination, ahead of the world it leaves.
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{ .id = cid, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "skye", .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = co });
+    try std.testing.expectEqualStrings(planetName("skye"), try Where.of(a, &gs, pilot));
+    try std.testing.expectEqualStrings(planetName("skye"), (try companyRow(a, &gs, co))[location_col]);
+    try std.testing.expectEqualStrings(planetName(home_world), try Where.of(a, &gs, loose));
+    // Each cell is its owner's world.
+    try std.testing.expectEqualStrings(planetName(posture.personWorld(&gs, gs.person(pilot).?)), try Where.of(a, &gs, pilot));
+    try std.testing.expectEqualStrings(planetName(posture.companyWorld(&gs, co)), (try companyRow(a, &gs, co))[location_col]);
 }
 
 test "people: the unassigned filter lists only people with no seat, posting or company" {

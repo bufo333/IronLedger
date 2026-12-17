@@ -147,6 +147,25 @@ pub fn mercCompanyCurrentWorld(gs: *GameState, id: types.MercCompanyId) error{Co
     return planet.find(key) orelse error.CorruptSave;
 }
 
+/// The merc company that recruits a player person resigning on the world
+/// keyed `world_key` (docs/p5d-conflict-world-design.md §L's added rule,
+/// decisions CR1-CR5): the lowest-id undissolved company whose base
+/// world (`mercCompanyBaseWorld`) or current world
+/// (`mercCompanyCurrentWorld`, so the destination en route) is that world;
+/// null when none is. Every undissolved company is checked, so one with no
+/// base HQ or root force is `CorruptSave` (rule 1). Reads only, no RNG.
+pub fn recruitingCompanyOn(gs: *GameState, world_key: []const u8) error{CorruptSave}!?types.MercCompanyId {
+    var recruiter: ?types.MercCompanyId = null;
+    for (gs.merc_companies.keys(), gs.merc_companies.values()) |id, company| {
+        if (company.dissolved_day != 0) continue;
+        const based = std.mem.eql(u8, (try mercCompanyBaseWorld(gs, id)).key, world_key);
+        const present = std.mem.eql(u8, (try mercCompanyCurrentWorld(gs, id)).key, world_key);
+        if (!based and !present) continue;
+        if (recruiter == null or @intFromEnum(id) < @intFromEnum(recruiter.?)) recruiter = id;
+    }
+    return recruiter;
+}
+
 /// Merc company `id` is out on its own contract, in transit or on station
 /// (`GameState.deploymentContract` of its root company force;
 /// docs/p5d-conflict-world-design.md §D, R11b-D8): its one commitment,
@@ -304,6 +323,21 @@ pub fn giveMercCompanyBaseForTest(gs: *GameState, id: types.MercCompanyId, world
     try gs.checkNextHqId();
     try gs.hqs.ensureUnusedCapacity(gs.allocator(), 1);
     return gs.commitHq(hq);
+}
+
+/// A merc company named `unit_name` under the next merc company id, based
+/// on the world keyed `world_key` (`giveMercCompanyBaseForTest`, no funds)
+/// with its root company force at home there and no units. Returns its id.
+/// Tests only.
+pub fn basedMercCompanyForTest(gs: *GameState, unit_name: []const u8, world_key: []const u8) !types.MercCompanyId {
+    std.debug.assert(@import("builtin").is_test);
+    const id: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), id, .{ .id = id, .unit_name = unit_name, .faction_key = "LC", .band_key = "band_1_2" });
+    _ = try giveMercCompanyBaseForTest(gs, id, world_key, 0);
+    const root = try gs.createForce(unit_name, .company, .none);
+    gs.force(root).?.outfit = .{ .merc_company = id };
+    return id;
 }
 
 /// `outfit` is merc company `id`'s.
@@ -1896,6 +1930,59 @@ test "a merc company stands on its base HQ's world, is ready from its ready day,
     try validateMercCompanyReadyDays(&gs);
     gs.merc_companies.getPtr(id).?.ready_day = 2;
     try std.testing.expectError(error.CorruptSave, validateMercCompanyReadyDays(&gs));
+}
+
+test "the recruiting company on a world is the lowest-id undissolved company based or standing there; a dissolved company and an empty world recruit no one" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 47 });
+    defer gs.deinit();
+    // Unequal worlds: X based on terra; Y based on dyev but standing on
+    // vega; Z dissolved and based on sabik; nothing on caph.
+    const x = try basedMercCompanyForTest(&gs, "X Co", "terra");
+    const y = try basedMercCompanyForTest(&gs, "Y Co", "dyev");
+    const z = try basedMercCompanyForTest(&gs, "Z Co", "sabik");
+    gs.merc_companies.getPtr(z).?.dissolved_day = 1;
+    const y_root = mercCompanyForce(&gs, y).?;
+    gs.force(y_root).?.location_planet = "vega";
+    // No other company is based on or stands on any of the five worlds.
+    try std.testing.expectEqual(@as(usize, 3), gs.merc_companies.count());
+    try std.testing.expectEqual(planet.find("terra").?, try mercCompanyBaseWorld(&gs, x));
+    try std.testing.expectEqual(planet.find("terra").?, try mercCompanyCurrentWorld(&gs, x));
+    try std.testing.expectEqual(planet.find("dyev").?, try mercCompanyBaseWorld(&gs, y));
+    try std.testing.expectEqual(planet.find("vega").?, try mercCompanyCurrentWorld(&gs, y));
+    try std.testing.expectEqual(planet.find("sabik").?, try mercCompanyBaseWorld(&gs, z));
+    try std.testing.expectEqual(planet.find("sabik").?, try mercCompanyCurrentWorld(&gs, z));
+
+    try std.testing.expectEqual(@as(?types.MercCompanyId, x), try recruitingCompanyOn(&gs, "terra"));
+    // Y recruits where it stands, and on its base world while it is away.
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "vega"));
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "dyev"));
+    try std.testing.expectEqual(@as(?types.MercCompanyId, null), try recruitingCompanyOn(&gs, "sabik"));
+    try std.testing.expectEqual(@as(?types.MercCompanyId, null), try recruitingCompanyOn(&gs, "caph"));
+
+    // On its own contract Y stands on the contract's world: en route (the
+    // destination) and on station.
+    gs.force(y_root).?.location_planet = null;
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{ .id = cid, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "caph", .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = y_root });
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "caph"));
+    try std.testing.expectEqual(@as(?types.MercCompanyId, null), try recruitingCompanyOn(&gs, "vega"));
+    gs.contracts.getPtr(cid).?.status = .active;
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "caph"));
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "dyev"));
+
+    // Two qualify on terra: Y on station there and X based there. The
+    // lower id recruits, whichever way each qualifies.
+    gs.contracts.getPtr(cid).?.planet_key = "terra";
+    try std.testing.expectEqual(@as(?types.MercCompanyId, x), try recruitingCompanyOn(&gs, "terra"));
+    gs.merc_companies.getPtr(x).?.dissolved_day = 1;
+    try std.testing.expectEqual(@as(?types.MercCompanyId, y), try recruitingCompanyOn(&gs, "terra"));
+
+    // An undissolved company with no base HQ is corruption, never skipped.
+    const bare: types.MercCompanyId = @enumFromInt(gs.next_merc_company_id);
+    gs.next_merc_company_id += 1;
+    try gs.merc_companies.put(gs.allocator(), bare, .{ .id = bare, .faction_key = "LC", .band_key = "band_1_2" });
+    try std.testing.expectError(error.CorruptSave, recruitingCompanyOn(&gs, "caph"));
 }
 
 test "each doctrine picks its line's standing ROE: hold for the aggressive and the honorable, standard for the attritional, cautious for the cautious and the opportunist" {

@@ -5,6 +5,7 @@ const std = @import("std");
 const types = @import("../domain/types.zig");
 const contract_mod = @import("../domain/contract.zig");
 const force_mod = @import("../domain/force.zig");
+const person_mod = @import("../domain/person.zig");
 const GameState = @import("state.zig").GameState;
 const founding = @import("founding.zig");
 
@@ -40,6 +41,20 @@ pub fn companyWorld(gs: *GameState, company: types.ForceId) ?[]const u8 {
     if (gs.deploymentContract(company)) |c| return c.planet_key;
     if (gs.force(company)) |f| if (f.location_planet) |p| return p;
     return if (gs.hqs.getPtr(gs.homeHqFor(company))) |h| h.planet_key else null;
+}
+
+/// The world a person stands on (ARCH §9.7): the world of the HQ they are
+/// posted to, when it exists; else their company's (`companyWorld`: its
+/// contract's world en route and on station, the world it idles on, else
+/// its home HQ's); else their home HQ's (`GameState.homeHqOf`, the seat for
+/// someone in no company). Null only when none of these names an HQ that
+/// exists. The one person-position rule: co-located recruiting
+/// (`rivals.recruitingCompanyOn`) and the People view read it. Pure, no RNG.
+pub fn personWorld(gs: *GameState, p: *const person_mod.Person) ?[]const u8 {
+    if (p.posted_hq != .none) if (gs.hqs.getPtr(p.posted_hq)) |h| return h.planet_key;
+    const co = gs.companyOf(p.assigned_force);
+    if (gs.forces.getPtr(co) != null) if (companyWorld(gs, co)) |world| return world;
+    return if (gs.hqs.getPtr(gs.homeHqOf(p))) |h| h.planet_key else null;
 }
 
 /// Is the company physically at its home HQ (not deployed, not idling
@@ -93,6 +108,52 @@ test "company posture is one cascade: contract, then the road home, then a world
     gs.contracts.getPtr(cid).?.status = .active;
     try std.testing.expect(companyPosture(&gs, co) == .deployed);
     try std.testing.expectEqualStrings("skye", companyWorld(&gs, co).?);
+}
+
+test "a person stands on their posted HQ's world, else their company's world, else their home HQ's" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 5 });
+    defer gs.deinit();
+    const seat = try founding.createCommander(&gs, "T", .LC, .line_officer);
+    const co = try @import("starter_company.zig").generateInto(&gs, "Alpha");
+    const home_world = gs.hqs.get(seat).?.planet_key;
+    // Four unequal worlds: the seat's, a field HQ's on vega, the world the
+    // company idles on (galatea) and its contract's (skye).
+    for ([_][]const u8{ "vega", "galatea", "skye" }) |w| try std.testing.expect(!std.mem.eql(u8, home_world, w));
+    const field = try @import("campaign_scripts.zig").hqForTest(&gs, "vega");
+    var pilot: types.PersonId = .none;
+    for (gs.people.values()) |p| if (p.role == .mekwarrior and gs.companyOf(p.assigned_force) == co and p.posted_hq == .none) {
+        pilot = p.id;
+        break;
+    };
+    try std.testing.expect(pilot != .none);
+    const admin = try gs.hirePerson("A", "Admin", .admin_hr);
+    gs.person(admin).?.posted_hq = field;
+    const loose = try gs.hirePerson("A", "Loose", .mekwarrior);
+    try std.testing.expectEqual(types.ForceId.none, gs.person(loose).?.assigned_force);
+    try std.testing.expectEqual(types.HqId.none, gs.person(loose).?.posted_hq);
+
+    // Posted: that HQ's world. Unassigned: the seat's world.
+    try std.testing.expectEqualStrings("vega", personWorld(&gs, gs.person(admin).?).?);
+    try std.testing.expectEqualStrings(home_world, personWorld(&gs, gs.person(loose).?).?);
+    // A pilot of a company at home stands on its home HQ's world.
+    try std.testing.expectEqualStrings(home_world, personWorld(&gs, gs.person(pilot).?).?);
+    // Idle afield: the world the company idles on.
+    gs.forces.getPtr(co).?.location_planet = "galatea";
+    try std.testing.expectEqualStrings("galatea", personWorld(&gs, gs.person(pilot).?).?);
+    // En route and on station: the contract's world.
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{ .id = cid, .kind = .garrison_duty, .employer_key = "LC", .enemy_key = "PER", .planet_key = "skye", .terms = .{ .length_months = 6, .base_pay_month = 100_000 }, .status = .transit, .assigned_company = co });
+    try std.testing.expectEqualStrings("skye", personWorld(&gs, gs.person(pilot).?).?);
+    gs.contracts.getPtr(cid).?.status = .active;
+    try std.testing.expectEqualStrings("skye", personWorld(&gs, gs.person(pilot).?).?);
+    // A posting outranks the company: posted to the field HQ, the pilot
+    // stands on vega while the company is on station on skye.
+    gs.person(pilot).?.posted_hq = field;
+    try std.testing.expectEqualStrings("vega", personWorld(&gs, gs.person(pilot).?).?);
+    // The others are unmoved by the company's travels.
+    try std.testing.expectEqualStrings("vega", personWorld(&gs, gs.person(admin).?).?);
+    try std.testing.expectEqualStrings(home_world, personWorld(&gs, gs.person(loose).?).?);
 }
 
 test "a merc company stands by its own contract: en route in transit, deployed on station, on the contract's world" {

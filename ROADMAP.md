@@ -2107,7 +2107,12 @@ matter until something does.
   - R12 operating costs and solvency.
   - R13 NPC policy growth (upgrades, the cash-pressure ladder, earned air,
     promotion).
-  - P5d.4k co-located recruiting follows in the political chain. P5d.4l
+  - P5d.4k co-located recruiting (delivered): a player person who resigns
+    after their notice is recruited by the lowest-id undissolved company
+    based on or standing on their world (`posture.personWorld`,
+    `rivals.recruitingCompanyOn`), and the `[turnover]` line names it;
+    retention rules, severance and every company's state unchanged; no
+    schema step. P5d.4l
     NPC artillery does not: John's choice (2026-12-10) is no, not at this
     time. Reschedule only on explicit dispatch.
 - P5d.5 NPC contract and battle parity: committed companies fight their real

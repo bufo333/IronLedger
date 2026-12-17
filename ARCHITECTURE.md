@@ -1595,7 +1595,10 @@ world. Transfer days (`queries.companyChoices`) and news reach
 on its own contracts (§5 "Ownership"; docs/p5d-conflict-world-design.md
 R11b): its sheet's location, its repair site (`sites.siteForForce`, its
 company site while away, so its weekly repairs and depot work wait until it
-is home) and the travel rule all read it.
+is home) and the travel rule all read it. The world a person stands on is
+`posture.personWorld`: the world of the HQ they are posted to, else their
+company's `companyWorld`, else their home HQ's (`GameState.homeHqOf`); the
+People view's location and co-located recruiting (§5) read it.
 
 **Training happens at home.** XP is *earned* anywhere (combat, garrison
 duty, tech work), but *converting* XP into skill levels — mekwarrior
@@ -1829,6 +1832,14 @@ so its base HQ ends unstaffed and stays with it, inert, its cash kept
 derived, never stored: its root company force's `posture.companyWorld`, the
 player's position rule (§9.7), so the destination en route, the contract's
 world on station, and the base world on the road home or at home (R11b).
+Co-located recruiting (docs/p5d-conflict-world-design.md P5d.4k, CR1-CR5):
+when a player person resigns after their notice (the turnover notice's let
+go, chosen or defaulted), the lowest-id undissolved company based on or
+standing on the person's world (`posture.personWorld`) recruits them
+(`rivals.recruitingCompanyOn`), and the `[turnover]` line names it. The
+retention rules, the resignation and its severance are unchanged, the
+person does not join its roster, and no company state moves; a retirement,
+an age retirement, a firing and a disbanding recruit no one.
 `MercCompany.ready_day`, the first day it can muster
 (`rivals.mercCompanyReadyOn`), is 0 for a seeded company and the founding
 day for a replacement, and never before `founded_day`.

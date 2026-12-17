@@ -407,10 +407,14 @@ A package has one primary invariant or subsystem outcome.
   `merc_contracts.opposingSide`); a threat and its need are one war for
   `OppositeSide` (`politics.warOf`); schema v93 with a chained v71–v92 →
   v93 migration.
-- [ ] P5d.4k co-located recruiting: a rival whose base HQ is on, or whose
-  company is present at, the player's world recruits a discontented person
-  through the existing retention rules; the departure names the rival. Needs
-  R6b.2 and P5d.1m.
+- [x] P5d.4k co-located recruiting: when a discontented player person
+  resigns after their notice (let go, chosen or defaulted), the lowest-id
+  undissolved company whose base HQ is on, or whose company stands on, the
+  person's world (`posture.personWorld`: posted HQ, else company world, else
+  home HQ) recruits them (`rivals.recruitingCompanyOn`); the `[turnover]`
+  line reads "resigns to join <company>"; the retention rules, severance and
+  every company's state are unchanged; a retirement recruits no one; the
+  People and force rows read the same position owners; no schema step.
 - [ ] P5d.1n intrigue and beats: beat and intrigue event families; scheduled
   beats. Needs P5d.1c and P5d.1g.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes

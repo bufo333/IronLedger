@@ -23,6 +23,8 @@ const treasury = @import("treasury.zig");
 const sites = @import("sites.zig");
 const toe = @import("toe.zig");
 const commands = @import("commands.zig");
+const posture = @import("posture.zig");
+const rivals = @import("rivals.zig");
 
 pub const decision_window_days = tuning.contract.decision_window_days;
 pub const notice_window_days = tuning.contract.notice_window_days;
@@ -777,16 +779,34 @@ fn applyEffectsFor(gs: *GameState, effects: []const events.Effect, contract: ?*c
     }
 }
 
-/// Someone leaves: status by service length, seats vacated; optionally
-/// the halls are asked for a replacement in the same role.
+/// A player person leaves after their notice: status by service length
+/// (a retirement from `retire_tenure_months`, else a resignation), seats
+/// vacated and the full payout posted (`personnel.depart`); optionally the
+/// halls are asked for a replacement in the same role. A resignation is
+/// recruited by the rival company on the person's world
+/// (`rivals.recruitingCompanyOn` of `posture.personWorld`;
+/// docs/p5d-conflict-world-design.md §L, CR1-CR5) and the departure line
+/// names it; no company state moves. The departure line is prepared before
+/// `depart`, so a failure up to and including the departure leaves the
+/// campaign unchanged (rules 11-12).
 fn letGo(gs: *GameState, person_id: types.PersonId, replace: bool) !void {
     const p = gs.person(person_id) orelse return;
     if (p.status != .active) return;
     const t = @import("../domain/tuning.zig").t.person;
-    const retiring = p.tenureMonths(gs.clock.day_index) >= t.retire_tenure_months;
+    const day = gs.clock.day_index;
+    const alloc = gs.allocator();
+    const retiring = p.tenureMonths(day) >= t.retire_tenure_months;
     const company = gs.companyOf(p.assigned_force);
+    const payout = personnel.severanceOwed(gs, person_id, types.full_bp);
+    const recruiter: ?types.MercCompanyId = if (retiring) null else if (posture.personWorld(gs, p)) |world| try rivals.recruitingCompanyOn(gs, world) else null;
+    const joins: []const u8 = if (recruiter) |id| try std.fmt.allocPrint(alloc, " to join {s}", .{gs.merc_companies.getPtr(id).?.unit_name}) else "";
+    const paid_out: []const u8 = if (payout > 0) try std.fmt.allocPrint(alloc, " — {s} c-bills paid out for {d} years' service", .{ try types.moneyText(alloc, payout), p.tenureMonths(day) / types.months_per_year }) else "";
+    const line = try gs.prepareLog(.rotation, .{ .company = company, .hq = p.posted_hq }, "[turnover] {s} ({s}) {s}{s}{s}", .{ try p.fullName(alloc), @tagName(p.role), if (retiring) "retires" else "resigns", joins, paid_out });
     const paid = try personnel.depart(gs, person_id, if (retiring) .retired else .resigned, types.full_bp, if (retiring) "retirement payout" else "severance");
-    try gs.log(.rotation, .{ .company = company, .hq = p.posted_hq }, "[turnover] {s} ({s}) {s}{s}", .{ try p.fullName(gs.allocator()), @tagName(p.role), if (retiring) "retires" else "resigns", if (paid > 0) try std.fmt.allocPrint(gs.allocator(), " — {s} c-bills paid out for {d} years' service", .{ try types.moneyText(gs.allocator(), paid), p.tenureMonths(gs.clock.day_index) / types.months_per_year }) else "" });
+    // Only a player person is given notice (`medical.runMonthlyTurnover`),
+    // and `depart` pays a player person exactly the quote the line names.
+    std.debug.assert(paid == payout);
+    gs.commitLog(line);
     if (!replace) return;
     for (gs.candidates.items) |cand| if (cand.spec.role == p.role) {
         const r = @import("commands.zig").execute(gs, .{ .hire_candidate = cand.id }) catch |err| {
@@ -1406,12 +1426,11 @@ test "letGo propagates OutOfMemory from the replacement hire and hires no one" {
     const events_before = gs.event_log.items.len;
 
     // Discard the arena's spare headroom and fail every further allocation
-    // (calibrated: 850 bytes fails inside the replacement `hire_candidate`
-    // call itself — verified against a stack trace through
-    // `hireFromSpec`/`state.hirePerson` — after `depart` and the departure
-    // log have already run their unconditional, allocation-free course):
-    // the replacement hire's own OOM must surface as OutOfMemory and hire
-    // no one, not be caught and logged as "no replacement hired".
+    // (calibrated: 850 bytes holds the prepared departure line and fails
+    // inside the replacement `hire_candidate` call itself, through
+    // `hireFromSpec`/`state.hirePerson`): the replacement hire's own OOM
+    // must surface as OutOfMemory and hire no one, not be caught and logged
+    // as "no replacement hired".
     gs.arena.state.used_list = null;
     gs.arena.state.free_list = null;
     const buf = try std.testing.allocator.alloc(u8, 850);
@@ -1421,17 +1440,11 @@ test "letGo propagates OutOfMemory from the replacement hire and hires no one" {
 
     try std.testing.expectError(error.OutOfMemory, letGo(&gs, pilot, true));
 
-    // `depart` itself is not reserve-first (a pre-existing, out-of-scope
-    // C5 concern): it sets status and vacates the unit seat as its very
-    // first, unconditional steps, before anything can allocate. So the
-    // departure itself has already happened by the time the replacement
-    // hire is even attempted — that part of the outcome is expected and
-    // unrelated to this fix.
+    // The departure and its prepared line commit before the replacement
+    // hire is attempted, so the pilot has resigned and exactly one line
+    // (the departure) is logged: no "hired from the hall" and no "no
+    // replacement hired" line, since the OOM reaches neither log call.
     try std.testing.expectEqual(@import("../domain/person.zig").Status.resigned, gs.person(pilot).?.status);
-    // The departure log is unconditional too, so exactly one line was
-    // appended (the departure) and no more — no "hired from the hall" and
-    // no "no replacement hired" fallback line, since the OOM never reaches
-    // either log call.
     try std.testing.expectEqual(events_before + 1, gs.event_log.items.len);
     // What the replacement hire's own OOM must not do: consume the
     // candidate, create a new person, or move money.
@@ -1456,6 +1469,189 @@ test "letGo logs a human-readable reason when the replacement hire is refused, n
     const last = gs.event_log.items[gs.event_log.items.len - 1].text;
     try std.testing.expect(std.mem.indexOf(u8, last, "the outfit cannot cover the signing bonus") != null);
     try std.testing.expect(std.mem.indexOf(u8, last, "InsufficientTreasury") == null);
+}
+
+/// A player company idling afield on the world keyed `world_key` with one
+/// mekwarrior surnamed `last` in it, recruited `tenure_months` before today.
+/// Returns the mekwarrior.
+fn pilotAfieldForTest(gs: *GameState, world_key: []const u8, last: []const u8, tenure_months: u32) !types.PersonId {
+    const co = try gs.createForce(last, .company, .none);
+    gs.force(co).?.location_planet = world_key;
+    const id = try gs.hirePerson("A", last, .mekwarrior);
+    gs.person(id).?.assigned_force = co;
+    gs.person(id).?.recruited_day = gs.clock.day_index - tenure_months * types.days_per_month;
+    return id;
+}
+
+test "a recruited resignation leaves the full campaign digest unchanged on every allocation failure, and on success resigns, pays and names the company" {
+    const digest = @import("digest.zig");
+    var failed = false;
+    var i: usize = 0;
+    while (true) : (i += 1) {
+        // `outer` owns every byte the campaign arena hands out, so
+        // detaching the arena's headroom tracking below cannot leak.
+        var outer = std.heap.ArenaAllocator.init(std.testing.allocator);
+        defer outer.deinit();
+        var gs = GameState.init(outer.allocator(), .{ .seed = 1225, .start_funds = 1_000_000 });
+        const seat = try founding.createCommander(&gs, "T", .LC, .paymaster);
+        try std.testing.expect(!std.mem.eql(u8, gs.hqs.get(seat).?.planet_key, "terra"));
+        // Two years' service: a resignation that owes severance.
+        gs.clock.day_index = 2 * types.months_per_year * types.days_per_month;
+        _ = try rivals.basedMercCompanyForTest(&gs, "Test Raiders", "terra");
+        const pilot = try pilotAfieldForTest(&gs, "terra", "Departing", 2 * types.months_per_year);
+        const owed = personnel.severanceOwed(&gs, pilot, types.full_bp);
+        try std.testing.expect(owed > 0);
+        const funds = gs.funds;
+        const before = digest.stateHash(&gs);
+        gs.arena.state.used_list = null;
+        gs.arena.state.free_list = null;
+        var failing = std.testing.FailingAllocator.init(outer.allocator(), .{ .fail_index = i });
+        gs.arena.child_allocator = failing.allocator();
+        if (letGo(&gs, pilot, false)) |_| {
+            try std.testing.expectEqual(@import("../domain/person.zig").Status.resigned, gs.person(pilot).?.status);
+            try std.testing.expectEqual(funds - owed, gs.funds);
+            const line = gs.event_log.items[gs.event_log.items.len - 1].text;
+            try std.testing.expect(std.mem.indexOf(u8, line, "[turnover] A Departing (mekwarrior) resigns to join Test Raiders — ") != null);
+            break;
+        } else |err| {
+            try std.testing.expectEqual(error.OutOfMemory, err);
+            try std.testing.expectEqual(before, digest.stateHash(&gs));
+            failed = true;
+        }
+    }
+    try std.testing.expect(failed);
+}
+
+/// The `[turnover]` departure line logged from `from` on that names `who`.
+fn departureLineForTest(gs: *const GameState, from: usize, who: []const u8) ?[]const u8 {
+    for (gs.event_log.items[from..]) |e| {
+        if (std.mem.indexOf(u8, e.text, "[turnover] ") != null and std.mem.indexOf(u8, e.text, who) != null) return e.text;
+    }
+    return null;
+}
+
+test "a defaulted notice resigns a person to the company based on their world, and on a world with none the line is unchanged; a retirement is never recruited" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1225 });
+    defer gs.deinit();
+    const seat = try founding.createCommander(&gs, "T", .LC, .paymaster);
+    for ([_][]const u8{ "terra", "vega" }) |w| try std.testing.expect(!std.mem.eql(u8, gs.hqs.get(seat).?.planet_key, w));
+    // Six years in: the veteran's service reaches retirement, the others'
+    // two years owe severance short of it.
+    gs.clock.day_index = 6 * types.months_per_year * types.days_per_month;
+    const on_terra = try pilotAfieldForTest(&gs, "terra", "Atwood", 2 * types.months_per_year);
+    const on_vega = try pilotAfieldForTest(&gs, "vega", "Brandt", 2 * types.months_per_year);
+    const veteran = try pilotAfieldForTest(&gs, "terra", "Veteran", 6 * types.months_per_year);
+    const raiders = try rivals.basedMercCompanyForTest(&gs, "Test Raiders", "terra");
+    // Two unequal worlds: the one company is based and stands on terra,
+    // none on vega.
+    try std.testing.expectEqual(@as(usize, 1), gs.merc_companies.count());
+    try std.testing.expectEqualStrings("terra", (try rivals.mercCompanyBaseWorld(&gs, raiders)).key);
+    try std.testing.expectEqualStrings("terra", (try rivals.mercCompanyCurrentWorld(&gs, raiders)).key);
+    try std.testing.expect(gs.person(veteran).?.tenureMonths(gs.clock.day_index) >= @import("../domain/tuning.zig").t.person.retire_tenure_months);
+    var owed: types.CBills = 0;
+    for ([_]types.PersonId{ on_terra, on_vega, veteran }) |id| {
+        try std.testing.expect(personnel.severanceOwed(&gs, id, types.full_bp) > 0);
+        owed += personnel.severanceOwed(&gs, id, types.full_bp);
+        try queueNotice(&gs, id);
+    }
+    // The three notices are all that can default.
+    try std.testing.expectEqual(@as(usize, 3), gs.event_queue.pending.items.len);
+    const companies = gs.merc_companies.values()[0];
+    const funds = gs.funds;
+    const from = gs.event_log.items.len;
+
+    // Nobody answers: each notice defaults to "Let them go" at its deadline.
+    gs.clock.day_index += notice_window_days;
+    try expireDue(&gs);
+
+    const Status = @import("../domain/person.zig").Status;
+    try std.testing.expectEqual(Status.resigned, gs.person(on_terra).?.status);
+    try std.testing.expectEqual(Status.resigned, gs.person(on_vega).?.status);
+    try std.testing.expectEqual(Status.retired, gs.person(veteran).?.status);
+    try std.testing.expectEqual(funds - owed, gs.funds);
+    const al = gs.allocator();
+    const paid_two_years = try std.fmt.allocPrint(al, " — {s} c-bills paid out for 2 years' service", .{try types.moneyText(al, personnel.severanceOwed(&gs, on_vega, types.full_bp))});
+    const terra_line = departureLineForTest(&gs, from, "A Atwood").?;
+    try std.testing.expect(std.mem.indexOf(u8, terra_line, "[turnover] A Atwood (mekwarrior) resigns to join Test Raiders — ") != null);
+    const vega_line = departureLineForTest(&gs, from, "A Brandt").?;
+    try std.testing.expect(std.mem.endsWith(u8, vega_line, try std.fmt.allocPrint(al, "[turnover] A Brandt (mekwarrior) resigns{s}", .{paid_two_years})));
+    const veteran_line = departureLineForTest(&gs, from, "A Veteran").?;
+    try std.testing.expect(std.mem.indexOf(u8, veteran_line, "[turnover] A Veteran (mekwarrior) retires — ") != null);
+    try std.testing.expect(std.mem.indexOf(u8, veteran_line, "Test Raiders") == null);
+    // The company is untouched: no person of the player's joins it.
+    try std.testing.expectEqualDeep(companies, gs.merc_companies.values()[0]);
+    for (gs.people.values()) |p| if (p.id == on_terra or p.id == on_vega or p.id == veteran) {
+        try std.testing.expect(p.ownedByPlayer());
+    };
+}
+
+test "letting a person go with a replacement through the command names a company only standing on their world, and the hall replaces them as without it" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 1225 });
+    defer gs.deinit();
+    const seat = try founding.createCommander(&gs, "T", .LC, .paymaster);
+    for ([_][]const u8{ "dyev", "caph" }) |w| try std.testing.expect(!std.mem.eql(u8, gs.hqs.get(seat).?.planet_key, w));
+    gs.clock.day_index = 2 * types.months_per_year * types.days_per_month;
+    const pilot = try pilotAfieldForTest(&gs, "caph", "Departing", 2 * types.months_per_year);
+    const co = gs.person(pilot).?.assigned_force;
+    // Based on dyev, idling afield on caph, the pilot's world.
+    const visitors = try rivals.basedMercCompanyForTest(&gs, "Visiting Lances", "dyev");
+    gs.force(rivals.mercCompanyForce(&gs, visitors).?).?.location_planet = "caph";
+    try std.testing.expectEqualStrings("dyev", (try rivals.mercCompanyBaseWorld(&gs, visitors)).key);
+    try std.testing.expectEqualStrings("caph", (try rivals.mercCompanyCurrentWorld(&gs, visitors)).key);
+    try gs.candidates.append(gs.allocator(), .{ .id = @enumFromInt(gs.next_candidate_id), .hq = gs.seat(), .spec = @import("../gen/person_gen.zig").generate(&gs.rng, .market, .mekwarrior), .asking_bonus = 0, .listed_day = 0, .expires_day = 10_000 });
+    gs.next_candidate_id += 1;
+    const people_before = gs.people.count();
+    const owed = personnel.severanceOwed(&gs, pilot, types.full_bp);
+    const funds = gs.funds;
+    try queueNotice(&gs, pilot);
+    const notice = gs.event_queue.pending.items[gs.event_queue.pending.items.len - 1].id;
+    const from = gs.event_log.items.len;
+
+    _ = try commands.execute(&gs, .{ .resolve_decision = .{ .event = notice, .choice = 2 } });
+
+    try std.testing.expectEqual(@import("../domain/person.zig").Status.resigned, gs.person(pilot).?.status);
+    try std.testing.expectEqual(funds - owed, gs.funds);
+    try std.testing.expect(std.mem.indexOf(u8, departureLineForTest(&gs, from, "A Departing").?, "[turnover] A Departing (mekwarrior) resigns to join Visiting Lances — ") != null);
+    // The replacement is hired into the departed pilot's company.
+    try std.testing.expectEqual(people_before + 1, gs.people.count());
+    const hired = gs.people.values()[gs.people.count() - 1];
+    try std.testing.expectEqual(co, hired.assigned_force);
+    try std.testing.expect(hired.ownedByPlayer());
+    try std.testing.expect(departureLineForTest(&gs, from, "hired from the hall to replace them") != null);
+}
+
+test "a company based on a restless person's world changes no turnover roll: the same notices and the same .medical stream" {
+    const medical = @import("medical.zig");
+    var notices: [2]u32 = undefined;
+    var noticed: [2][12]bool = undefined;
+    var streams: [2][@import("rng.zig").Rng.state_len]u8 = undefined;
+    for ([_]bool{ false, true }, 0..) |rival, k| {
+        // The first `.medical` roll is a 2, under every difficulty's target,
+        // so the pass queues at least one notice.
+        var gs = GameState.init(std.testing.allocator, .{ .seed = @import("rng.zig").seedForFirstRoll(.medical, 2).? });
+        defer gs.deinit();
+        _ = try founding.createCommander(&gs, "T", .LC, .paymaster);
+        gs.clock.day_index = 2 * types.months_per_year * types.days_per_month;
+        var pilots: [12]types.PersonId = undefined;
+        for (&pilots) |*id| {
+            id.* = try pilotAfieldForTest(&gs, "terra", "Restless", 2 * types.months_per_year);
+            gs.person(id.*).?.morale = 0;
+            gs.person(id.*).?.fatigue = 100;
+        }
+        if (rival) _ = try rivals.basedMercCompanyForTest(&gs, "Test Raiders", "terra");
+        notices[k] = try medical.runMonthlyTurnover(&gs);
+        for (pilots, 0..) |id, i| {
+            noticed[k][i] = false;
+            for (gs.event_queue.pending.items) |ev| if (ev.kind == .notice_given and ev.person == id) {
+                noticed[k][i] = true;
+            };
+        }
+        streams[k] = gs.rng.encode(.medical);
+    }
+    try std.testing.expect(notices[0] > 0);
+    try std.testing.expectEqual(notices[0], notices[1]);
+    try std.testing.expectEqual(noticed[0], noticed[1]);
+    try std.testing.expectEqual(streams[0], streams[1]);
 }
 
 test "notice is a decision — a raise keeps them, letting go vacates the seat, replacing hires from the hall" {

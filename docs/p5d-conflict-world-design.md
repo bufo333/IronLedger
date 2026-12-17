@@ -1485,7 +1485,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
-| **P5d.4k** co-located recruiting | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
+| **P5d.4k** co-located recruiting (landed) | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule; CR1–CR5) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
 | **P5d.5a** unable to field (landed) | An engagement in which the player fields nobody is conceded even when the enemy forfeits (U1); the player's combat-ineffectiveness clock runs for every NPC contract on station and past the grace window breaches it by `breachMercCompanyContract` (U2), with one `[opposition]` line to a player holding the other side (U3); no schema step | 1k, U1–U3 | regression first (nothing fielded on either side was a victory); asymmetric two-world locality (rule 71); breach and notice failure atomicity (rule 69) |
 | **P5d.5b** the rival met (landed) | A battle report records the merc company an engagement met and the rival on the contract that names it (`rivals.opposingRival`, V1), a concession after the company was drawn included (V4); the rival's standing moves by the operation scale through the battle's combat band (V2); the AAR, the after-action sheet and the `against` line name them (V3); schema v90 with its v89 → v90 migration | 5a, V1–V4 | asymmetric two-world locality (rule 71); staged-rival isolation and publication, failure atomicity (rule 69); v89 fixture, per-step failure and refusal tests (rule 51) |
@@ -2520,6 +2520,31 @@ whose design depends on a different choice is re-planned.
     overlay) only from the child's `discovery_day`, so nothing reveals a
     secret (`preparing`) threat (§A "Who knows what"). *Alternative:* from
     opening.
+- **CR1 to CR5 — co-located recruiting. John's choices (the P5d.4k plan's
+  recommendations), settling §L's added rule:**
+  - *CR1 — does the recruited person join the rival?* No. They leave the
+    player's books exactly as a resignation does; the `[turnover]` line
+    names the company; its roster, payroll and crew rules (R5) are
+    unchanged and no company state moves. *Alternative:* they become the
+    company's person (needs a seat, pay and crew-policy design).
+  - *CR2 — does a co-located rival raise the odds or alter the notice?* No:
+    the same turnover roll, notice and raise, bonus, replace or let-go
+    choices; the rival only decides where a resignation goes.
+    *Alternative:* a `// TUNE` turnover modifier.
+  - *CR3 — which world is "the player's world".* The departing person's own
+    world (`posture.personWorld`: the HQ they are posted to, else their
+    company's `companyWorld`, else their home HQ's), per contract rule 22.
+    A qualifying company is undissolved and has its base HQ on that world
+    or stands on it (`rivals.mercCompanyCurrentWorld`, so en route counts at
+    the destination); with several, the lowest `MercCompanyId`
+    (`rivals.recruitingCompanyOn`). *Alternative:* the player's seat world
+    for everyone.
+  - *CR4 — a long-service person let go retires; recruited?* No. Only a
+    resignation is recruited; a retirement, an age retirement, a firing and
+    a disbanding recruit no one. *Alternative:* every notice departure.
+  - *CR5 — show the rival before the decision?* No: the departure line
+    only; the inbox notice row is unchanged. *Alternative:* the notice row
+    names the recruiting company, read live from the same owner.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

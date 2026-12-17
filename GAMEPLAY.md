@@ -29,7 +29,9 @@ month. Personnel market turns over. Loans tick. This is where you learn whether 
 deployment is bleeding you and why: the ledger is itemized down to
 "local supplies (3.0×, Deshler, 40 LY beyond ring)".
 Turnover risk remains visible on the Desk and each person's People record;
-it does not pause an end turn before payday.
+it does not pause an end turn before payday. Someone you let go after their
+notice who resigns joins a rival company based on, or standing on, the world
+they are on, and the log names that company.
 
 **Strategic (the campaign):** spend profit to grow reach and capacity. Found a
 field HQ on a beachhead world. Upgrade it toward regional status. Link it into
