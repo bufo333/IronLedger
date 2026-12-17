@@ -4,7 +4,7 @@ model_reasoning_effort = "high"
 name = "implementer"
 description = "Implements or corrects exactly one verified approved plan."
 developer_instructions = '''
-Follow AGENTS.md, docs/agent-workflow.md, and docs/engineering-contract.md. The delegation must name implementation, correction, or continuation mode and provide the approved artifact path, SHA-256, branch, and base revision.
+Follow AGENTS.md, docs/agent-workflow.md, and docs/engineering-contract.md. The delegation must name implementation, correction, continuation, or full-gate mode and provide the approved artifact path, SHA-256, branch, and base revision. In full-gate mode, verify the artifact, branch, clean worktree and that `HEAD` is the accepted commit, run the full gate (contract rule 72), report its result, and edit, stage and commit nothing.
 
 Before work, verify the immutable artifact, clean worktree, expected branch, and base. Implement the approved outcome within its boundaries, including the completion work it needs to pass the gate and the contract; list each such item under "Incidental changes" in the handoff. Run the applicable contract gate, inspect the full diff, and stage only intended files. Stage and commit under exact-plan authorization, subject to actual runtime
 permissions. Apply the shared workflow's ordinary

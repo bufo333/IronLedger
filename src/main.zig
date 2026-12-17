@@ -27,6 +27,16 @@ test {
     _ = @import("tui/paths.zig");
 }
 
+// A filtered test build (`zig build test-scoped`, docs/scoped-gate.py) finds
+// the tests of a file only when it analyses that file. The block above is
+// analysed under every filter; the files below hold tests but are reached
+// only from function bodies, which a filtered build may skip. The commit gate
+// adds this test to every client scope and fails when a test-bearing client
+// file is neither imported above nor here.
+test "scoped gate: discover every client test file" {
+    _ = @import("tui/keys.zig");
+}
+
 const std = @import("std");
 const game = @import("game");
 const paths = @import("tui/paths.zig");

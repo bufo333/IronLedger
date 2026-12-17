@@ -5,8 +5,11 @@ tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 
 Follow `AGENTS.md`, `docs/agent-workflow.md`, and `docs/engineering-contract.md`.
-The delegation must name implementation, correction, or continuation mode and
-provide the approved artifact path, SHA-256, branch, and base revision.
+The delegation must name implementation, correction, continuation, or full-gate mode and
+provide the approved artifact path, SHA-256, branch, and base revision. In full-gate
+mode, verify the artifact, branch, clean worktree and that `HEAD` is the accepted
+commit, run the full gate (contract rule 72), report its result, and edit, stage and
+commit nothing.
 
 Before work, verify the immutable artifact, clean worktree, expected branch, and
 base. Implement the approved outcome within its boundaries, including the

@@ -256,4 +256,67 @@ pub fn build(b: *std.Build) void {
     // TUI only as tests, so installing the binary here keeps an exe-only
     // compile error from hiding behind a passing suite.
     test_step.dependOn(b.getInstallStep());
+
+    // The commit gate's build (docs/scoped-gate.py, contract rule 72): the
+    // install, so the client and the `data: ` tests, plus only the tests a
+    // scope file names. Each scope line is `game<TAB><filter>` or
+    // `client<TAB><filter>`, choosing the `game` module's tests or the
+    // executable root's; blank lines and `#` lines are skipped and any other
+    // line is fatal. A test runs when its qualified name contains one of its
+    // root's filters; a filtered build finds a file's tests only when it
+    // analyses the file, so the gate adds each root's discovery test
+    // (src/root.zig, src/main.zig) to its filters. A root with no filters
+    // adds no test artifact, because a test artifact with an empty filter
+    // list runs every test. The scoped
+    // runs have side effects so a repeated gate run reports its test counts
+    // instead of a cached result, which the gate's count check needs.
+    const scoped_step = b.step("test-scoped", "Build the client and run only the tests a scope file names (docs/scoped-gate.py)");
+    scoped_step.dependOn(b.getInstallStep());
+    if (b.option([]const u8, "test-scope", "Absolute path of the scope file docs/scoped-gate.py writes for test-scoped")) |scope_path| {
+        if (!std.fs.path.isAbsolute(scope_path))
+            std.process.fatal("-Dtest-scope={s}: not an absolute path", .{scope_path});
+        const scope_text = std.Io.Dir.cwd().readFileAlloc(b.graph.io, scope_path, b.allocator, .limited(16 * 1024 * 1024)) catch |err|
+            std.process.fatal("-Dtest-scope={s}: not a readable file ({s})", .{ scope_path, @errorName(err) });
+        var game_filters: std.ArrayList([]const u8) = .empty;
+        var client_filters: std.ArrayList([]const u8) = .empty;
+        var scope_lines = std.mem.splitScalar(u8, scope_text, '\n');
+        var line_no: usize = 0;
+        while (scope_lines.next()) |line| {
+            line_no += 1;
+            if (line.len == 0 or line[0] == '#') continue;
+            const tab = std.mem.indexOfScalar(u8, line, '\t') orelse
+                std.process.fatal("-Dtest-scope={s}:{d}: expected game<TAB><filter> or client<TAB><filter>", .{ scope_path, line_no });
+            const root_name = line[0..tab];
+            const filter = line[tab + 1 ..];
+            if (filter.len == 0)
+                std.process.fatal("-Dtest-scope={s}:{d}: empty filter", .{ scope_path, line_no });
+            if (std.mem.eql(u8, root_name, "game")) {
+                game_filters.append(b.allocator, filter) catch @panic("OOM");
+            } else if (std.mem.eql(u8, root_name, "client")) {
+                client_filters.append(b.allocator, filter) catch @panic("OOM");
+            } else {
+                std.process.fatal("-Dtest-scope={s}:{d}: unknown root '{s}' (expected game or client)", .{ scope_path, line_no, root_name });
+            }
+        }
+        if (game_filters.items.len != 0) {
+            const scoped_game = b.addRunArtifact(b.addTest(.{
+                .name = "scoped-game",
+                .root_module = mod,
+                .filters = game_filters.items,
+            }));
+            scoped_game.has_side_effects = true;
+            scoped_step.dependOn(&scoped_game.step);
+        }
+        if (client_filters.items.len != 0) {
+            const scoped_client = b.addRunArtifact(b.addTest(.{
+                .name = "scoped-client",
+                .root_module = exe.root_module,
+                .filters = client_filters.items,
+            }));
+            scoped_client.has_side_effects = true;
+            scoped_step.dependOn(&scoped_client.step);
+        }
+    } else {
+        scoped_step.dependOn(&b.addFail("test-scoped needs -Dtest-scope=<absolute path of a scope file>; docs/scoped-gate.py writes one").step);
+    }
 }

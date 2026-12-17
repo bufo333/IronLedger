@@ -2952,11 +2952,16 @@ facts (names, offices, seats, family ties) as summarized by Sarna
   checked at compile time both ways, and the digest hashes the persisted and
   derived ones. A played year is pinned to one constant. The
   determinism pillar makes regression testing nearly free.
-- The gate: `zig build test --summary all`, `zig fmt --check`, and
-  `docs/verify-contract.sh`, which runs the contract's mechanical checks
+- The gates: every commit runs the commit gate (`docs/scoped-gate.py`:
+  formatting, `docs/verify-contract.sh`, the client build and the tests of
+  the changed files and their direct importers, and the smokes its change
+  triggers, with a 90 s target; time over it is reported, not failed); the
+  accepted commit runs the full gate (`zig fmt --check`,
+  `zig build test --summary all`, both smokes and `docs/verify-contract.sh`).
+  `docs/verify-contract.sh` runs the contract's mechanical checks
   (layering, frontend boundary, core purity, broad catches, module headers)
   and prints `CONTRACT CHECKS OK` or each
-  violation. CI runs the gate and both smokes on Linux and macOS, and
+  violation. CI runs the full gate and both smokes on Linux and macOS, and
   builds a ReleaseFast release from a tree holding only the package's
   declared paths (`docs/clean-package.sh`), on every change. The build
   rejects any target outside the supported set {macOS, Linux, Windows}

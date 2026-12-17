@@ -862,7 +862,26 @@ fixtures cannot prove locality.
 
 ### 72. The gate is complete
 
-The required gate is:
+The project has two gates.
+
+The **commit gate** runs on every commit: `python3 docs/scoped-gate.py`.
+It derives its scope from the paths that differ between the working tree and
+its merge base with local `main`, tracked and untracked. It always runs
+`zig fmt --check build.zig src` and `./docs/verify-contract.sh`. When a path
+under `src/` or `data/`, `build.zig` or `build.zig.zon` changes, it builds and
+installs the client (running the `data: ` tests) and runs the tests of each
+changed file and of every file that imports its path directly; `src/root.zig`
+and `src/main.zig` are barrels, never counted as importers, and a changed
+barrel runs only its own tests. A change it cannot map runs no named test;
+the full gate runs them. Changes under `src/tui`, `src/sim/cli.zig`,
+`src/sim/queries.zig` or `src/main.zig`, or a change it cannot map, run both
+smoke scripts. It runs every selected test whatever its cost. Its target is
+90 seconds of wall time on the project's development host; it prints the
+measured time and notes a run over the target, which never fails the gate or
+skips a test; the scope is never overridden for gate evidence.
+
+The **full gate** runs on the exact commit a reviewer accepts, before
+integration (`docs/agent-workflow.md`), in CI, and for release validation:
 
 ```sh
 zig fmt --check build.zig src
@@ -872,10 +891,9 @@ bash docs/repl_smoke.sh zig-out/bin/game /tmp/r.db
 ./docs/verify-contract.sh
 ```
 
-Changes under `src/tui`, `src/sim/cli.zig`, `src/sim/queries.zig`, or
-`src/main.zig` require both smoke scripts. CI installs whatever the contract
-script needs explicitly rather than assuming it, and additionally performs a
-clean package build and a compile for every supported platform (rule 65).
+CI installs whatever the contract script needs explicitly rather than
+assuming it, and additionally performs a clean package build and a compile
+for every supported platform (rule 65).
 
 ### 73. Contract checks are recursive and executable
 
@@ -1106,7 +1124,8 @@ A change lands on `main` before the next starts. Branches are sequential,
 never stacked. A branch is complete only when its exact reviewed commit is
 fast-forwarded into local `main` and the local branch is deleted.
 
-- The gate runs on the branch exactly as reviewed.
+- The commit gate runs on every commit, and the full gate on the exact
+  accepted commit (rule 72).
 - A fresh read-only reviewer checks the committed diff against the approved
   plan and this contract before integration.
 - Local integration uses `git merge --ff-only`; it never creates a merge
@@ -1176,8 +1195,9 @@ Every branch answers before integration:
     reproduces the reported failure, with fail-before/pass-after evidence?
 14. Which applicable existing or new refusal and failure-injection coverage
     under rule 69 proves complete state equality after failure?
-15. Are the full gate, both smokes when required, contract script, clean
-    package build, and relevant target builds green?
+15. Is the commit gate green on every commit, and are the full gate on the
+    accepted commit, both smokes when required, the clean package build and
+    relevant target builds green?
 16. For each changed function over approximately 100 lines, does it remain
     cohesive and legible, or does the branch decompose it by responsibility?
 
@@ -1192,5 +1212,6 @@ git log --oneline main..HEAD
 - Is more than one branch in flight?
 - Does this change combine unrelated audit deliverables?
 - Does a claimed exception satisfy rule 87?
-- Is the reviewed commit exactly the commit that passed the gate?
+- Is the reviewed commit exactly the commit that passed the commit gate, and
+  is the full gate green on it before integration?
 - Can local `main` reach the reviewed commit by fast-forward only?

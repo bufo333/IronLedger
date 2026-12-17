@@ -26,6 +26,8 @@
       "Bash(docs/clean-package.sh)",
       "Bash(bash docs/clean-package.sh)",
       "Bash(python3 docs/data-fixtures.py)",
+      "Bash(python3 docs/scoped-gate.py)",
+      "Bash(python3 docs/scoped-gate.py *)",
       "Bash(git status *)",
       "Bash(git diff *)",
       "Bash(git log *)",

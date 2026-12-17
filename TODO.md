@@ -428,6 +428,13 @@ A package has one primary invariant or subsystem outcome.
   `conflict_beat` record holding its rendered sentence, reloaded never
   regenerated, and news under G1 (a `notable` `beat` item); schema v94 with
   a chained v71–v93 → v94 migration.
+- [x] Scoped commit gate: every commit runs `python3 docs/scoped-gate.py`,
+  which derives its scope from the paths changed since local `main` (the
+  changed files' tests and their direct importers'; none for a build-wide
+  change), runs that whole selection, aiming at 90 seconds and reporting its
+  measured time, and runs both smokes when rule 72 triggers them; the full gate (rule 72) runs on the accepted commit before
+  integration and in CI; `docs/test-costs.tsv` records each test's measured
+  cost class.
 - [ ] P5d.1n.2 intrigue: the intrigue event family on each 1st by
   personage; personage-only news; the personage consequences of resolution
   (deposition, grudges, standing). Needs P5d.1n.1.

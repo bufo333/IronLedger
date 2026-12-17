@@ -73,7 +73,17 @@ contract already requires is completion work.
 
 ## Commands
 
-- `zig build test --summary all` — run all tests (must stay green); it also
+- `python3 docs/scoped-gate.py` — the commit gate (contract rule 72):
+  derives its scope from the changed files and their direct importers, runs
+  every test in it; prints `SCOPED GATE OK in <n> s (target 90 s)`, noting a
+  run over target without failing
+- `python3 docs/scoped-gate.py --measure` — re-measures each test's cost
+  class into `docs/test-costs.tsv` (informational: ordering and the printed
+  estimate)
+- `zig build test-scoped -Dtest-scope=<file>` — the client build plus only
+  the tests a scope file names (the commit gate writes it)
+- `zig build test --summary all` — run all tests; part of the full gate
+  (contract rule 72), run on the accepted commit, in CI and on demand; it also
   builds and installs `zig-out/bin/game`, so a green run means the client
   compiles and the binary is current
 - `zig build -Ddata=<dir>` — build with a mod directory overlaying any
@@ -109,7 +119,7 @@ The loop, every time:
 git checkout main
 # A fresh branch-bootstrap runs the exact plan-authorized creation command.
 git checkout -b <area>/<short-name>         # tui/after-action, docs/git-workflow
-# …work; the gate (contract rule 72) must be green…
+# …work; the commit gate (contract rule 72) is green on every commit; the full gate on the accepted commit…
 # commit, then obtain a fresh read-only review of the exact commit
 git checkout main && git merge --ff-only <branch>
 git branch -d <branch>
@@ -159,7 +169,7 @@ and the deliverable that fixes an entry deletes it. The key owning rule referenc
    and [skills — rule 60](docs/engineering-contract.md#60-skills-follow-mekhq-semantics).
 8. [Persistence, loading, saves and migrations — rules 45–51](docs/engineering-contract.md#45-every-state-field-has-a-persistence-classification).
 9. [Focused tests, regressions and failure injection — rules 67–69](docs/engineering-contract.md#67-every-rule-module-carries-focused-tests).
-10. [The exact gate and smoke triggers — rule 72](docs/engineering-contract.md#72-the-gate-is-complete).
+10. [The commit gate, the full gate and smoke triggers — rule 72](docs/engineering-contract.md#72-the-gate-is-complete).
 
 ## Unresolved project policy
 

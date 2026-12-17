@@ -47,7 +47,7 @@ stops the session.
 | `bootstrapper` | one governance draft, freeze, or commit operation | Creates only the initial project-specific baseline under the bootstrap guide |
 | `planner` | one draft or freeze operation | Inspects and writes only ignored plan artifacts |
 | `branch-bootstrap` | one approved branch | Creates the branch from local `main`; never edits or commits |
-| `implementer` | one approved task | Edits, verifies, commits, or corrects one approved plan |
+| `implementer` | one approved task | Edits, verifies, commits, or corrects one approved plan; runs the full gate on an accepted commit |
 | `reviewer` | one committed revision | Independently reviews; never writes |
 | `integrator` | one accepted exact revision | Read-only checks and approved local fast-forward/delete; never edits |
 
@@ -155,7 +155,8 @@ relocation conferred no approval. New freezes include the short plan hash.
    the immutable artifact path, full SHA-256, branch and exact base revision.
    A fresh `implementer` verifies the snapshot path, hash, metadata and branch,
    then confirms a clean worktree and exact expected branch/base before editing,
-   runs the applicable full gate, inspects the full diff, stages only intended
+   runs the commit gate (contract rule 72) on every revision it commits,
+   inspects the full diff, stages only intended
    files, and commits under exact-plan authorization, subject to required runtime
    permissions. A failed gate blocks review acceptance and integration; repair
    of an in-scope implementation defect remains authorized. Never weaken a rule
@@ -222,9 +223,18 @@ relocation conferred no approval. New freezes include the short plan hash.
    only a reviewer disposition resolves them. Required testing evidence follows
    [Test evidence](#test-evidence).
 
-7. After acceptance and completion of the contract delivery checklist, the
+7. Before integration is presented, the coordinator dispatches a fresh
+   implementer in full-gate mode with the same snapshot and the accepted exact
+   commit. It verifies the snapshot, branch, clean worktree and that `HEAD` is
+   that commit, runs the full gate (contract rule 72), and edits, stages and
+   commits nothing. A failure is a blocking finding against that commit and
+   returns to correction (step 6); the corrected revision needs the commit
+   gate, fresh review and, once accepted, a fresh full-gate run.
+
+   After acceptance and completion of the contract delivery checklist, the
    coordinator presents the immutable artifact path and full hash, original
-   main base, branch, accepted full commit hash, gate evidence, all findings and
+   main base, branch, accepted full commit hash, commit-gate evidence for every
+   commit and the full-gate evidence for the accepted commit, all findings and
    dispositions, and the exact local checkout/fast-forward/delete sequence.
    John's explicit approval covers that one integration operation, including
    deletion of the successfully integrated branch. Acceptance, passing tests,
@@ -257,7 +267,7 @@ relocation conferred no approval. New freezes include the short plan hash.
   why the existing assertions or evidence may not detect it. A new behavior or
   a review finding alone is not an automatic mutation-testing trigger.
 - The implementer supplies any required targeted red/green evidence, restores
-  the production code, and runs the applicable gate on the final revision.
+  the production code, and runs the commit gate on the final revision.
   The reviewer evaluates source and evidence read-only; it never edits or
   deliberately breaks production code. Missing or inadequate required evidence
   is an in-scope correction. A test shown not to detect its claimed failure

@@ -141,3 +141,33 @@ pub const personage_gen = @import("gen/personage_gen.zig");
 test {
     std.testing.refAllDecls(@This());
 }
+
+// A filtered test build (`zig build test-scoped`, docs/scoped-gate.py) finds
+// the tests of a file only when it analyses that file. The exports above are
+// analysed through refAllDecls; the files below hold tests but are reached
+// only from function bodies, which a filtered build may skip. The commit gate
+// adds this test to every game scope and fails when a test-bearing file is
+// neither exported above nor imported here.
+test "scoped gate: discover every game test file" {
+    _ = @import("domain/hull_instance.zig");
+    _ = @import("domain/world_state.zig");
+    _ = @import("sim/actors.zig");
+    _ = @import("sim/artillery_field.zig");
+    _ = @import("sim/faction_surplus.zig");
+    _ = @import("sim/founding.zig");
+    _ = @import("sim/held_hulls.zig");
+    _ = @import("sim/lift.zig");
+    _ = @import("sim/offer_rating.zig");
+    _ = @import("sim/officers.zig");
+    _ = @import("sim/operation_control.zig");
+    _ = @import("sim/posture.zig");
+    _ = @import("sim/rating.zig");
+    _ = @import("sim/readiness.zig");
+    _ = @import("sim/refit.zig");
+    _ = @import("sim/rivals.zig");
+    _ = @import("sim/sites.zig");
+    _ = @import("sim/toe.zig");
+    _ = @import("sim/treasury.zig");
+    _ = @import("sim/wcwidth.zig");
+    _ = @import("sim/world_state.zig");
+}
