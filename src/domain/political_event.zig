@@ -5,9 +5,12 @@
 //! takes, the strike force's kind, the kinds of position the aggressor
 //! posts and one cause sentence. The `standing` family is §E's `stability`
 //! templates: a ruler's standing garrison or training need on its own
-//! seat, posting only garrison and cadre positions. Data in
-//! data/tables/political_events.zon; `sim/politics.zig` opens conflicts
-//! from it.
+//! seat, posting only garrison and cadre positions. The `beat` family is the
+//! `beats` list: what may happen to an offensive conflict on a beat day
+//! while its fighting runs, each row naming the side it touches, what it
+//! does to that side's force and one sentence (§K; decisions B3, B4). Data
+//! in data/tables/political_events.zon; `sim/politics.zig` opens conflicts
+//! from it and applies its beats.
 //! No MekHQ counterpart: MekHQ has no political events (docs/mekhq-map.md).
 
 const std = @import("std");
@@ -15,8 +18,9 @@ const personage = @import("personage.zig");
 const contract = @import("contract.zig");
 const opfor = @import("opfor.zig");
 
-/// §K's template families. The table holds `opening` and `standing` rows:
-/// the other families have no producer, and the build refuses them.
+/// §K's template families. `events` holds `opening` and `standing` rows and
+/// the build refuses any other family there; the `beat` family is the
+/// `beats` list (`BeatRow`); `resolution` and `intrigue` have no producer.
 pub const Family = enum { opening, standing, beat, resolution, intrigue };
 
 /// What a scheme targets (§C producer). `sim/politics.zig` owns each rule's
@@ -101,8 +105,38 @@ pub const Row = struct {
     cause: []const u8,
 };
 
+/// What a beat does to the force of the side it names (decision B3). A
+/// side's force is the aggressor's `strike_force` or the defender's
+/// `local_force`; `conflict.beatApplicable` and `conflict.applyBeat` own the
+/// rule.
+pub const BeatEffect = enum {
+    /// The side's force gains one lance.
+    reinforce,
+    /// The side's force loses one lance.
+    attrit,
+    /// One lance of the side's force goes over to the other side's.
+    defect,
+};
+
+/// One `beat` template (§K "One event architecture"; decisions B3, B4).
+pub const BeatRow = struct {
+    /// Stable key a save stores in `conflict_beat.template_key`; never
+    /// renamed, and never a key of `events`.
+    key: []const u8,
+    /// Short display label, such as "Reinforcements land".
+    name: []const u8,
+    effect: BeatEffect,
+    /// The side whose force the effect changes.
+    side: Side,
+    /// Relative draw weight among the rows applicable on a beat day.
+    weight: u32,
+    /// One sentence; `{…}` holds a `Placeholder` name, as a cause does.
+    sentence: []const u8,
+};
+
 pub const Table = struct {
     events: []const Row,
+    beats: []const BeatRow,
 };
 
 pub const table: Table = @import("political_events_zon");
@@ -110,6 +144,15 @@ pub const table: Table = @import("political_events_zon");
 /// The row with this key, or null. The row lives in static table memory.
 pub fn find(key: []const u8) ?*const Row {
     for (table.events) |*row| {
+        if (std.mem.eql(u8, row.key, key)) return row;
+    }
+    return null;
+}
+
+/// The `beat` row with this key, or null. The row lives in static table
+/// memory.
+pub fn findBeat(key: []const u8) ?*const BeatRow {
+    for (table.beats) |*row| {
         if (std.mem.eql(u8, row.key, key)) return row;
     }
     return null;
@@ -207,6 +250,36 @@ comptime {
             @compileError(file ++ "own_seat rows take the defender side and every other row the aggressor side: " ++ k);
     }
     if (total == 0) @compileError(file ++ "the total weight is zero");
+    // The beats: keys unique across both lists, and a `reinforce` and an
+    // `attrit` row for each side, so every beat day has an applicable row
+    // (`conflict.beatApplicable`: a force of 1..255 lances can always gain
+    // or lose one).
+    var reinforce = [_]bool{false} ** 2;
+    var attrit = [_]bool{false} ** 2;
+    for (table.beats, 0..) |row, i| {
+        const k = row.key;
+        if (!keyShaped(k)) @compileError(file ++ "a beat key is empty or not lowercase [a-z0-9_]: '" ++ k ++ "'");
+        for (table.beats[0..i]) |earlier| {
+            if (std.mem.eql(u8, k, earlier.key)) @compileError(file ++ "duplicate key: " ++ k);
+        }
+        for (table.events) |event| {
+            if (std.mem.eql(u8, k, event.key)) @compileError(file ++ "a beat key is also an event key: " ++ k);
+        }
+        if (row.weight == 0) @compileError(file ++ "weight must be positive: " ++ k);
+        if (row.name.len == 0) @compileError(file ++ "empty name: " ++ k);
+        if (row.sentence.len == 0) @compileError(file ++ "empty sentence: " ++ k);
+        var parts = CauseParts.init(row.sentence);
+        while (parts.next() catch @compileError(file ++ "a sentence holds an unknown placeholder: " ++ k)) |_| {}
+        switch (row.effect) {
+            .reinforce => reinforce[@intFromEnum(row.side)] = true,
+            .attrit => attrit[@intFromEnum(row.side)] = true,
+            .defect => {},
+        }
+    }
+    for (std.enums.values(Side)) |side| {
+        if (!reinforce[@intFromEnum(side)]) @compileError(file ++ "no reinforce beat for the " ++ @tagName(side));
+        if (!attrit[@intFromEnum(side)]) @compileError(file ++ "no attrit beat for the " ++ @tagName(side));
+    }
 }
 
 test "the stock table holds both families, and every ruler's motives meet a standing row of its pirate kind" {
@@ -258,6 +331,38 @@ test "every stock row is found by its key, and its cause splits into known parts
         try std.testing.expect(n > 0);
     }
     try std.testing.expect(find("nosuchkey") == null);
+}
+
+test "every stock beat is found by its key and no event shares one, each side has a reinforce and an attrit row, and the stock rows are decision B4's" {
+    var reinforce = [_]bool{false} ** 2;
+    var attrit = [_]bool{false} ** 2;
+    for (table.beats) |*row| {
+        try std.testing.expectEqual(row, findBeat(row.key).?);
+        try std.testing.expectEqual(@as(?*const Row, null), find(row.key));
+        var parts = CauseParts.init(row.sentence);
+        while (try parts.next()) |_| {}
+        if (row.effect == .reinforce) reinforce[@intFromEnum(row.side)] = true;
+        if (row.effect == .attrit) attrit[@intFromEnum(row.side)] = true;
+    }
+    try std.testing.expect(reinforce[0] and reinforce[1] and attrit[0] and attrit[1]);
+    try std.testing.expectEqual(@as(?*const BeatRow, null), findBeat("border_grab"));
+    // Decision B4's six rows, weight 10 each.
+    const Want = struct { key: []const u8, effect: BeatEffect, side: Side };
+    const want = [_]Want{
+        .{ .key = "reinforcements_land", .effect = .reinforce, .side = .aggressor },
+        .{ .key = "garrison_reinforced", .effect = .reinforce, .side = .defender },
+        .{ .key = "supply_lines_cut", .effect = .attrit, .side = .aggressor },
+        .{ .key = "garrison_losses", .effect = .attrit, .side = .defender },
+        .{ .key = "garrison_turncoats", .effect = .defect, .side = .defender },
+        .{ .key = "aggressor_deserters", .effect = .defect, .side = .aggressor },
+    };
+    try std.testing.expectEqual(want.len, table.beats.len);
+    for (want) |w| {
+        const row = findBeat(w.key).?;
+        try std.testing.expectEqual(w.effect, row.effect);
+        try std.testing.expectEqual(w.side, row.side);
+        try std.testing.expectEqual(@as(u32, 10), row.weight);
+    }
 }
 
 test "a cause splits into text and placeholders, and refuses an unknown or unclosed one" {

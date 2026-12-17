@@ -494,14 +494,15 @@ assert f"day {stopped_on + 3}" in plain()[-30000:], plain()[-2000:]
 # A position that fights: an arc contract whose backer names an opposition
 # (docs/p5d-conflict-world-design.md §A; a standing need's garrison names
 # none). The board is read week by week until one is posted on the seat's
-# board; its id is the row's first cell.
+# board; its id is the row's first cell. Its rights are not integrated: the
+# battle-orders step below changes the ROE, which an integrated employer sets.
 ARC_COMBAT = r"(relief duty|diversionary raid|objective raid|guerrilla warfare)"
 fought = None
 for _ in range(60):
     mark_board = len(out)
     send("4", 1.0)
     frame = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark_board:]).decode("utf-8", "replace")
-    for row in re.finditer(r"│\s*(\d+)\s+" + ARC_COMBAT + r"\s[^│]*●", frame):
+    for row in re.finditer(r"│\s*(\d+)\s+" + ARC_COMBAT + r"\s(?![^│]*\bintegrated\b)[^│]*●", frame):
         fought = row.group(1)
         break
     if fought:

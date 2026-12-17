@@ -1023,7 +1023,20 @@ rule-51 refusal applies to older stores. The loader fails closed on:
   has an id not below the child's or opened after it; a child whose
   defender faction differs from its parent's or whose template is not a
   quiet threat; and a contract holding a standing need's position whose
-  opposition is not `politics.positionOpposition` today.
+  opposition is not `politics.positionOpposition` today;
+- a conflict's `next_beat_day` (schema v94, P5d.1n.1) on a standing or
+  resolved conflict, not strictly between its strike and its resolution, at
+  or before today, or not `beat_gap_days_min` to `beat_gap_days_max` days
+  after the later of its strike and its last beat; a `conflict_beat` record
+  on an unknown or standing conflict, of a template that is not a `beats`
+  row, with a sequence not consecutive from 1 in its conflict, a day not
+  strictly between its conflict's strike and resolution or after today, a
+  gap from its conflict's record before it (or the strike) outside the tuned
+  range, out of (day, `ConflictId`) order, or with empty or non-UTF-8 text; a
+  `beat` news item naming no record of its conflict, two items for one beat,
+  or a beat reference on another kind; and a contract holding an offensive
+  position whose opposition is not `politics.positionOpposition` today
+  (decision B5).
 
 Every field is classified (rule 45) and digest-covered (rule 53). `.politics`
 is a new stream with a permanent salt (rule 57). §L's draws stay on the
@@ -1208,6 +1221,54 @@ v74 → v75 migration (an empty `news_item` table and `next_news_id = 1`):
   `newswire_rows`, Enter reads one) and REPL `news [n]`; rows carry their
   `NewsId` and conflict id, and show the calendar date of the derived day
   (`clock.Clock.dateOf`, so no date is stored). Personage refs and personage-only items are 1n's.
+
+**Landed in P5d.1n.1.** Scheduled beats (decisions B1–B8), at schema v94
+with the v93 → v94 migration (every conflict's `next_beat_day` NULL, an
+empty `conflict_beat` table and every news item's `beat` NULL; B8). The
+`intrigue` family, personage refs and personage-only news and resolution's
+personage consequences are P5d.1n.2's (B1):
+
+- the schedule (B2): `plan`'s last draw on `.politics`, after the strike
+  force, is the gap to the first beat (`tuning.politics.beat_gap_days_min =
+  20` to `beat_gap_days_max = 40`, `// TUNE`); `next_beat_day` is the strike
+  day plus that gap when before `expires_day` (`conflict.nextBeatDay`), else
+  null. A standing need has none. Beats fall only strictly between the
+  strike and the resolution, so a conflict has at most one due step a day
+  (`politics.dueKindOn`);
+- the family (B3, B4): `political_events.zon`'s `beats` list
+  (`political_event.BeatRow`: key, name, effect, side, weight, sentence),
+  six project-authored rows of weight 10; the build refuses a table without
+  a `reinforce` and an `attrit` row for each side, so every beat day has a
+  candidate. `conflict.beatApplicable` and `conflict.applyBeat` own the
+  effects: `reinforce` adds a lance to the side's force (below 255),
+  `attrit` takes one (from two or more), `defect` moves one to the other
+  side (from two or more, the other below 255); each force keeps its
+  quality, lance BV and tons;
+- the beat step (`politics.prepareBeat`, in `prepareDue`'s `ConflictId`
+  walk): one `.politics` draw picks an applicable row by weight, one draws
+  the next gap from the beat day; the sentence is rendered by the one
+  template-sentence formatter (`politics.templateText`, which `causeText`
+  calls); the forces change through `commitDue`, so the NPC resolution
+  chance, H3's losing side, new hires and new postings read them;
+- held positions follow (B5): every contract of any outfit holding a
+  position of the conflict, or of a threat's parent need, whose
+  `positionOpposition` the beat changes takes the new one
+  (`Contract.setOpposition`); each such player contract gets one `.contract`
+  line tagged with it and its company, "[opposition] <world>: <sentence>",
+  stopping nothing. Offers keep their posted snapshot and acceptance takes
+  today's; signed pay is never re-priced. A paused engagement is unaffected:
+  no day advances while one is in progress;
+- the record (B3, B7): `GameState.conflict_beats`, one `conflict.Beat` per
+  beat in (day, `ConflictId`) order (conflict, sequence from 1, day,
+  template key, rendered text), persisted in `conflict_beat` and reloaded,
+  never regenerated; `queries.conflictRows` shows a conflict's latest beat
+  and its day at any distance;
+- news (B7): G1 unchanged. A beat a presence hears logs one `[politics]`
+  line and makes one `notable` item of kind `beat` naming its record
+  (`NewsItem.beat`), whose day is the record's; out of reach it makes
+  neither and still happens and is recorded;
+- the hire beat (B6): §K's "a hire" stays the escalation hire (D14, H3), its
+  cause derived (H4) and quiet (H5).
 
 ## §L NPC companies are outfits (P1–P7)
 
@@ -1482,7 +1543,8 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.1k** present forces are the opposition (landed) | `forcesPresent` (the NPC companies on a contract on the world) feeds `opforPool` and the briefing; counter-hire deleted; rival overlay links; late-arrival notice | 1f, R11b | asymmetric two-world locality (rule 71); company in transit not fighting; no draw at acceptance |
 | **P5d.1l** defender reaction and late hiring (landed) | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause (H1–H5; schema v92) | 1k | hire only if it can arrive; escalation independent of the player |
 | **P5d.1m** quiet-contract threats (landed) | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery (Q1–Q10; schema v93) | 1k | stop the day of discovery; opposition joins on arrival |
-| **P5d.1n** intrigue and beats | `political_events.zon` beat and intrigue families; scheduled beats | 1c, 1g | beat order by (day, id); stored text survives a template edit |
+| **P5d.1n.1** scheduled beats (landed) | `political_events.zon` `beat` family; each offensive conflict's beat schedule from its strike; beats change the forces and the held positions follow; persisted beat records and beat news (B1–B8; schema v94) | 1c, 1g | beat order by (day, id); stored text survives a template edit |
+| **P5d.1n.2** intrigue | `intrigue` family on each 1st by `PersonageId`; personage refs and personage-only news; resolution's personage consequences (deposition, grudges, standing) | 1n.1, 1c, 1g | defined by its own plan |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting (landed) | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule; CR1–CR5) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
@@ -1528,7 +1590,7 @@ removed.
 | Direction 3 — garrison/cadre exception | §E | 1f (`stability` postings); 1m (landed: a threat emerges while the position is held on station, Q1–Q10) |
 | Direction 4 — no post-acceptance counter-hire | §A, §D "Rival overlay" | 1k (counter-hire deleted) |
 | Direction 5 — characters and political conflict, canon kept apart | §B, §H, §I | 1a, 1b, 1c, 1d |
-| Direction 6 — progression without the player; news within 100 ly; news vs decisions | §K | 1e (progression); 1g (reach and news); 1n (beats and intrigue); 1p (decisions) |
+| Direction 6 — progression without the player; news within 100 ly; news vs decisions | §K | 1e (progression); 1g (reach and news); 1n.1 (scheduled beats); 1n.2 (intrigue); 1p (decisions) |
 | Direction 7 — NPC travel with cost; causal timing | §A, §D | 1h (location); R11 (hires as contracts under the player's travel and transport terms); 1l (defender and late hires) |
 | Direction 8 — documentation first; small increments | this document | the increment table |
 | Direction 9 — NPC companies run as companies | §L | 4a–4c; 1h (base); R1–R13 (on the player's systems) |
@@ -2545,6 +2607,59 @@ whose design depends on a different choice is re-planned.
   - *CR5 — show the rival before the decision?* No: the departure line
     only; the inbox notice row is unchanged. *Alternative:* the notice row
     names the recruiting company, read live from the same owner.
+- **B1 to B8 — scheduled beats. John's choices (the P5d.1n.1 plan's
+  recommendations), settling §K's `beat` family:**
+  - *B1 — split P5d.1n.* Two increments: P5d.1n.1 scheduled beats (the
+    `beat` family, the schedule, the beat record, beat news) and P5d.1n.2
+    intrigue (the `intrigue` family on each 1st by `PersonageId`, personage
+    refs and personage-only news, resolution's personage consequences and
+    the personage `status` they need). Each takes its own schema step and
+    failure-atomic progression step. *Alternative:* all of P5d.1n on one
+    branch.
+  - *B2 — when beats fall.* Only while the fighting runs, strictly between
+    `strike_day` and `expires_day`. At opening, as the last draw of
+    `plan`'s step-3 order, the first beat day is the strike day plus a gap
+    drawn in `beat_gap_days_min..beat_gap_days_max` (20 and 40, `// TUNE`:
+    invented project values); each beat draws the next gap from its own
+    day; a day at or past `expires_day` means no further beat. A standing
+    need has no schedule. *Alternatives:* beats from discovery; other gap
+    values.
+  - *B3 — what a beat does.* Each `beat` row names an effect and a side; a
+    side's force is the aggressor's `strike_force` or the defender's
+    `local_force`. `reinforce` adds one lance, `attrit` takes one (from two
+    or more), `defect` moves one to the other side's force (from two or
+    more, the other below 255); each force keeps its quality, lance BV and
+    lance tons. Preconditions are conflict state only; one `.politics` draw
+    picks an applicable row by weight, one draws the next gap; the build
+    requires a `reinforce` and an `attrit` row for each side.
+    *Alternatives:* world-state deltas only, or news-only beats.
+  - *B4 — the stock rows.* Six project-authored rows of weight 10
+    (`// TUNE`): `reinforcements_land`, `garrison_reinforced`,
+    `supply_lines_cut`, `garrison_losses`, `garrison_turncoats` and
+    `aggressor_deserters`, their sentences in the cause placeholder set.
+    *Alternatives:* other wording, keys or weights.
+  - *B5 — who follows a beat.* Every contract of any outfit holding a
+    position whose `positionOpposition` the beat changes takes the new one
+    through `Contract.setOpposition`: the conflict's positions facing a
+    changed force, and a threat's parent need's held positions when the
+    aggressor force changed (Q5). Each such player contract gets one
+    `[opposition] <world>: <sentence>` line, stopping nothing. Offers keep
+    their posted snapshot and acceptance takes today's opposition; signed
+    and posted pay is never re-priced. The loader also refuses a held
+    offensive position whose opposition is not `positionOpposition` today.
+    *Alternative:* held contracts keep their acceptance snapshot.
+  - *B6 — the hire beat.* §K's "a hire" stays the escalation hire (D14,
+    H3): its cause derived (H4) and quiet (H5); no beat row or news for
+    hires. *Alternative:* hire causes become beat templates.
+  - *B7 — beat news.* G1 unchanged: a beat a presence hears logs one
+    `[politics]` line and makes one `notable` news item of kind `beat`, both
+    its sentence; out of reach neither, the beat still happening and
+    recorded. *Alternative:* `routine` items with no log line.
+  - *B8 — migrated campaigns.* A v93 conflict migrates with no beat
+    schedule (`next_beat_day` NULL) and no beat records, the documented
+    compatibility value (rule 51); conflicts opened after the migration
+    draw their schedules. *Alternative:* a deterministic compatibility
+    schedule for unresolved v93 wars.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

@@ -393,6 +393,10 @@ pub const GameState = struct {
     /// Every conflict opened, resolved ones included, in id order
     /// (docs/p5d-conflict-world-design.md §C; `politics.validate`).
     conflicts: std.AutoArrayHashMapUnmanaged(types.ConflictId, conflict_mod.Conflict) = .empty,
+    /// Every beat that happened to a conflict, in (day, `ConflictId`)
+    /// order (docs/p5d-conflict-world-design.md §K; decisions B3, B7;
+    /// `politics.validate`). Keys and text live in the campaign arena.
+    conflict_beats: std.ArrayListUnmanaged(conflict_mod.Beat) = .empty,
     /// Every news item the outfit heard, in id (emission) order
     /// (docs/p5d-conflict-world-design.md §K "News"; `news.validate`).
     /// Text and keys live in the campaign arena.
@@ -1613,6 +1617,7 @@ pub const GameState = struct {
         .{ "next_personage_id", .persisted },
         .{ "conflicts", .persisted },
         .{ "next_conflict_id", .persisted },
+        .{ "conflict_beats", .persisted },
         .{ "news_items", .persisted },
         .{ "next_news_id", .persisted },
     };

@@ -605,6 +605,13 @@ item), and the console's `news [n]` prints the newest. News never stops
 time. Wars nobody of yours hears of still run their course and change their
 worlds; `conflicts` still lists them.
 
+While a war is fought, things happen to it every few weeks (P5d.1n.1):
+reinforcements land, a garrison loses a lance, a lance changes sides. Each
+moves the war's balance, and if you hold a position in it your contract
+faces the forces as they now stand, with a line in the log saying why.
+Within reach each is news like the rest; `conflicts` shows a war's latest
+one at any distance.
+
 ## Every contract comes from a war or a standing need (P5d.1f)
 
 Every offer on every board is posted by a war or by a governor's standing

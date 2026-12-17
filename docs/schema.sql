@@ -1,8 +1,9 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 93, the current store and campaign format. Schema
+-- Matches schema_version 94, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91 or v92 store reaches 93 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91, v92
+-- or v93 store reaches 94 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -25,10 +26,12 @@
 -- `battle_in_progress` and its term to `battle_report_phase`, every v90 line
 -- at standard, v91 → v92 changes no table and lets an NPC escalation hire's
 -- `contract` want its company by its conflict's `expires_day`, v92 → v93
--- rebuilds `conflict` with `parent_conflict`, every row's NULL; see each at
--- its table). Older and newer formats are refused before persistent
--- mutation under docs/engineering-contract.md rule 51; only empty stores
--- initialize schema 93.
+-- rebuilds `conflict` with `parent_conflict`, every row's NULL, v93 → v94
+-- rebuilds `conflict` with `next_beat_day` and `news_item` with `beat`,
+-- every row's NULL, and adds `conflict_beat`, empty; see each at its
+-- table). Older and newer formats are refused before persistent mutation
+-- under docs/engineering-contract.md rule 51; only empty stores initialize
+-- schema 94.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -1659,7 +1662,13 @@ CREATE INDEX IF NOT EXISTS ix_personage_relation_cid ON personage_relation(cid);
 -- a threat whose defender faction differs from its parent's or whose
 -- template is not a quiet threat (pirate or grudge), and a contract holding
 -- a standing need's position whose opposition is not
--- politics.positionOpposition that day.
+-- politics.positionOpposition that day. From v94 an offensive conflict
+-- holds its next beat day (§K "Landed in P5d.1n.1"); the loader also
+-- refuses one on a standing or resolved conflict, outside its strike and
+-- resolution, at or before today, or not beat_gap_days_min to
+-- beat_gap_days_max days after the later of its strike and its last beat
+-- record, and a contract holding an offensive position whose opposition is
+-- not politics.positionOpposition that day.
 --
 -- Migration v72 → v73: v72 has no conflict table and no next_conflict_id.
 -- A v72 campaign has no conflict; the table is created empty, every campaign
@@ -1671,6 +1680,10 @@ CREATE INDEX IF NOT EXISTS ix_personage_relation_cid ON personage_relation(cid);
 -- (create–copy–drop–rename, rows in stored order, every ord and id kept, the
 -- index recreated). No v92 conflict threatens a standing need: every row
 -- gains parent_conflict NULL and keeps every other column as stored.
+-- Migration v93 → v94 (`migrateV93ToV94`): the table is rebuilt again the
+-- same way. No v93 conflict has a beat schedule: every row gains
+-- next_beat_day NULL and keeps every other column as stored; conflicts
+-- opened afterwards draw theirs.
 CREATE TABLE conflict (
     cid                 INTEGER NOT NULL,
     ord                 INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- id order
@@ -1698,6 +1711,7 @@ CREATE TABLE conflict (
     outcome             TEXT    CHECK (outcome IS NULL OR (typeof(outcome)='text' AND outcome IN ('aggressor_won','defender_held','stood_down'))), -- NULL until resolved
     family              TEXT    NOT NULL CHECK (typeof(family)='text' AND family IN ('offensive','standing')), -- conflict.Family
     parent_conflict     INTEGER CHECK (parent_conflict IS NULL OR (typeof(parent_conflict)='integer' AND parent_conflict BETWEEN 1 AND 4294967295)), -- v93: the standing need a threat threatens; NULL on every other conflict
+    next_beat_day       INTEGER CHECK (next_beat_day IS NULL OR (typeof(next_beat_day)='integer' AND next_beat_day BETWEEN 0 AND 4294967295)), -- v94: the day of the next beat; NULL when none falls before the resolution, and on a standing need
     CHECK (family <> 'offensive' OR (aggressor_faction IS NOT NULL AND aggressor_personage IS NOT NULL AND staging_planet_key IS NOT NULL AND strike_day IS NOT NULL AND expires_day IS NOT NULL AND strike_lances IS NOT NULL AND strike_quality IS NOT NULL AND strike_lance_bv IS NOT NULL AND strike_lance_tons IS NOT NULL AND opened_day < discovery_day AND discovery_day < strike_day AND strike_day < expires_day AND (outcome IS NULL OR outcome <> 'stood_down'))),
     CHECK (family <> 'standing' OR (aggressor_faction IS NULL AND aggressor_personage IS NULL AND staging_planet_key IS NULL AND strike_day IS NULL AND expires_day IS NULL AND strike_lances IS NULL AND strike_quality IS NULL AND strike_lance_bv IS NULL AND strike_lance_tons IS NULL AND discovery_day = opened_day AND instigator = defender_personage AND (outcome IS NULL OR outcome = 'stood_down'))),
     PRIMARY KEY (cid, id),
@@ -1707,40 +1721,81 @@ CREATE TABLE conflict (
     FOREIGN KEY (cid, defender_personage) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (cid, instigator) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
     CHECK (parent_conflict IS NULL OR (family = 'offensive' AND parent_conflict <> id)), -- v93: only a threat names a parent, never itself
-    FOREIGN KEY (cid, parent_conflict) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED
+    FOREIGN KEY (cid, parent_conflict) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    CHECK (next_beat_day IS NULL OR (family = 'offensive' AND outcome IS NULL AND next_beat_day > strike_day AND next_beat_day < expires_day)) -- v94: only an unresolved offensive conflict, while its fighting runs
 );
 CREATE INDEX IF NOT EXISTS ix_conflict_cid ON conflict(cid);
 
+-- conflict_beat: every beat that happened to an offensive conflict
+-- (docs/p5d-conflict-world-design.md §K "Landed in P5d.1n.1", decisions
+-- B3, B7; v94), in (day, conflict id) order, all kept: the beats row
+-- applied and its sentence as rendered that day, reloaded, never
+-- regenerated. The loader (politics.validate) also refuses a record on an
+-- unknown or standing conflict, a template that is not a political_events.zon
+-- beats row, a sequence not one more than its conflict's record before it,
+-- a day not strictly between its conflict's strike and resolution or after
+-- today, a gap from its conflict's record before it (or the strike)
+-- outside beat_gap_days_min..beat_gap_days_max, a record out of (day,
+-- conflict id) order, and text that is not UTF-8.
+--
+-- Migration v93 → v94: a v93 conflict has had no beat; the table is created
+-- empty.
+CREATE TABLE conflict_beat (
+    cid          INTEGER NOT NULL,
+    ord          INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- (day, conflict id) order
+    conflict_id  INTEGER NOT NULL CHECK (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295), -- -> conflict.id
+    seq          INTEGER NOT NULL CHECK (typeof(seq)='integer' AND seq BETWEEN 1 AND 4294967295), -- its place among its conflict's beats, from 1
+    day          INTEGER NOT NULL CHECK (typeof(day)='integer' AND day BETWEEN 0 AND 4294967295),
+    template_key TEXT    NOT NULL CHECK (typeof(template_key)='text' AND length(template_key) > 0), -- -> political_events.zon beats row
+    text         TEXT    NOT NULL CHECK (typeof(text)='text' AND length(text) > 0), -- plain text, rendered once
+    PRIMARY KEY (cid, conflict_id, seq),
+    UNIQUE (cid, ord),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, conflict_id) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_conflict_beat_cid ON conflict_beat(cid);
+
 -- news_item: the political news the outfit heard (docs/p5d-conflict-world-design.md
 -- §K "News"; v75), in id (emission) order, all kept. One per discovery,
--- strike and resolution of an offensive conflict within news_reach_ly of
--- an HQ or a company on the day it broke; a standing need makes none. The
--- day, distance and severity are derived from the conflict, never stored.
--- The loader (news.validate) also refuses a standing conflict, a day after
--- today, a resolution of an unresolved conflict, an unknown presence world
--- or one beyond reach of the conflict's world, text that is not UTF-8, and
--- an id at or above meta next_news_id.
+-- strike, beat (v94) and resolution of an offensive conflict within
+-- news_reach_ly of an HQ or a company on the day it broke; a standing need
+-- makes none. The day (a beat's from its record), distance and severity are
+-- derived, never stored. The loader (news.validate) also refuses a standing
+-- conflict, a beat item naming no beat record of its conflict or a beat
+-- reference on another kind, a day after today, a resolution of an
+-- unresolved conflict, an unknown presence world or one beyond reach of the
+-- conflict's world, text that is not UTF-8, and an id at or above meta
+-- next_news_id.
 --
 -- Migration v74 → v75: v74 has no news_item table and no next_news_id. A
 -- v74 campaign has no news item and reach is never back-filled; the table
 -- is created empty, every campaign gets next_news_id = 1, and no other row
 -- changes.
+-- Migration v93 → v94 (`migrateV93ToV94`): the table is rebuilt
+-- (create–copy–drop–rename, rows in stored order, every ord and id kept,
+-- the index recreated) to admit kind 'beat' and its beat reference. No v93
+-- item tells of a beat: every row gains beat NULL and keeps every other
+-- column as stored.
 CREATE TABLE news_item (
     cid                   INTEGER NOT NULL,
     ord                   INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- id order
     id                    INTEGER NOT NULL CHECK (typeof(id)='integer' AND id BETWEEN 1 AND 4294967295), -- NewsId
-    kind                  TEXT    NOT NULL CHECK (typeof(kind)='text' AND kind IN ('discovery','strike','resolution')), -- news_item.NewsKind
+    kind                  TEXT    NOT NULL CHECK (typeof(kind)='text' AND kind IN ('discovery','strike','beat','resolution')), -- news_item.NewsKind
     conflict_id           INTEGER NOT NULL CHECK (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295), -- -> conflict.id
     reach_from            TEXT    NOT NULL CHECK (typeof(reach_from)='text' AND reach_from IN ('hq','company')), -- the presence that heard it
     reach_from_planet_key TEXT    NOT NULL CHECK (typeof(reach_from_planet_key)='text' AND length(reach_from_planet_key) > 0), -- -> planets catalog: that presence's world
     text                  TEXT    NOT NULL CHECK (typeof(text)='text' AND length(text) > 0), -- plain text, rendered once
+    beat                  INTEGER CHECK (beat IS NULL OR (typeof(beat)='integer' AND beat BETWEEN 1 AND 4294967295)), -- v94: a beat item's conflict_beat.seq; NULL on every other kind
+    CHECK ((kind = 'beat') = (beat IS NOT NULL)),
     PRIMARY KEY (cid, id),
     UNIQUE (cid, ord),
-    UNIQUE (cid, conflict_id, kind),
+    UNIQUE (cid, conflict_id, beat), -- one item per beat; ux_news_item_once keeps one per (conflict, kind) for every other kind
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY (cid, conflict_id) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED
+    FOREIGN KEY (cid, conflict_id) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, conflict_id, beat) REFERENCES conflict_beat(cid, conflict_id, seq) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_news_item_cid ON news_item(cid);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_news_item_once ON news_item(cid, conflict_id, kind) WHERE beat IS NULL;
 
 -- Artillery formation and HQ offer fields are persisted (schema v60).
 -- Catalogue facts and attached location are derived; quotes are scratch.

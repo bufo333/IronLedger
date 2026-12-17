@@ -3,10 +3,11 @@
 // src/domain/political_event.zig `Table`. This table holds the `opening`
 // family, the scheme templates offensive conflicts open from, and the
 // `standing` family, the stability templates a ruler's standing garrison or
-// training need opens from.
+// training need opens from, and in `beats` the `beat` family.
 //
-// Source: every row is project-authored. The keys, names, cause sentences,
-// role and motive lists, targets, strike and position kinds and weights are
+// Source: every row is project-authored. The keys, names, cause and beat
+// sentences, effects and sides, role and motive lists, targets, strike and
+// position kinds and weights are
 // project content and game-design placeholders, not sourcebook or setting
 // facts; the playtest gate sets the weights.
 //
@@ -39,6 +40,23 @@
 // min_industry on a rule other than hostile_world, a zero weight, an empty
 // or markup-bearing name or cause, an unknown placeholder, and an own_seat
 // row on the aggressor side or any other row on the defender side.
+//
+// beats: the `beat` family (decisions B3, B4): what may happen to an
+// offensive conflict on a beat day while its fighting runs.
+//
+//   key       stable key a save stores (conflict_beat.template_key); never
+//             renamed, and never a key of `events`
+//   name      short display label (markup-safe)
+//   effect    reinforce: the side's force gains one lance; attrit: it loses
+//             one; defect: one of its lances goes over to the other side
+//   side      aggressor (its strike force) or defender (its garrison)
+//   weight    relative draw weight among the rows applicable that day
+//   sentence  one sentence, with the cause placeholders
+//
+// The build also refuses a beat key that repeats one of either list, a
+// malformed key, an empty or markup-bearing name or sentence, an unknown
+// placeholder, a zero weight, and a table without a reinforce and an attrit
+// row for each side.
 .{
     .events = .{
         .{ .key = "border_grab", .name = "Border grab", .family = .opening, .instigator_roles = .{ .faction_leader, .planetary_ruler }, .motives = .{ .expansion, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 10, .cause = "{instigator} covets {world} and moves to take it from {target}." },
@@ -57,5 +75,13 @@
         .{ .key = "militia_training", .name = "Militia training", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .reform, .ambition, .profit }, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{.cadre_duty}, .weight = 10, .cause = "{instigator} hires instructors to make a fighting force of the militia of {world}." },
         .{ .key = "household_guard", .name = "Household guard", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .honor, .revenge, .secession }, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{ .garrison_duty, .cadre_duty }, .weight = 10, .cause = "{instigator} trusts no one and hires a company to guard {world}." },
         .{ .key = "den_guard", .name = "Den guard", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .expansion, .dynastic_security, .secession, .revenge, .profit, .honor, .reform, .survival, .ambition }, .pirate = true, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{.garrison_duty}, .weight = 10, .cause = "{instigator} pays mercenaries to hold {world} against rival raiders." },
+    },
+    .beats = .{
+        .{ .key = "reinforcements_land", .name = "Reinforcements land", .effect = .reinforce, .side = .aggressor, .weight = 10, .sentence = "The {aggressor} lands fresh troops on {world}." },
+        .{ .key = "garrison_reinforced", .name = "Garrison reinforced", .effect = .reinforce, .side = .defender, .weight = 10, .sentence = "The {defender} rushes reinforcements to the garrison of {world}." },
+        .{ .key = "supply_lines_cut", .name = "Supply lines cut", .effect = .attrit, .side = .aggressor, .weight = 10, .sentence = "The {aggressor} loses a lance on {world} as its supply lines are cut." },
+        .{ .key = "garrison_losses", .name = "Garrison losses", .effect = .attrit, .side = .defender, .weight = 10, .sentence = "The garrison of {world} loses a lance holding the line against the {aggressor}." },
+        .{ .key = "garrison_turncoats", .name = "Turncoats", .effect = .defect, .side = .defender, .weight = 10, .sentence = "A lance of the {defender} garrison on {world} goes over to the {aggressor}." },
+        .{ .key = "aggressor_deserters", .name = "Deserters", .effect = .defect, .side = .aggressor, .weight = 10, .sentence = "A lance of the {aggressor} force on {world} deserts to the {defender}." },
     },
 }

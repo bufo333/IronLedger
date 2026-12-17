@@ -1,12 +1,13 @@
 //! Conflicts: the persisted record of one political war over a world, or
 //! of a standing garrison or training need on one
-//! (docs/p5d-conflict-world-design.md §C, §E; P5d.1e, P5d.1f). Who backs
-//! each side, the §A timeline fixed at opening, the rolled defender and
-//! aggressor forces, and the outcome once resolved; the status is derived
-//! from the days. Every contract position is posted by one (§C "Offers
-//! come from conflicts"). The pure rules every conflict obeys live here;
-//! opening, progression and resolution are `sim/politics.zig`'s, posting
-//! `sim/contract_market.zig`'s.
+//! (docs/p5d-conflict-world-design.md §C, §E, §K; P5d.1e, P5d.1f,
+//! P5d.1n.1). Who backs each side, the §A timeline fixed at opening, the
+//! rolled defender and aggressor forces as its beats leave them, its next
+//! beat day, and the outcome once resolved; the status is derived from the
+//! days. A beat that happened is a `Beat` record. Every contract position
+//! is posted by one (§C "Offers come from conflicts"). The pure rules every
+//! conflict obeys live here; opening, progression, beats and resolution are
+//! `sim/politics.zig`'s, posting `sim/contract_market.zig`'s.
 //! No MekHQ counterpart: MekHQ has no persistent political conflicts
 //! (docs/mekhq-map.md).
 
@@ -15,6 +16,7 @@ const types = @import("types.zig");
 const tuning = @import("tuning.zig").t;
 const opfor = @import("opfor.zig");
 const ConflictSide = @import("contract.zig").ConflictSide;
+const BeatEffect = @import("political_event.zig").BeatEffect;
 
 /// A party backing one side (§B "Power"): a faction and the personage acting
 /// for it.
@@ -96,7 +98,111 @@ pub const Conflict = struct {
     /// a garrisoned or trained world, `.none` on every other conflict. The
     /// parent is a standing conflict on the same world with a lower id.
     parent_conflict: types.ConflictId = .none,
+    /// The day of the conflict's next beat (§K "Progression"; decision B2):
+    /// set only on an unresolved offensive conflict, strictly between its
+    /// `strike_day` and `expires_day`, `beat_gap_days_min` to
+    /// `beat_gap_days_max` days after the later of its strike and its last
+    /// beat (`nextBeatDay`). Null once no further beat falls before the
+    /// resolution, on a standing conflict, and on a conflict schema v93 held
+    /// (decision B8).
+    next_beat_day: ?u32 = null,
 };
+
+/// One beat that happened to an offensive conflict (§K "One event
+/// architecture", "Persistence and digest"; decisions B3, B7): the
+/// persisted record of a `beat` template applied on a day, holding the
+/// sentence rendered then. Stored text is reloaded, never regenerated.
+pub const Beat = struct {
+    conflict: types.ConflictId,
+    /// The beat's place among its conflict's beats, from 1.
+    seq: u32,
+    /// The day it happened, strictly between the strike and the resolution.
+    day: u32,
+    /// The `political_events.zon` `beats` row applied.
+    template_key: []const u8,
+    /// The sentence as rendered on its day: plain text, never markup (rule
+    /// 41); screens escape it.
+    text: []const u8,
+};
+
+/// The beat record `seq` of conflict `id` in `beats`, or null. Pure.
+pub fn findBeat(beats: []const Beat, id: types.ConflictId, seq: u32) ?*const Beat {
+    for (beats) |*b| if (b.conflict == id and b.seq == seq) return b;
+    return null;
+}
+
+/// Conflict `id`'s latest beat in `beats` (records go in day order), or
+/// null when it has had none. Pure.
+pub fn latestBeat(beats: []const Beat, id: types.ConflictId) ?*const Beat {
+    var i = beats.len;
+    while (i > 0) {
+        i -= 1;
+        if (beats[i].conflict == id) return &beats[i];
+    }
+    return null;
+}
+
+/// The day of the beat `gap_days` after `from_day` (decision B2): that day
+/// when it falls before `expires_day`, null when it falls on or after it
+/// (the fighting has ended; no further beat). Days are campaign days; the
+/// sum is taken in u64, so no day overflows. Pure.
+pub fn nextBeatDay(from_day: u32, gap_days: u32, expires_day: u32) ?u32 {
+    const day = @as(u64, from_day) + gap_days;
+    if (day >= expires_day) return null;
+    return @intCast(day);
+}
+
+/// The force of `side` of offensive conflict `c` (decision B3): the
+/// aggressor's `strike_force` or the defender's `local_force`; null for a
+/// side the conflict does not have.
+fn sideForce(c: *const Conflict, side: ConflictSide) ?Force {
+    return switch (side) {
+        .aggressor => c.strike_force,
+        .defender => c.local_force,
+    };
+}
+
+/// Whether a beat of `effect` on `side` can happen to conflict `c`
+/// (decision B3): an offensive conflict with both forces, where
+/// `reinforce` needs the side's force below 255 lances, `attrit` at least
+/// two, and `defect` at least two with the other side's below 255. Conflict
+/// state only: no player state is read. The one beat-applicability rule.
+/// Pure.
+pub fn beatApplicable(c: *const Conflict, effect: BeatEffect, side: ConflictSide) bool {
+    if (offense(c) == null) return false;
+    const own = (sideForce(c, side) orelse return false).lances;
+    const other = (sideForce(c, side.other()) orelse return false).lances;
+    return switch (effect) {
+        .reinforce => own < std.math.maxInt(u8),
+        .attrit => own >= 2,
+        .defect => own >= 2 and other < std.math.maxInt(u8),
+    };
+}
+
+/// Apply a beat of `effect` on `side` to conflict `c`'s forces (decision
+/// B3): `reinforce` adds one lance to the side's force, `attrit` takes one,
+/// and `defect` moves one from the side's force to the other side's. Each
+/// force keeps its quality, lance BV and lance tons. Asserts
+/// `beatApplicable`. Mutates only `c`'s forces.
+pub fn applyBeat(c: *Conflict, effect: BeatEffect, side: ConflictSide) void {
+    std.debug.assert(beatApplicable(c, effect, side));
+    const own = switch (side) {
+        .aggressor => &c.strike_force.?.lances,
+        .defender => &c.local_force.lances,
+    };
+    const other = switch (side) {
+        .aggressor => &c.local_force.lances,
+        .defender => &c.strike_force.?.lances,
+    };
+    switch (effect) {
+        .reinforce => own.* += 1,
+        .attrit => own.* -= 1,
+        .defect => {
+            own.* -= 1;
+            other.* += 1;
+        },
+    }
+}
 
 /// What a standing need's positions face while a threat to it is open
 /// (§E; decisions Q5, F4): the threat's aggressor faction and its strike
@@ -335,6 +441,9 @@ comptime {
     if (pol.npc_hires_per_side < 1) @compileError(file ++ "npc_hires_per_side must be positive");
     if (pol.npc_escalation_chance_bp < 0 or pol.npc_escalation_chance_bp > types.full_bp) @compileError(file ++ "npc_escalation_chance_bp must lie in 0..10000");
     if (pol.quiet_threat_chance_bp < 0 or pol.quiet_threat_chance_bp > types.full_bp) @compileError(file ++ "quiet_threat_chance_bp must lie in 0..10000");
+    // A beat falls strictly after the strike or the beat before it.
+    if (pol.beat_gap_days_min < 1) @compileError(file ++ "beat_gap_days_min must be at least 1");
+    if (pol.beat_gap_days_min > pol.beat_gap_days_max) @compileError(file ++ "beat_gap_days_min must not exceed beat_gap_days_max");
 }
 
 test "status follows the days and the outcome" {
@@ -506,6 +615,79 @@ fn offensiveForTest() Conflict {
         .local_force = force,
         .strike_force = force,
     };
+}
+
+test "the next beat falls its gap after the day it counts from while that is before the resolution, and none on or after it" {
+    // Decision B2.
+    try std.testing.expectEqual(@as(?u32, 70), nextBeatDay(50, 20, 90));
+    // A gap landing on the day before the resolution, and on it.
+    try std.testing.expectEqual(@as(?u32, 89), nextBeatDay(50, 39, 90));
+    try std.testing.expectEqual(@as(?u32, null), nextBeatDay(50, 40, 90));
+    try std.testing.expectEqual(@as(?u32, null), nextBeatDay(50, 41, 90));
+    // No day overflows.
+    try std.testing.expectEqual(@as(?u32, null), nextBeatDay(std.math.maxInt(u32), 1, std.math.maxInt(u32)));
+}
+
+test "a beat reinforces, attrits or moves one lance between the sides, keeping each force's quality, BV and tons, and only while its forces allow" {
+    // Decision B3.
+    const Case = struct { effect: BeatEffect, side: ConflictSide, local: u8, strike: u8 };
+    const cases = [_]Case{
+        .{ .effect = .reinforce, .side = .aggressor, .local = 2, .strike = 4 },
+        .{ .effect = .reinforce, .side = .defender, .local = 3, .strike = 3 },
+        .{ .effect = .attrit, .side = .aggressor, .local = 2, .strike = 2 },
+        .{ .effect = .attrit, .side = .defender, .local = 1, .strike = 3 },
+        .{ .effect = .defect, .side = .aggressor, .local = 3, .strike = 2 },
+        .{ .effect = .defect, .side = .defender, .local = 1, .strike = 4 },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s} {s}\n", .{ @tagName(case.effect), @tagName(case.side) });
+        var c = offensiveForTest();
+        c.local_force = .{ .lances = 2, .quality = .green, .lance_bv = 900, .lance_tons = 150 };
+        c.strike_force = .{ .lances = 3, .quality = .veteran, .lance_bv = 1_200, .lance_tons = 220 };
+        const before = c;
+        try std.testing.expect(beatApplicable(&c, case.effect, case.side));
+        applyBeat(&c, case.effect, case.side);
+        try std.testing.expectEqual(case.local, c.local_force.lances);
+        try std.testing.expectEqual(case.strike, c.strike_force.?.lances);
+        inline for (.{ "quality", "lance_bv", "lance_tons" }) |field| {
+            try std.testing.expectEqual(@field(before.local_force, field), @field(c.local_force, field));
+            try std.testing.expectEqual(@field(before.strike_force.?, field), @field(c.strike_force.?, field));
+        }
+    }
+    // The bounds: a one-lance force neither attrits nor defects; a
+    // 255-lance force is not reinforced and takes no defector.
+    var c = offensiveForTest();
+    c.local_force.lances = 1;
+    c.strike_force.?.lances = 255;
+    try std.testing.expect(!beatApplicable(&c, .attrit, .defender));
+    try std.testing.expect(!beatApplicable(&c, .defect, .defender));
+    try std.testing.expect(beatApplicable(&c, .reinforce, .defender));
+    try std.testing.expect(!beatApplicable(&c, .reinforce, .aggressor));
+    try std.testing.expect(beatApplicable(&c, .attrit, .aggressor));
+    try std.testing.expect(beatApplicable(&c, .defect, .aggressor));
+    c.local_force.lances = 255;
+    try std.testing.expect(!beatApplicable(&c, .defect, .aggressor));
+    c.local_force.lances = 2;
+    c.strike_force.?.lances = 2;
+    try std.testing.expect(beatApplicable(&c, .attrit, .defender) and beatApplicable(&c, .defect, .defender));
+    // A standing conflict has no beat.
+    c.family = .standing;
+    try std.testing.expect(!beatApplicable(&c, .reinforce, .defender));
+}
+
+test "a conflict's beat records are found by sequence, and its latest is the last appended" {
+    const a: types.ConflictId = @enumFromInt(1);
+    const b: types.ConflictId = @enumFromInt(2);
+    const beats = [_]Beat{
+        .{ .conflict = a, .seq = 1, .day = 60, .template_key = "garrison_losses", .text = "x" },
+        .{ .conflict = b, .seq = 1, .day = 61, .template_key = "garrison_losses", .text = "y" },
+        .{ .conflict = a, .seq = 2, .day = 85, .template_key = "supply_lines_cut", .text = "z" },
+    };
+    try std.testing.expectEqual(&beats[2], findBeat(&beats, a, 2).?);
+    try std.testing.expectEqual(@as(?*const Beat, null), findBeat(&beats, b, 2));
+    try std.testing.expectEqual(&beats[2], latestBeat(&beats, a).?);
+    try std.testing.expectEqual(&beats[1], latestBeat(&beats, b).?);
+    try std.testing.expectEqual(@as(?*const Beat, null), latestBeat(&beats, @enumFromInt(3)));
 }
 
 test "an offensive conflict's contracts fight from its strike day, a standing conflict's from arrival" {

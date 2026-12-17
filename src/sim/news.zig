@@ -78,12 +78,15 @@ fn consider(best: *?Candidate, c: Candidate) void {
 /// after `politics.validate`. `CorruptSave` for: a counter of 0; an id that
 /// is none, differs from its key, is not above the one before it (items go
 /// in emission order) or is at or past `next_news_id`; a conflict that is
-/// not loaded or is a standing need; an item whose day (the domain's
-/// `day`) has no calendar date (`Clock.dateOf`: it is after today, or the
-/// clock counts it back before the earliest date); a resolution of an unresolved
-/// conflict; a presence world not in the catalogue, or one beyond reach of
-/// the conflict's world (`withinReach`); empty text or text that is not
-/// UTF-8; or two items of one kind for one conflict.
+/// not loaded or is a standing need; a beat reference on an item that is
+/// not a beat, or a beat item naming no beat record of its conflict
+/// (decision B7); an item whose day (the domain's `day`) has no calendar
+/// date (`Clock.dateOf`: it is after today, or the clock counts it back
+/// before the earliest date); a resolution of an unresolved conflict; a
+/// presence world not in the catalogue, or one beyond reach of the
+/// conflict's world (`withinReach`); empty text or text that is not UTF-8;
+/// or two items of one kind for one conflict, beats aside, or two for one
+/// beat. Runs after `politics.validate`, which checks the beat records.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     if (gs.next_news_id == 0) return error.CorruptSave;
     var previous: u32 = @intFromEnum(types.NewsId.none);
@@ -93,14 +96,15 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         previous = @intFromEnum(id);
         const c = gs.conflicts.getPtr(item.conflict) orelse return error.CorruptSave;
         if (c.family == .standing) return error.CorruptSave;
-        const day = news_dom.day(item, c) orelse return error.CorruptSave;
+        if ((item.kind == .beat) != (item.beat != null)) return error.CorruptSave;
+        const day = news_dom.day(item, c, gs.conflict_beats.items) orelse return error.CorruptSave;
         _ = gs.clock.dateOf(day) catch return error.CorruptSave;
         if (item.kind == .resolution and c.outcome == null) return error.CorruptSave;
         const distance = news_dom.reachLy(item, c) orelse return error.CorruptSave;
         if (!withinReach(distance)) return error.CorruptSave;
         if (item.text.len == 0 or !std.unicode.utf8ValidateSlice(item.text)) return error.CorruptSave;
         for (items[0..i]) |*earlier| {
-            if (earlier.conflict == item.conflict and earlier.kind == item.kind) return error.CorruptSave;
+            if (earlier.conflict == item.conflict and earlier.kind == item.kind and std.meta.eql(earlier.beat, item.beat)) return error.CorruptSave;
         }
     }
 }

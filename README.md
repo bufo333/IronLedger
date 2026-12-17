@@ -563,10 +563,10 @@ the world by the day the blow is due and leaves the board once the
 best-placed company could no longer arrive in time. While you hold a position
 on one side of a war, the other side's positions are refused.
 
-**News travels only so far.** You hear of a war's discovery, first blows and
-outcome when it happens within 100 light-years of one of your HQs or
-companies, on the Desk's Newswire and through `news`. News never stops time,
-and wars nobody of yours hears of still run their course.
+**News travels only so far.** You hear of a war's discovery, first blows,
+turns of fortune and outcome when it happens within 100 light-years of one
+of your HQs or companies, on the Desk's Newswire and through `news`. News
+never stops time, and wars nobody of yours hears of still run their course.
 
 **Rival companies work the same field.** Rival merc companies come in tiers
 from "1-2 skull" to "5 skull" outfits. Each has a home world in its own

@@ -139,6 +139,20 @@ CASES = [
     ("a standing political event posting a kind other than garrison or cadre duty", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"\.position_kinds = \.\{\.cadre_duty\}", ".position_kinds = .{.security_duty}")}, True),
     ("a standing political event targeting another world", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'(\.key = "border_watch".*?)\.target = \.own_seat, \.min_industry = 0, \.instigator_side = \.defender', r"\1.target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor")}, True),
     ("a standing political event whose cause names an aggressor", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"against the \{defender\}\.", "against the {aggressor}.")}, True),
+    ("two beats with one key", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.key = "garrison_losses"', '.key = "supply_lines_cut"')}, True),
+    ("a beat key equal to an event key", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.key = "garrison_losses"', '.key = "border_grab"')}, True),
+    ("a beat key that is not lowercase", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.key = "garrison_reinforced"', '.key = "Garrison_Reinforced"')}, True),
+    ("a beat with an empty name", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.name = "Turncoats"', '.name = ""')}, True),
+    ("a beat name with markup", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.name = "Turncoats"', '.name = "{c}Turncoats"')}, True),
+    ("a beat with an empty sentence", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'\.sentence = "The \{aggressor\} lands fresh troops on \{world\}\."', '.sentence = ""')}, True),
+    ("a beat sentence with markup", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"lands fresh troops", "lands {/}fresh troops")}, True),
+    ("a beat sentence with an unknown placeholder", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"troops on \{world\}", "troops on {planet}")}, True),
+    ("a beat of zero weight", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"(\.effect = \.reinforce, \.side = \.aggressor, )\.weight = 10", r"\1.weight = 0")}, True),
+    ("a beat of an unknown effect", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r"\.effect = \.reinforce", ".effect = .ambush")}, True),
+    ("a beat table with no reinforce row for the defender", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'(\.key = "garrison_reinforced".*?)\.effect = \.reinforce', r"\1.effect = .defect")}, True),
+    ("a beat table with no attrit row for the aggressor", lambda: {"tables/political_events.zon": mutate("tables/political_events.zon", r'(\.key = "supply_lines_cut".*?)\.effect = \.attrit', r"\1.effect = .reinforce")}, True),
+    ("a beat gap minimum of zero", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.beat_gap_days_min = \d+,", ".beat_gap_days_min = 0,")}, True),
+    ("a beat gap minimum above its maximum", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.beat_gap_days_min = \d+,", ".beat_gap_days_min = 41,")}, True),
 ]
 
 

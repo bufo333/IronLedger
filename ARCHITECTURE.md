@@ -607,20 +607,38 @@ cheap, copyable, and impossible to mix up.
   1st; one stands down once `standing_lifetime_days` have passed and no
   contract it backs holds its position, `standDownDue`), the staging world
   (`stagingWorld`: the aggressor faction's nearest world, never the
-  target), the one cause formatter (`causeText`), the threats to the standing
+  target), the one template-sentence formatter (`templateText`, which the
+  cause, `causeText`, and every beat sentence use), the threats to the standing
   needs a contract holds on station (`threatEmerges`, `threatOf`; a threat
   is an offensive child conflict whose `parent_conflict` is its need, §E
-  "Threat emergence", decisions Q1–Q10), the one opposition owner
+  "Threat emergence", decisions Q1–Q10), the beats (below), the one
+  opposition owner
   (`positionOpposition`: an offensive position faces the force facing its
-  side and the other side's faction; a standing need's its open threat's
-  strike force and aggressor faction from the strike, else none and `PER`),
+  side, as its beats leave it, and the other side's faction; a standing
+  need's its open threat's strike force and aggressor faction from the
+  strike, else none and `PER`),
   the war a conflict belongs to for one side per war (`warOf`; Q8) and the
-  load check (`validate`, which also checks every offer's and contract's
-  backer and every standing position's opposition).
+  load check (`validate`, which also checks the beat schedules and records,
+  every offer's and contract's backer and every held position's
+  opposition). **Beats** (docs/p5d-conflict-world-design.md §K "Landed in
+  P5d.1n.1", decisions B1–B8): an offensive conflict's `next_beat_day` is
+  drawn as the last of its opening draws, `beat_gap_days_min` to
+  `beat_gap_days_max` days after its strike when before its resolution
+  (`conflict.nextBeatDay`); on that day one of the `beats` rows of
+  `political_events.zon` applicable to it (`conflict.beatApplicable`) is
+  drawn by weight and applied (`conflict.applyBeat`: a side's force gains,
+  loses or hands the other side one lance), the next gap is drawn, every
+  contract of any outfit holding a position whose opposition the beat
+  changes (its own, or a threat's parent need's) takes the new one, a
+  player's with one `[opposition] <world>: <sentence>` line, and one
+  `conflict.Beat` record (conflict, sequence from 1, day, template key and
+  the rendered sentence) is appended to `GameState.conflict_beats` in
+  (day, `ConflictId`) order. A standing need has no beats.
   `queries.conflictRows` lists, for REPL `conflicts`, every discovered
   offensive conflict and every standing need with a position posted or
-  holding the outfit's contract, with its positions and the side the outfit
-  holds; a `preparing` conflict shows nowhere. Every contract position is
+  holding the outfit's contract, with its positions, the side the outfit
+  holds and its latest beat's day and stored sentence; a `preparing`
+  conflict shows nowhere. Every contract position is
   posted from a conflict (§9.2). The side a position fights is one owner,
   `merc_contracts.opposingSide`: the other side of an offensive backer, or a
   standing need's threat's aggressor side from that threat's discovery
@@ -629,14 +647,16 @@ cheap, copyable, and impossible to mix up.
 - **News item** — `news_item.NewsItem` (`domain/news.zig`) in
   `GameState.news_items`, keyed by `NewsId` from `next_news_id`, in id
   (emission) order, all kept (docs/p5d-conflict-world-design.md §K "News").
-  One is made for each discovery, strike and resolution of an offensive
-  conflict that a presence hears (`politics.advanceWorld`, §6); a standing
-  need makes none. It stores its kind (`discovery`, `strike`,
-  `resolution`), its conflict, the presence that heard it (`hq` or
+  One is made for each discovery, strike, beat and resolution of an
+  offensive conflict that a presence hears (`politics.advanceWorld`, §6); a
+  standing need makes none. It stores its kind (`discovery`, `strike`,
+  `beat`, `resolution`), its conflict, for a beat the sequence of the beat
+  record it tells of (`beat`), the presence that heard it (`hq` or
   `company`) and that presence's world, and its text: the plain sentence of
   its `[politics]` log line, rendered once. Its day (the conflict's day for
-  the kind), distance (`reachLy`) and severity (`severity`: a discovery or a
-  strike notable, a resolution major) are derived, never stored. Reach is
+  the kind, a beat's record's day), distance (`reachLy`) and severity
+  (`severity`: a discovery, a strike or a beat notable, a resolution major)
+  are derived, never stored. Reach is
   one owner, `news.newsReach(gs, planet_key)`: the nearest HQ or company
   world (`posture.companyWorld`, §9.7) within `tuning.politics.news_reach_ly`
   (100 ly, inclusive; separate from influence rings), an HQ before a company
@@ -838,7 +858,13 @@ part of the spec:
    also writes, on its discovery, one `[threat]` line to each player
    contract holding the need's position, and on its strike every contract
    holding it joins its opposition, which its resolution clears with the
-   engagement schedule and orders (decisions Q5, Q6). Then on the 1st
+   engagement schedule and orders (decisions Q5, Q6). A conflict's beat
+   day, strictly between its strike and its resolution, is a due step of
+   its own (decisions B2–B7): two `.politics` draws pick its `beats` row
+   and its next gap, its forces change, the held positions it moves follow
+   with one `[opposition]` line to each player contract among them, its
+   beat record is appended, and a beat a presence hears is news like the
+   other due days. Then on the 1st
    `maintainStanding` stands down the lapsed standing needs and draws new
    ones, `runSchemes` opens up to `schemes_per_month` conflicts and
    `threatEmerges` may open a threat to each standing need a contract holds
@@ -2333,15 +2359,15 @@ supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
 v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91,
-v91 → v92 and v92 → v93; a v72 store the last twenty-one; a v73 store the
-last twenty; a v74 store the last nineteen; a v75 store the last eighteen; a
-v76 store the last seventeen; a v77 store the last sixteen; a v78 store the
-last fifteen; a v79 store the last fourteen; a v80 store the last thirteen;
-a v81 store the last twelve; a v82 store the last eleven; a v83 store the
-last ten; a v84 store the last nine; a v85 store the last eight; a v86 store
-the last seven; a v87 store the last six; a v88 store the last five; a v89
-store the last four; a v90 store the last three; a v91 store the last two; a
-v92 store only v92 → v93. The
+v91 → v92, v92 → v93 and v93 → v94; a v72 store the last twenty-two; a v73
+store the last twenty-one; a v74 store the last twenty; a v75 store the last
+nineteen; a v76 store the last eighteen; a v77 store the last seventeen; a
+v78 store the last sixteen; a v79 store the last fifteen; a v80 store the
+last fourteen; a v81 store the last thirteen; a v82 store the last twelve; a
+v83 store the last eleven; a v84 store the last ten; a v85 store the last
+nine; a v86 store the last eight; a v87 store the last seven; a v88 store the
+last six; a v89 store the last five; a v90 store the last four; a v91 store
+the last three; a v92 store the last two; a v93 store only v93 → v94. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2660,9 +2686,24 @@ the current `index_ddl` is v84's unchanged.
   compatibility value: no v92 conflict threatens a standing need. It sets
   every campaign and the store to 93; it reads no seed and draws nothing,
   and no other value, id, counter or stream changes.
+- **v93 → v94** (`migrateV93ToV94`; docs/p5d-conflict-world-design.md §K
+  "Landed in P5d.1n.1", decision B8). `conflict` gains `next_beat_day` and
+  `news_item` its `beat` reference and kind `beat`, each rebuilt
+  create–copy–drop–rename, rows in stored order, every `ord` and id kept,
+  `ix_conflict_cid` and `ix_news_item_cid` recreated; `conflict_beat` is
+  created empty with `ix_conflict_beat_cid`, and `ux_news_item_once` keeps
+  one item of each other kind per conflict. The source check: every v93
+  table, column and index (`ddl_v93`, `index_ddl_v93`), a `conflict` and a
+  `news_item` holding exactly their v93 columns, no `conflict_beat` table
+  or v94 index, and only v93 campaigns. Every conflict gains
+  `next_beat_day` NULL and every item `beat` NULL, the documented
+  compatibility value: a v93 conflict has no beat schedule or record, and
+  conflicts opened after the migration draw theirs. It sets every campaign
+  and the store to 94; it reads no seed and draws nothing, and no other
+  value, id, counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v93 — for a campaign with merc companies migrated from before v79, the
+at v94 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2803,7 +2844,22 @@ after it, a threat whose defender faction differs from its parent's or
 whose template is not a quiet threat, and a contract holding a standing
 need's position whose opposition is not `politics.positionOpposition` that
 day. A v92 store migrates by rebuilding `conflict` with every row's
-`parent_conflict` NULL (`migrateV92ToV93`). Any lance BV the schema admits
+`parent_conflict` NULL (`migrateV92ToV93`). From schema 94 a conflict's
+`next_beat_day` (NULL but on an unresolved offensive conflict, strictly
+between its strike and its resolution) is bounded and checked, and one
+`conflict_beat` row is saved per beat record (ordinal, conflict id,
+sequence, day, template key and text, both non-empty; `(cid, conflict_id,
+seq)` and `(cid, ord)` unique, the conflict tied by foreign key);
+`politics.validate` refuses a schedule on a standing or resolved conflict,
+outside the strike and the resolution, at or before today or not
+`beat_gap_days_min` to `beat_gap_days_max` days after the later of the
+strike and its last beat; a record on an unknown or standing conflict, of a
+template that is not a `beats` row, out of sequence from 1, on a day not
+strictly between the strike and the resolution or after today, a gap
+outside the tuned range, out of (day, conflict) order, or with empty or
+non-UTF-8 text; and any contract holding an offensive position whose
+opposition is not `politics.positionOpposition` that day. A v93 store
+migrates with no schedule or record (`migrateV93ToV94`). Any lance BV the schema admits
 resolves exactly: the win chance is computed in i128. A save made under a
 `political_events.zon` without a template a conflict uses is refused.
 
@@ -2820,8 +2876,14 @@ conflict the campaign does not hold or a standing need, an item whose day has
 no calendar date (after today, or counted back by an inconsistent clock past
 the earliest date `clock.Clock.dateOf` reaches), a resolution of an
 unresolved conflict, an unknown presence world or one beyond `news_reach_ly` of the conflict's world, empty text or
-text that is not UTF-8, and two items of one kind for one conflict. Stored
-text is reloaded, never regenerated.
+text that is not UTF-8, and two items of one kind for one conflict. From
+schema 94 an item may be of kind `beat`, holding the sequence of its
+conflict's beat record (`beat`, NULL on every other kind, tied to its
+`conflict_beat` row by foreign key); `(cid, conflict_id, beat)` is unique
+and `ux_news_item_once` keeps `(cid, conflict_id, kind)` unique for the
+other kinds; `news.validate` refuses a beat item naming no record, two items
+for one beat and a beat reference on another kind. Stored text is reloaded,
+never regenerated.
 
 **Each position's backer is saved** (schema 74) on its `contract` row:
 `conflict_id` (NULL without a backer), `side`, `on_station_by` and

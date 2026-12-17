@@ -1021,6 +1021,13 @@ pub const Tuning = struct {
         /// docs/p5d-conflict-world-design.md §E "Threat emergence", decisions
         /// Q1, Q2). Drawn on `.politics`, once per eligible need.
         quiet_threat_chance_bp: types.Bp,
+        /// Fewest and most days between an offensive conflict's strike and
+        /// its first beat, and between one beat and the next, inclusive
+        /// (`politics.plan`, the beat step of `politics.advanceWorld`;
+        /// docs/p5d-conflict-world-design.md §K "Progression", decision
+        /// B2). Drawn on `.politics`.
+        beat_gap_days_min: u32,
+        beat_gap_days_max: u32,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

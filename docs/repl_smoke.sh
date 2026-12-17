@@ -167,6 +167,7 @@ printf '%s\n' \
   'day 30 force' \
   'day 30 force' \
   'day 30 force' \
+  'offers' \
   'accept 89 61' \
   'day 28 force' \
   'offers' \
@@ -283,13 +284,13 @@ check 'press on: decisive fought'
 check 'the battle is over — after-action #'
 check 'AAR\]   contact — engage: margin'
 # P5b.2: at the contact pause the reserve is committed and recon called on
-# the contract's committed depot raid; air cover without a fighter, recon a
-# second time, and a lever before contact are refused; the AAR names each
-# lever.
+# the contract's committed depot raid; air cover without a fighter (or in
+# weather that grounds one), recon a second time, and a lever before contact
+# are refused; the AAR names each lever.
 check 'battle 89 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
-check 'refused: the intervention gate is not met'
+check 'refused: the intervention gate is not met\|refused: the weather has grounded the fighters'
 check 'refused: that intervention has already been applied to this operation'
 check 'levers: decisive roll +4 · 1 command capacity spent · the reserve is committed'
 check 'AAR\]   contact pause — commit the reserve: decisive roll +2'
@@ -338,7 +339,7 @@ fi
 # posted and the discovered conflicts, with the side the outfit holds; a
 # trailing token is refused.
 check 'Border watch on Menkent  Lyran Commonwealth standing  a standing need  [0-9]* posted'
-check 'Sponsored unrest on Kaus Media  Lyran Commonwealth against Draconis Combine  .*you: aggressor'
+check 'Border grab on Zebebelgenubi  Draconis Combine against Lyran Commonwealth  .*you: aggressor'
 check 'usage: conflicts'
 # P5d.1g: `news` and `news 3` print the newest items heard within reach, on
 # day 0 none; a count that is not a positive number, or a second one, is
@@ -348,7 +349,7 @@ check 'usage: conflicts'
 # P5d.1f, P5d.1k: every offer says why it exists, which side it serves, when
 # the company must be on station, when it closes and the merc companies known
 # on the other side.
-check '#99 why Alexei Baxter (Governor of Rigil Kentarus) covets Nashira and moves to take it from Jamal Weber (Governor of Nashira).  ·  aggressor side  ·  on station d398 (64 days)  ·  closes d357 (23 days)  ·  against no merc company on the other side'
+check '#89 why Petra Larsen (Governor of Imbros III) covets Zebebelgenubi and moves to take it from Ines Jankowski (Governor of Zebebelgenubi).  ·  aggressor side  ·  on station d348 (42 days)  ·  closes d321 (15 days)  ·  against no merc company on the other side'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
@@ -359,7 +360,7 @@ closed_db="$work/closed.db"
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'day 94 force' \
+  'day 170 force' \
   'save' \
   'quit' > "$work/closed-setup"
 run_repl "$closed_db" "$work/closed-setup" "$work/closed-setup-output"
@@ -394,7 +395,7 @@ printf '%s\n' \
   'newco Alpha' \
   'found connaught Forward Base' \
   'newco Bravo' \
-  'day 120 force' \
+  'day 363 force' \
   'save' \
   'quit' > "$work/sides-setup"
 run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"

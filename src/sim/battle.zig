@@ -1888,7 +1888,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         // The report holds the company and rival met and the opposing
         // line's ROE: none and standard on either path.
         try std.testing.expectEqual(types.MercCompanyId.none, gs.battle_reports.kept.items[0].opposing_company);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 10953741349940225722) else @as(u64, 17993309389467383350), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 2679792967380724508) else @as(u64, 14917511367173690766), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -5873,7 +5873,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // Each report also holds the company and rival met, the opposing
     // line's ROE and each rolled phase's enemy ROE term: none, standard and
     // 0 here.
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 12813737256393816059 }, .{ .enemy = "PER", .pinned = 15280886395891120004 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 7266331675201984459 }, .{ .enemy = "PER", .pinned = 7115252440053633640 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();
@@ -6422,8 +6422,17 @@ test "pool-path takeSalvage: chosen hull transfers, unchosen is finalized" {
 pub fn seedMercPoolContractForTest(gs: *GameState, co: types.ForceId, n: usize, terms: contract_mod.Terms) !*contract_mod.Contract {
     const company_id = try mercPoolCompanyForTest(gs, n);
     const conflict_id = try conflictOnForTest(gs, "galatea");
-    _ = try merc_contracts.onStationForTest(gs, company_id, conflict_id, .aggressor);
+    try facesItsOppositionForTest(gs, try merc_contracts.onStationForTest(gs, company_id, conflict_id, .aggressor));
     return defendingContractForTest(gs, co, conflict_id, terms);
+}
+
+/// Give contract `id` the opposition its side faces today
+/// (`politics.positionOpposition`), as a hire takes, so a save of it loads
+/// (decision B5). Tests only.
+fn facesItsOppositionForTest(gs: *GameState, id: types.ContractId) !void {
+    const c = gs.contracts.getPtr(id).?;
+    const opposition = try @import("politics.zig").positionOpposition(gs, c.conflict_id, c.side, gs.clock.day_index);
+    c.setOpposition(opposition.enemy_key, opposition.force);
 }
 
 /// An offensive conflict opened today on `world` (`politics.openConflictForTest`,
@@ -6477,7 +6486,11 @@ fn mercPoolCompanyForTest(gs: *GameState, n: usize) !types.MercCompanyId {
 /// only.
 fn defendingContractForTest(gs: *GameState, co: types.ForceId, conflict_id: types.ConflictId, terms: contract_mod.Terms) !*contract_mod.Contract {
     const a = gs.allocator();
-    const backer = gs.conflicts.get(conflict_id).?;
+    // The aggressor strikes with the one regular lance of no BV the
+    // merc-pool tests fight, so the position faces its side's opposition
+    // (`politics.positionOpposition`).
+    const backer = gs.conflicts.getPtr(conflict_id).?;
+    backer.strike_force = .{ .lances = 1, .quality = .regular, .lance_bv = 0, .lance_tons = 0 };
     const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
     gs.next_contract_id += 1;
     try gs.contracts.put(a, cid, .{
@@ -9659,7 +9672,7 @@ test "a fixed-seed world reaches a struck conflict with merc companies on statio
     // H1, H2, H5, X1–X5: company against company is reached in play.
     const testing = std.testing;
     const politics = @import("politics.zig");
-    var gs = GameState.init(testing.allocator, .{ .seed = 5701 });
+    var gs = GameState.init(testing.allocator, .{ .seed = 5702 });
     defer gs.deinit();
     try npcCampaignForTest(&gs);
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
@@ -9774,6 +9787,8 @@ pub fn npcEngagementsFoughtForTest(gs: *GameState) !void {
     toStrikeForTest(gs, galatea);
     const x = try npcOnStationForTest(gs, 12, .aggressive, galatea, .aggressor, 40);
     const y = try npcOnStationForTest(gs, 8, .cautious, galatea, .defender, 40);
+    try facesItsOppositionForTest(gs, x.contract);
+    try facesItsOppositionForTest(gs, y.contract);
     try runDaily(gs);
     const records_before = gs.hull_combat_records.items.len;
     try fightNpcEngagementObserved(gs, x.contract, gs.scratch(), null, .{ .held_field = true, .enemy_hits = 40, .player_hits = 72 });

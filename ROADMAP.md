@@ -2060,7 +2060,14 @@ matter until something does.
     `[threat]` notice and a stop on its discovery; the garrison faces its
     strike force and companies from the strike to its resolution; a threat
     and its need are one war for `OppositeSide`; schema v93.
-  - P5d.1n intrigue and beats.
+  - P5d.1n.1 scheduled beats (delivered): each offensive conflict draws its
+    first beat 20 to 40 days after its strike and the next from each beat
+    while its fighting runs; a beat reinforces, attrits or turns a lance of
+    one side's force from the `political_events.zon` `beats` list; every
+    held position it moves follows with one `[opposition]` line to each
+    player contract; each beat is a persisted record holding its sentence,
+    and news under G1; schema v94.
+  - P5d.1n.2 intrigue.
   - P5d.1o competition: NPC bids fill positions.
   - P5d.1p political decisions in the inbox.
 - P5d.2 NPC merc-company identity: unique company names across the campaign;

@@ -415,8 +415,22 @@ A package has one primary invariant or subsystem outcome.
   line reads "resigns to join <company>"; the retention rules, severance and
   every company's state are unchanged; a retirement recruits no one; the
   People and force rows read the same position owners; no schema step.
-- [ ] P5d.1n intrigue and beats: beat and intrigue event families; scheduled
-  beats. Needs P5d.1c and P5d.1g.
+- [x] P5d.1n.1 scheduled beats: an offensive conflict draws its first beat
+  day as the last of its opening draws on `.politics`, a gap of
+  `beat_gap_days_min` to `beat_gap_days_max` (20 to 40) days after its
+  strike, and each beat the next from its own day, while before its
+  resolution (`conflict.nextBeatDay`); on a beat day one draw picks an
+  applicable row of the `political_events.zon` `beats` list
+  (`conflict.beatApplicable`) and applies it (`conflict.applyBeat`:
+  `reinforce`, `attrit` or `defect` one lance of a side's force); every
+  held position whose `politics.positionOpposition` it changes follows, each
+  player contract with one `[opposition]` line; the beat is a persisted
+  `conflict_beat` record holding its rendered sentence, reloaded never
+  regenerated, and news under G1 (a `notable` `beat` item); schema v94 with
+  a chained v71–v93 → v94 migration.
+- [ ] P5d.1n.2 intrigue: the intrigue event family on each 1st by
+  personage; personage-only news; the personage consequences of resolution
+  (deposition, grudges, standing). Needs P5d.1n.1.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes
   including arrival); a fill is an NPC company's contract. Needs P5d.1f and
   R11b.

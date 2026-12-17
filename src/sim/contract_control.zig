@@ -1210,7 +1210,8 @@ pub fn acceptContract(gs: *GameState, offer_id: types.ContractId, company_id: ty
     try officers_m.instantiateOfficers(gs, &c, gs.next_officer_arc_id); // failure-atomic: c is still local
     // The position faces what its backer gives it today, so a standing
     // need's garrison accepted while a threat to it is open faces the
-    // threat (decision Q5); an offensive position's is the posted one.
+    // threat (decision Q5), and an offensive position posted before a beat
+    // faces the forces as the beat left them (decision B5).
     if (c.conflict_id != .none) {
         const opposition = try politics.positionOpposition(gs, c.conflict_id, c.side, gs.clock.day_index);
         c.setOpposition(opposition.enemy_key, opposition.force);
@@ -1705,7 +1706,10 @@ test "a garrison accepted while its need's threat is open takes the threat's opp
     gs.clock.date = .{ .year = 3025, .month = 3, .day = 15 };
     try politics.advanceWorld(&gs);
     const company = gs.merc_companies.keys()[0];
-    _ = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
+    const hire = try merc_contracts.onStationForTest(&gs, company, t.child, .aggressor);
+    // The hire faces its side's opposition, as a hire does.
+    const opposition = try politics.positionOpposition(&gs, t.child, .aggressor, gs.clock.day_index);
+    gs.contracts.getPtr(hire).?.setOpposition(opposition.enemy_key, opposition.force);
     // A garrison position on the same need, posted before the threat struck.
     const bravo = try @import("starter_company.zig").generateInto(&gs, "Bravo");
     const need = gs.conflicts.get(t.need).?;

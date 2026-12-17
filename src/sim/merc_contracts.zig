@@ -1967,7 +1967,8 @@ test "advance_day over an NPC contract's combat-ineffective breach and its notic
 
 test "a fixed-seed run's hires are pinned: the company, the conflict, the arrival by the travel rule and the terms" {
     // docs/p5d-conflict-world-design.md §D; decision P5. The first offensive
-    // conflicts open on the first month start (day 31) and hire that day.
+    // conflicts open on the first month start (day 31), and one of them
+    // hires that day.
     const commands = @import("commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 87007 });
     defer gs.deinit();
@@ -1979,8 +1980,7 @@ test "a fixed-seed run's hires are pinned: the company, the conflict, the arriva
     }
     const Pin = struct { id: u32, company: u32, conflict: u32, world: []const u8, kind: contract_mod.ContractKind, transit: u32, length: u8, pay: types.CBills, bonus: types.CBills, transport: u8, overhead: u8, rights: contract_mod.CommandRights, dist: u32 };
     const pins = [_]Pin{
-        .{ .id = 9, .company = 1, .conflict = 234, .world = "bryant", .kind = .planetary_assault, .transit = 38, .length = 6, .pay = 518_512, .bonus = 259_256, .transport = 30, .overhead = 25, .rights = .liaison, .dist = 126 },
-        .{ .id = 10, .company = 11, .conflict = 235, .world = "keystone", .kind = .diversionary_raid, .transit = 59, .length = 4, .pay = 641_134, .bonus = 0, .transport = 60, .overhead = 50, .rights = .house, .dist = 235 },
+        .{ .id = 9, .company = 1, .conflict = 234, .world = "bryant", .kind = .planetary_assault, .transit = 38, .length = 10, .pay = 492_586, .bonus = 0, .transport = 70, .overhead = 25, .rights = .independent, .dist = 126 },
     };
     var n: usize = 0;
     for (gs.contracts.values()) |*c| {

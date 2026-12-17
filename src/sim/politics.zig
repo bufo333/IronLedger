@@ -1,15 +1,18 @@
 //! The political world's progression (docs/p5d-conflict-world-design.md §C,
 //! §E, §K "Progression is independent of the player"; P5d.1e, P5d.1f,
-//! P5d.1g, P5d.1m). `advanceWorld`, the markets-phase owner, moves due conflicts
+//! P5d.1g, P5d.1m, P5d.1n.1). `advanceWorld`, the markets-phase owner, moves due conflicts
 //! through discovery, the strike and NPC-only resolution, each one news
 //! when a presence hears it (`news.newsReach`), and on the 1st keeps every
 //! hiring world's standing garrison or training need (`maintainStanding`),
 //! has `runSchemes` open new offensive conflicts from the
 //! `political_events.zon` opening templates, and has `threatEmerges` open
-//! threats to the needs a contract holds on station. Also the one
-//! cause formatter, the one position-opposition owner and the load-time
-//! check every campaign's conflicts keep. A standing need stands down only
-//! once no contract it backs runs, and draws a threat only while one holds
+//! threats to the needs a contract holds on station; between an offensive
+//! conflict's strike and its resolution its scheduled beats change its
+//! forces, and the held positions they move follow (P5d.1n.1). Also the
+//! one template-sentence formatter, the one position-opposition owner and
+//! the load-time check every campaign's conflicts and beats keep. A
+//! standing need stands down only once no contract it backs runs, and
+//! draws a threat only while one holds
 //! it on station; no other player state, presence or visibility is an
 //! input to progression. The contract board posts its positions from these
 //! conflicts (`contract_market.refresh`).
@@ -53,7 +56,8 @@ comptime {
 }
 
 // Every build checks what the template table shows the player (rules 33,
-// 58): each name and the literal text of each cause is markup-safe.
+// 58): each name and the literal text of each cause and beat sentence is
+// markup-safe.
 comptime {
     @setEvalBranchQuota(1_000_000);
     const file = "data/tables/political_events.zon: ";
@@ -62,6 +66,14 @@ comptime {
         var parts = political_event.CauseParts.init(row.cause);
         while (parts.next() catch unreachable) |part| switch (part) {
             .text => |text| if (!table.markupSafe(text)) @compileError(file ++ "a cause is not markup-safe: " ++ row.key),
+            .placeholder => {},
+        };
+    }
+    for (political_event.table.beats) |row| {
+        if (!table.markupSafe(row.name)) @compileError(file ++ "a name is not markup-safe: " ++ row.key);
+        var parts = political_event.CauseParts.init(row.sentence);
+        while (parts.next() catch unreachable) |part| switch (part) {
+            .text => |text| if (!table.markupSafe(text)) @compileError(file ++ "a beat sentence is not markup-safe: " ++ row.key),
             .placeholder => {},
         };
     }
@@ -419,8 +431,11 @@ pub const Opened = struct {
 ///    `intelligence_chief`; `discovery_day` (`conflict.discoveryDay`); the
 ///    fighting days and `expires_day`; the defender's garrison
 ///    (`opfor.roll` for `garrison_duty`, scaled by `conflict.localForceLances`
-///    with the world's security); and the strike force (`opfor.roll` for the
-///    template's `strike_kind`).
+///    with the world's security); the strike force (`opfor.roll` for the
+///    template's `strike_kind`); and the gap to the first beat
+///    (`beat_gap_days_min..beat_gap_days_max`), whose day after the strike
+///    is `next_beat_day` when before `expires_day` (`conflict.nextBeatDay`;
+///    decision B2).
 /// A change to this order changes every campaign and needs a deliberate
 /// re-pin. Nothing is logged: an opening is secret (§A). Validates and
 /// prepares everything before the first mutation (rules 12, 16), so on
@@ -620,23 +635,32 @@ pub const Opposition = struct {
 };
 
 /// What a position on side `side` of conflict `conflict_id` faces on `day`
-/// (decisions F4, Q5): for an offensive conflict, the force facing that
-/// side (`conflict.opposition`) and the other side's faction; for a
-/// standing need, its open threat's aggressor faction and strike force
-/// (`conflict.threatFacing` of `threatOf`), else no force and the
-/// catch-all pirate bucket. The one opposition owner: posting, acceptance,
-/// NPC hires, a threat's strike and resolution, and the loader read it.
-/// Strings are the conflicts' or static. `CorruptSave` for an unknown
-/// conflict or an offensive one with no faction on the other side. Pure.
+/// (decisions F4, Q5, B5): for an offensive conflict, the force facing that
+/// side (`conflict.opposition`, as its beats leave it) and the other side's
+/// faction; for a standing need, its open threat's aggressor faction and
+/// strike force (`conflict.threatFacing` of `threatOf`), else no force and
+/// the catch-all pirate bucket. The one opposition owner: posting,
+/// acceptance, NPC hires, a threat's strike and resolution, a beat, and the
+/// loader read it. Strings are the conflicts' or static. `CorruptSave` for
+/// an unknown conflict or an offensive one with no faction on the other
+/// side. Pure.
 pub fn positionOpposition(gs: *const GameState, conflict_id: types.ConflictId, side: contract_mod.ConflictSide, day: u32) error{CorruptSave}!Opposition {
     const backer = gs.conflicts.getPtr(conflict_id) orelse return error.CorruptSave;
+    return oppositionOf(backer, threatOf(gs, conflict_id), side, day);
+}
+
+/// `positionOpposition` of conflict `backer` whose unresolved threat, for a
+/// standing need, is `threat` (null for none and for an offensive backer),
+/// so a beat can ask what its holders face once its forces change before
+/// it commits them. Pure.
+fn oppositionOf(backer: *const Conflict, threat: ?*const Conflict, side: contract_mod.ConflictSide, day: u32) error{CorruptSave}!Opposition {
     switch (backer.family) {
         .offensive => return .{
             .enemy_key = conflict.sideFaction(backer, side.other()) orelse return error.CorruptSave,
             .force = conflict.opposition(backer, side),
         },
         .standing => {
-            if (threatOf(gs, conflict_id)) |child| if (conflict.threatFacing(child, day)) |t| return .{ .enemy_key = t.enemy_key, .force = t.force };
+            if (threat) |child| if (conflict.threatFacing(child, day)) |t| return .{ .enemy_key = t.enemy_key, .force = t.force };
             return .{ .enemy_key = personage.catch_all_faction_key, .force = null };
         },
     }
@@ -683,6 +707,7 @@ fn plan(ctx: *const Context, rng: *rng_mod.Rng, cand: Candidate, id: types.Confl
     const security: i16 = if (ctx.gs.world_states.get(target.key)) |ws| ws.security else 0;
     local.lances = conflict.localForceLances(local.lances, security);
     const strike_force = opfor.roll(rng, .politics, row.strike_kind orelse return error.CorruptSave, sides.aggressor.faction_key, year);
+    const beat_gap = r.intRangeAtMost(u32, pol.beat_gap_days_min, pol.beat_gap_days_max);
     return .{
         .id = id,
         .template_key = row.key,
@@ -697,6 +722,7 @@ fn plan(ctx: *const Context, rng: *rng_mod.Rng, cand: Candidate, id: types.Confl
         .expires_day = strike + fight,
         .local_force = local,
         .strike_force = strike_force,
+        .next_beat_day = conflict.nextBeatDay(strike, beat_gap, strike + fight),
     };
 }
 
@@ -705,10 +731,23 @@ fn plan(ctx: *const Context, rng: *rng_mod.Rng, cand: Candidate, id: types.Confl
 /// The public days a due step falls on are the news kinds (§K "Evaluation").
 const DueKind = news_dom.NewsKind;
 
+/// The step unresolved offensive conflict `c` (its parts `o`) has due on
+/// `today`, if any: its discovery, strike or resolution on that day, else a
+/// beat on its `next_beat_day`. A conflict `validate` admits has at most
+/// one: its beats fall strictly between its strike and its resolution.
+fn dueKindOn(c: *const Conflict, o: conflict.Offense, today: u32) ?DueKind {
+    if (c.discovery_day == today) return .discovery;
+    if (o.strike_day == today) return .strike;
+    if (o.expires_day == today) return .resolution;
+    if (c.next_beat_day == today) return .beat;
+    return null;
+}
+
 /// One due transition, prepared: its news (the `[politics]` line and the
 /// item, both null when no presence hears it; decision G1), for a
-/// resolution the drawn outcome and the prepared world-state move, and for
-/// a threat's discovery its `[threat]` notices (`prepareThreatStep`).
+/// resolution the drawn outcome and the prepared world-state move, for a
+/// threat's discovery its `[threat]` notices (`prepareThreatStep`), and for
+/// a beat its change and `[opposition]` notices (`prepareBeat`).
 const DueStep = struct {
     index: usize,
     kind: DueKind,
@@ -720,10 +759,26 @@ const DueStep = struct {
     prior_world: ?world_state_dom.WorldState = null,
     /// A slice of `PreparedDue.notices`.
     notices: []const state_mod.LogEntry = &.{},
+    /// A beat's change; null on every other kind.
+    beat: ?PreparedBeat = null,
 };
 
-/// A contract's opposition as a threat's strike or resolution leaves it
-/// (decision Q5), and as it was, for `rollbackDue`.
+/// A beat, prepared (§K; decisions B2, B3): the conflict's forces and next
+/// beat day after it and as they stood (for `rollbackDue`), and its record.
+const PreparedBeat = struct {
+    local_force: conflict.Force,
+    strike_force: conflict.Force,
+    next_beat_day: ?u32,
+    prior_local_force: conflict.Force,
+    prior_strike_force: conflict.Force,
+    prior_next_beat_day: ?u32,
+    /// Appended to `gs.conflict_beats`; its key and text in the campaign
+    /// arena.
+    record: conflict.Beat,
+};
+
+/// A contract's opposition as a threat's strike or resolution, or a beat,
+/// leaves it (decisions Q5, B5), and as it was, for `rollbackDue`.
 const OppositionChange = struct {
     /// Index into `gs.contracts`.
     index: usize,
@@ -733,7 +788,7 @@ const OppositionChange = struct {
     prior: ContractOpposition,
 };
 
-/// The contract fields a threat's due step writes.
+/// The contract fields a threat's due step or a beat writes.
 const ContractOpposition = struct {
     enemy_key: []const u8,
     enemy_lances: u8,
@@ -767,56 +822,71 @@ const ContractOpposition = struct {
 };
 
 /// Today's due transitions, every fallible step done (log, notice and item
-/// text, log, news and world-state room, the news ids, the resolution draws
-/// on a copy of `.politics`, the threats' contract changes).
+/// text, log, news, beat-record and world-state room, the news ids, the
+/// resolution and beat draws on a copy of `.politics`, the threats' and
+/// beats' contract changes).
 const PreparedDue = struct {
     steps: []DueStep,
-    notices: []state_mod.LogEntry,
-    changes: []OppositionChange,
+    /// Room for `dueTally`'s bound; a beat may use less of it.
+    notices: std.ArrayListUnmanaged(state_mod.LogEntry),
+    changes: std.ArrayListUnmanaged(OppositionChange),
     politics: std.Random.DefaultPrng,
     prior_politics: std.Random.DefaultPrng,
     log_len: usize,
     /// News items the steps carry; they take the ids from `prior_next_news_id`.
     news_count: u32,
     prior_next_news_id: u32,
+    /// Beat records the steps append to `gs.conflict_beats`.
+    beat_count: usize,
 
-    fn deinit(self: *const PreparedDue, gs: *GameState) void {
-        gs.scratch().free(self.changes);
-        gs.scratch().free(self.notices);
+    fn deinit(self: *PreparedDue, gs: *GameState) void {
+        self.changes.deinit(gs.scratch());
+        self.notices.deinit(gs.scratch());
         gs.scratch().free(self.steps);
     }
 };
 
 /// Whether a contract holding a position (`Contract.holdsPosition`) is
-/// backed by standing need `parent`, every outfit's; with `player_only`,
-/// the player's alone.
-fn holdsNeed(gs: *const GameState, c: *const contract_mod.Contract, parent: types.ConflictId, player_only: bool) bool {
-    if (c.conflict_id != parent or !c.holdsPosition()) return false;
+/// backed by conflict `id`, every outfit's; with `player_only`, the
+/// player's alone.
+fn holdsPositionIn(gs: *const GameState, c: *const contract_mod.Contract, id: types.ConflictId, player_only: bool) bool {
+    if (c.conflict_id != id or !c.holdsPosition()) return false;
     return !player_only or gs.contractOwnedByPlayer(c);
 }
 
-/// How many due steps today has, and what they hold: the steps (each
-/// unresolved offensive conflict whose `discovery_day`, `strike_day` or
-/// `expires_day` is today), the resolutions among them, the `[threat]`
-/// notices a threat's discovery writes (one per player contract holding its
-/// parent's position) and the contract changes a threat's strike or
-/// resolution makes (one per contract of any outfit holding it).
-const DueTally = struct { steps: usize = 0, resolutions: usize = 0, notices: usize = 0, changes: usize = 0 };
+/// How many due steps today has, and at most what they hold: the steps
+/// (each unresolved offensive conflict with a `dueKindOn` today), the
+/// resolutions and beats among them, the `[threat]` notices a threat's
+/// discovery writes (one per player contract holding its parent's
+/// position), the contract changes a threat's strike or resolution makes
+/// (one per contract of any outfit holding it), and for a beat at most one
+/// change per contract holding a position the beat may move (its
+/// conflict's, and a threat's parent's) and one `[opposition]` notice per
+/// such player contract.
+const DueTally = struct { steps: usize = 0, resolutions: usize = 0, beats: usize = 0, notices: usize = 0, changes: usize = 0 };
 
 fn dueTally(gs: *const GameState, today: u32) error{CorruptSave}!DueTally {
     var t: DueTally = .{};
     for (gs.conflicts.values()) |*c| {
         if (c.outcome != null or c.family == .standing) continue;
         const o = conflict.offense(c) orelse return error.CorruptSave;
-        const discovery = c.discovery_day == today;
-        const moves = o.strike_day == today or o.expires_day == today;
-        if (!discovery and !moves) continue;
+        const kind = dueKindOn(c, o, today) orelse continue;
         t.steps += 1;
-        t.resolutions += @intFromBool(o.expires_day == today);
+        t.resolutions += @intFromBool(kind == .resolution);
+        if (kind == .beat) {
+            t.beats += 1;
+            for (gs.contracts.values()) |*held| {
+                const parent = c.parent_conflict != .none and holdsPositionIn(gs, held, c.parent_conflict, false);
+                if (!holdsPositionIn(gs, held, c.id, false) and !parent) continue;
+                t.changes += 1;
+                t.notices += @intFromBool(gs.contractOwnedByPlayer(held));
+            }
+            continue;
+        }
         if (c.parent_conflict == .none) continue;
         for (gs.contracts.values()) |*held| {
-            if (discovery and holdsNeed(gs, held, c.parent_conflict, true)) t.notices += 1;
-            if (!discovery and holdsNeed(gs, held, c.parent_conflict, false)) t.changes += 1;
+            if (kind == .discovery and holdsPositionIn(gs, held, c.parent_conflict, true)) t.notices += 1;
+            if (kind != .discovery and holdsPositionIn(gs, held, c.parent_conflict, false)) t.changes += 1;
         }
     }
     return t;
@@ -838,7 +908,7 @@ fn prepareThreatStep(gs: *GameState, ta: std.mem.Allocator, child: *const Confli
         .discovery => {
             const text = try threatNoticeText(ta, gs, child, today);
             for (gs.contracts.values()) |*held| {
-                if (!holdsNeed(gs, held, child.parent_conflict, true)) continue;
+                if (!holdsPositionIn(gs, held, child.parent_conflict, true)) continue;
                 notices.appendAssumeCapacity(try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[threat] {s}", .{text}));
             }
         },
@@ -848,11 +918,86 @@ fn prepareThreatStep(gs: *GameState, ta: std.mem.Allocator, child: *const Confli
                 break :blk .{ .enemy_key = t.enemy_key, .force = t.force };
             } else .{ .enemy_key = personage.catch_all_faction_key, .force = null };
             for (gs.contracts.values(), 0..) |*held, index| {
-                if (!holdsNeed(gs, held, child.parent_conflict, false)) continue;
+                if (!holdsPositionIn(gs, held, child.parent_conflict, false)) continue;
                 changes.appendAssumeCapacity(.{ .index = index, .to = to, .clear_schedule = kind == .resolution, .prior = .of(held) });
             }
         },
+        // A beat's holders, its parent's included, follow it in `prepareBeat`.
+        .beat => {},
     }
+}
+
+/// Prepare the beat due today on offensive conflict `c` (§K "One event
+/// architecture"; decisions B3, B5), drawing on `r` (a copy of
+/// `.politics`): one draw picks a `political_events.zon` `beats` row among
+/// those `conflict.beatApplicable` to `c`, by weight; one draws the gap to
+/// the next beat (`beat_gap_days_min..beat_gap_days_max`,
+/// `conflict.nextBeatDay` from today). Its sentence is the row's, rendered
+/// by `templateText`. Every contract of any outfit holding a position
+/// (`Contract.holdsPosition`) of `c`, or of a threat's parent need, whose
+/// `positionOpposition` the beat changes gets that change appended to
+/// `changes`; each such player contract also gets one `.contract` line
+/// tagged with it and its company, "[opposition] <world>: <sentence>",
+/// appended to `notices`. A contract whose opposition does not change gets
+/// nothing. Returns the prepared beat, its record's key and text in the
+/// campaign arena, and its sentence in `ta`; changes nothing else.
+/// `CorruptSave` for a broken reference, a conflict with no applicable row,
+/// or a beat count that cannot hold one more.
+fn prepareBeat(gs: *GameState, ta: std.mem.Allocator, c: *const Conflict, r: std.Random, notices: *std.ArrayListUnmanaged(state_mod.LogEntry), changes: *std.ArrayListUnmanaged(OppositionChange)) error{ OutOfMemory, CorruptSave }!struct { beat: PreparedBeat, sentence: []const u8 } {
+    const pol = tuning.politics;
+    const today = gs.clock.day_index;
+    const o = conflict.offense(c) orelse return error.CorruptSave;
+    var total: u64 = 0;
+    for (political_event.table.beats) |*row| {
+        if (conflict.beatApplicable(c, row.effect, row.side)) total += row.weight;
+    }
+    if (total == 0) return error.CorruptSave;
+    var pick = r.uintLessThan(u64, total);
+    const row = for (political_event.table.beats) |*row| {
+        if (!conflict.beatApplicable(c, row.effect, row.side)) continue;
+        if (pick < row.weight) break row;
+        pick -= row.weight;
+    } else unreachable;
+    const gap = r.intRangeAtMost(u32, pol.beat_gap_days_min, pol.beat_gap_days_max);
+    var after = c.*;
+    conflict.applyBeat(&after, row.effect, row.side);
+    after.next_beat_day = conflict.nextBeatDay(today, gap, o.expires_day);
+    var seq: u64 = 1;
+    for (gs.conflict_beats.items) |*b| seq += @intFromBool(b.conflict == c.id);
+    if (seq > std.math.maxInt(u32)) return error.CorruptSave;
+    const sentence = try templateText(ta, gs, c, row.sentence);
+    const world = (planet.find(c.planet_key) orelse return error.CorruptSave).name;
+    const parent: ?*const Conflict = if (c.parent_conflict == .none) null else gs.conflicts.getPtr(c.parent_conflict) orelse return error.CorruptSave;
+    for (gs.contracts.values(), 0..) |*held, index| {
+        var before: Opposition = undefined;
+        var to: Opposition = undefined;
+        if (holdsPositionIn(gs, held, c.id, false)) {
+            before = try oppositionOf(c, null, held.side, today);
+            to = try oppositionOf(&after, null, held.side, today);
+        } else if (parent != null and holdsPositionIn(gs, held, parent.?.id, false)) {
+            before = try oppositionOf(parent.?, c, held.side, today);
+            to = try oppositionOf(parent.?, &after, held.side, today);
+        } else continue;
+        if (std.mem.eql(u8, before.enemy_key, to.enemy_key) and std.meta.eql(before.force, to.force)) continue;
+        changes.appendAssumeCapacity(.{ .index = index, .to = to, .clear_schedule = false, .prior = .of(held) });
+        if (gs.contractOwnedByPlayer(held)) notices.appendAssumeCapacity(try gs.prepareLog(.contract, .{ .company = held.assigned_company, .contract = held.id }, "[opposition] {s}: {s}", .{ world, sentence }));
+    }
+    const alloc = gs.allocator();
+    return .{ .sentence = sentence, .beat = .{
+        .local_force = after.local_force,
+        .strike_force = after.strike_force.?,
+        .next_beat_day = after.next_beat_day,
+        .prior_local_force = c.local_force,
+        .prior_strike_force = o.strike_force,
+        .prior_next_beat_day = c.next_beat_day,
+        .record = .{
+            .conflict = c.id,
+            .seq = @intCast(seq),
+            .day = today,
+            .template_key = try alloc.dupe(u8, row.key),
+            .text = try alloc.dupe(u8, sentence),
+        },
+    } };
 }
 
 /// The aggressor's chance to win offensive conflict `c` as it stands on
@@ -871,21 +1016,26 @@ pub fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Co
 }
 
 /// Prepare today's due transitions (§K step 2), by (day, `ConflictId`):
-/// every unresolved conflict whose `discovery_day`, `strike_day` or
-/// `expires_day` is today, in id order. At `expires_day` the conflict
-/// resolves NPC-only (§C resolution; decision E4): one `.politics` draw
-/// below its chance (`resolutionChanceBp`, the companies on station on
-/// each side counted) is the aggressor's win, and the world moves by
-/// `world_state.conflictWorldDelta` (one `[world]` line).
+/// every unresolved conflict whose `discovery_day`, `strike_day`,
+/// `expires_day` or `next_beat_day` is today (`dueKindOn`), in id order. At
+/// `expires_day` the conflict resolves NPC-only (§C resolution; decision
+/// E4): one `.politics` draw below its chance (`resolutionChanceBp`, the
+/// companies on station on each side counted) is the aggressor's win, and
+/// the world moves by `world_state.conflictWorldDelta` (one `[world]`
+/// line). On `next_beat_day` a beat happens (`prepareBeat`; decisions
+/// B2-B5): two `.politics` draws, its forces and schedule change, the held
+/// positions it moves follow it, and its record takes the conflict's next
+/// sequence, records appended in step order. No beat reads player state,
+/// presence or visibility.
 /// Each step that a presence hears (`news.newsReach`, at the day's start)
 /// is news (§K "News"; decision G1): one `[politics]` line and one news
 /// item, both carrying the step's sentence, the items taking the next
 /// `NewsId`s in step order. A step no presence hears logs no `[politics]`
 /// line and makes no item; it still happens. Reach draws nothing. A
 /// threat's step also prepares its notices or contract changes
-/// (`prepareThreatStep`). Changes nothing but log, news, world-state and
-/// arena room. `CorruptSave` for a broken reference, or a news counter
-/// that is 0 or cannot hold the new ids.
+/// (`prepareThreatStep`). Changes nothing but log, news, beat-record,
+/// world-state and arena room. `CorruptSave` for a broken reference, or a
+/// news counter that is 0 or cannot hold the new ids.
 fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     const today = gs.clock.day_index;
     if (gs.next_news_id == 0) return error.CorruptSave;
@@ -900,6 +1050,7 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     try gs.reserveLog(count + tally.resolutions + tally.notices);
     try gs.world_states.ensureUnusedCapacity(gs.allocator(), tally.resolutions);
     try gs.news_items.ensureUnusedCapacity(gs.allocator(), count);
+    try gs.conflict_beats.ensureUnusedCapacity(gs.allocator(), tally.beats);
     var text = std.heap.ArenaAllocator.init(gs.scratch());
     defer text.deinit();
     const ta = text.allocator();
@@ -911,34 +1062,31 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     for (gs.conflicts.values(), 0..) |*c, index| {
         if (c.outcome != null or c.family == .standing) continue;
         const o = conflict.offense(c) orelse return error.CorruptSave;
+        const kind = dueKindOn(c, o, today) orelse continue;
         const world = (planet.find(c.planet_key) orelse return error.CorruptSave).name;
         const aggressor = (faction.find(o.aggressor.faction_key) orelse return error.CorruptSave).name;
         const defender = (faction.find(c.defender.faction_key) orelse return error.CorruptSave).name;
-        var step: DueStep = undefined;
-        var sentence: []const u8 = undefined;
-        if (c.discovery_day == today) {
-            step = .{ .index = index, .kind = .discovery, .log = null, .news = null };
-            sentence = try std.fmt.allocPrint(ta, "{s} learns of a threat to {s}: {s}", .{ defender, world, try causeText(ta, gs, c) });
-        } else if (o.strike_day == today) {
-            step = .{ .index = index, .kind = .strike, .log = null, .news = null };
-            sentence = try std.fmt.allocPrint(ta, "fighting begins on {s}: {s} against {s}", .{ world, aggressor, defender });
-        } else if (o.expires_day == today) {
-            const row = political_event.find(c.template_key) orelse return error.CorruptSave;
-            const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o, today);
-            const outcome: conflict.Outcome = if (won) .aggressor_won else .defender_held;
-            step = .{
-                .index = index,
-                .kind = .resolution,
-                .log = null,
-                .news = null,
-                .outcome = outcome,
-                .world = try world_state.prepareWorldAdjust(gs, c.planet_key, world_state.conflictWorldDelta(outcome), row.name),
-            };
-            sentence = if (won)
-                try std.fmt.allocPrint(ta, "{s} takes {s} from {s}", .{ aggressor, world, defender })
-            else
-                try std.fmt.allocPrint(ta, "{s} holds {s} against {s}", .{ defender, world, aggressor });
-        } else continue;
+        var step: DueStep = .{ .index = index, .kind = kind, .log = null, .news = null };
+        const from = notices.items.len;
+        const sentence: []const u8 = switch (kind) {
+            .discovery => try std.fmt.allocPrint(ta, "{s} learns of a threat to {s}: {s}", .{ defender, world, try causeText(ta, gs, c) }),
+            .strike => try std.fmt.allocPrint(ta, "fighting begins on {s}: {s} against {s}", .{ world, aggressor, defender }),
+            .resolution => blk: {
+                const row = political_event.find(c.template_key) orelse return error.CorruptSave;
+                const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o, today);
+                step.outcome = if (won) .aggressor_won else .defender_held;
+                step.world = try world_state.prepareWorldAdjust(gs, c.planet_key, world_state.conflictWorldDelta(step.outcome), row.name);
+                break :blk if (won)
+                    try std.fmt.allocPrint(ta, "{s} takes {s} from {s}", .{ aggressor, world, defender })
+                else
+                    try std.fmt.allocPrint(ta, "{s} holds {s} against {s}", .{ defender, world, aggressor });
+            },
+            .beat => blk: {
+                const prepared = try prepareBeat(gs, ta, c, r, &notices, &changes);
+                step.beat = prepared.beat;
+                break :blk prepared.sentence;
+            },
+        };
         if (try news.newsReach(gs, c.planet_key)) |reach| {
             const id = @as(u64, gs.next_news_id) + news_count;
             if (id >= std.math.maxInt(u32)) return error.CorruptSave;
@@ -950,27 +1098,26 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
                 .reach_from = reach.from,
                 .reach_from_planet_key = try gs.allocator().dupe(u8, reach.from_planet_key),
                 .text = try gs.allocator().dupe(u8, sentence),
+                .beat = if (step.beat) |b| b.record.seq else null,
             };
             news_count += 1;
         }
-        if (c.parent_conflict != .none) {
-            const from = notices.items.len;
-            try prepareThreatStep(gs, ta, c, step.kind, &notices, &changes);
-            step.notices = notices.items[from..];
-        }
+        if (c.parent_conflict != .none) try prepareThreatStep(gs, ta, c, step.kind, &notices, &changes);
+        step.notices = notices.items[from..];
         steps[at] = step;
         at += 1;
     }
-    std.debug.assert(at == count and notices.items.len == tally.notices and changes.items.len == tally.changes);
+    std.debug.assert(at == count and notices.items.len <= tally.notices and changes.items.len <= tally.changes);
     return .{
         .steps = steps,
-        .notices = notices.items,
-        .changes = changes.items,
+        .notices = notices,
+        .changes = changes,
         .politics = rng.prngs[@intFromEnum(rng_mod.Stream.politics)],
         .prior_politics = gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)],
         .log_len = gs.event_log.items.len,
         .news_count = news_count,
         .prior_next_news_id = gs.next_news_id,
+        .beat_count = tally.beats,
     };
 }
 
@@ -985,11 +1132,18 @@ fn commitDue(gs: *GameState, due: *PreparedDue) void {
             s.prior_world = gs.world_states.get(c.planet_key);
             world_state.commitWorldAdjust(gs, s.world);
         }
+        if (s.beat) |b| {
+            const c = &gs.conflicts.values()[s.index];
+            c.local_force = b.local_force;
+            c.strike_force = b.strike_force;
+            c.next_beat_day = b.next_beat_day;
+            gs.conflict_beats.appendAssumeCapacity(b.record);
+        }
         if (s.log) |entry| gs.commitLog(entry);
         for (s.notices) |entry| gs.commitLog(entry);
         if (s.news) |item| gs.news_items.putAssumeCapacity(item.id, item);
     }
-    for (due.changes) |change| {
+    for (due.changes.items) |change| {
         const c = &gs.contracts.values()[change.index];
         c.setOpposition(change.to.enemy_key, change.to.force);
         if (change.clear_schedule) {
@@ -1001,20 +1155,29 @@ fn commitDue(gs: *GameState, due: *PreparedDue) void {
     gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = due.politics;
 }
 
-/// Undo a `commitDue` (rule 12's rollback guard): the threats' contract
-/// changes (last first), the outcomes, each world's prior state (a row the
-/// commit added is removed again, last first), the news items and their
-/// counter, the log and the `.politics` stream.
+/// Undo a `commitDue` (rule 12's rollback guard): the threats' and beats'
+/// contract changes (last first), the beats' forces and schedules and their
+/// records, the outcomes, each world's prior state (a row the commit added
+/// is removed again, last first), the news items and their counter, the log
+/// and the `.politics` stream.
 fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
-    var k = due.changes.len;
+    const changes = due.changes.items;
+    var k = changes.len;
     while (k > 0) {
         k -= 1;
-        due.changes[k].prior.restore(&gs.contracts.values()[due.changes[k].index]);
+        changes[k].prior.restore(&gs.contracts.values()[changes[k].index]);
     }
+    for (0..due.beat_count) |_| _ = gs.conflict_beats.pop().?;
     var i = due.steps.len;
     while (i > 0) {
         i -= 1;
         const s = &due.steps[i];
+        if (s.beat) |b| {
+            const c = &gs.conflicts.values()[s.index];
+            c.local_force = b.prior_local_force;
+            c.strike_force = b.prior_strike_force;
+            c.next_beat_day = b.prior_next_beat_day;
+        }
         if (s.kind != .resolution) continue;
         const c = &gs.conflicts.values()[s.index];
         if (s.prior_world) |prior| {
@@ -1034,7 +1197,9 @@ fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
 /// The markets-phase political step (§K "Progression is independent of the
 /// player"): today's due transitions (`prepareDue`), then on the 1st of
 /// the month the standing needs (`maintainStanding`), `runSchemes` and the
-/// threats to garrisoned and trained worlds (`threatEmerges`). The merc
+/// threats to garrisoned and trained worlds (`threatEmerges`). A beat
+/// changes held contracts' opposition, never what makes a standing need
+/// stand down or draw a threat. The merc
 /// companies' hires and movements follow it in the same phase
 /// (`merc_contracts.runDaily`). Progression reads no player state,
 /// presence or visibility but the contracts a standing need backs, which
@@ -1226,20 +1391,28 @@ fn rollbackStanding(gs: *GameState, change: *const StandingChange) void {
 
 pub const CauseError = error{ CorruptSave, OutOfMemory };
 
-/// A conflict's cause sentence (rule 28: the one cause formatter): its
-/// template's `cause` with `{instigator}` and `{target}` as each
-/// personage's name and title ("Katrina Steiner (Archon of the Lyran
-/// Commonwealth)"), `{world}` as the world's name and `{aggressor}` and
-/// `{defender}` as the sides' faction names. The target is the defender's
-/// personage; on a standing conflict that is the ruler who instigated it.
-/// Plain text, not escaped and not stored; `alloc` owns it. `CorruptSave`
-/// when the template, a personage, its title, the world or a faction does
-/// not resolve, or `{aggressor}` names a standing conflict's missing side.
+/// A conflict's cause sentence: its template's `cause` rendered by
+/// `templateText`. Plain text, not escaped and not stored; `alloc` owns it.
+/// `CorruptSave` when the template does not resolve, or as `templateText`.
 pub fn causeText(alloc: std.mem.Allocator, gs: *const GameState, c: *const Conflict) CauseError![]const u8 {
     const row = political_event.find(c.template_key) orelse return error.CorruptSave;
+    return templateText(alloc, gs, c, row.cause);
+}
+
+/// A political template sentence about conflict `c`, a cause or a beat's
+/// (rule 28: the one template-sentence formatter): `template` with
+/// `{instigator}` and `{target}` as each personage's name and title
+/// ("Katrina Steiner (Archon of the Lyran Commonwealth)"), `{world}` as the
+/// world's name and `{aggressor}` and `{defender}` as the sides' faction
+/// names. The target is the defender's personage; on a standing conflict
+/// that is the ruler who instigated it. Plain text, not escaped and not
+/// stored; `alloc` owns it. `CorruptSave` when the template holds an
+/// unknown placeholder, a personage, its title, the world or a faction does
+/// not resolve, or `{aggressor}` names a standing conflict's missing side.
+pub fn templateText(alloc: std.mem.Allocator, gs: *const GameState, c: *const Conflict, template: []const u8) CauseError![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
-    var parts = political_event.CauseParts.init(row.cause);
+    var parts = political_event.CauseParts.init(template);
     while (parts.next() catch return error.CorruptSave) |part| switch (part) {
         .text => |t| try out.appendSlice(alloc, t),
         .placeholder => |ph| switch (ph) {
@@ -1326,9 +1499,10 @@ fn appendPersonage(alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(u8), g
 /// conflict is refused for a template other than an `opening` row, a
 /// missing aggressor-side part (`conflict.offense`), or a `stood_down`
 /// outcome; a threat to a standing need also for the shape
-/// `validateThreat` refuses. Then every offer's and contract's backer
-/// (`validateBacker`), and every contract holding a standing need's
-/// position whose opposition is not `positionOpposition` today
+/// `validateThreat` refuses. Then the beat schedules and records
+/// (`validateBeats`), every offer's and contract's backer
+/// (`validateBacker`), and every contract holding a position whose
+/// opposition is not `positionOpposition` today
 /// (`validateHeldOpposition`).
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     const pol = tuning.politics;
@@ -1356,6 +1530,7 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         }
         if (c.parent_conflict != .none) try validateThreat(gs, c, row);
     }
+    try validateBeats(gs);
     // Every outfit's contracts: integrity validation sees every owner.
     for (gs.contracts.values()) |*c| {
         try validateBacker(gs, c, .contract);
@@ -1379,15 +1554,60 @@ fn validateThreat(gs: *const GameState, c: *const Conflict, row: *const Row) err
     if (!political_event.quietThreat(row)) return error.CorruptSave;
 }
 
-/// A contract holding a standing need's position (`Contract.holdsPosition`)
-/// faces what `positionOpposition` gives it today (decision Q5; rule 47):
-/// its enemy faction and the four opposing-force fields, so a threat's
-/// strike and resolution can never be half applied. Every other contract,
-/// and one with no backer, passes.
+/// A loaded campaign's beat schedules and records keep every invariant
+/// `plan` and the beat step keep (rule 47; decisions B2, B3, B7).
+/// `CorruptSave` for: a `next_beat_day` on a standing or resolved conflict,
+/// or on an unresolved offensive one not strictly between its strike and
+/// its resolution, at or before today, or not `beat_gap_days_min` to
+/// `beat_gap_days_max` days after the later of its strike and its last
+/// beat; a record whose conflict is not loaded or not offensive, whose
+/// template is not a `beats` row, whose sequence is not one more than its
+/// conflict's record before it (from 1), whose day is not strictly between
+/// its conflict's strike and resolution or is after today, whose gap from
+/// its conflict's record before it (or the strike) is outside the tuned
+/// range, that is not after the record before it in (day, `ConflictId`)
+/// order, or whose text is empty or not UTF-8.
+fn validateBeats(gs: *const GameState) error{CorruptSave}!void {
+    const pol = tuning.politics;
+    const today = gs.clock.day_index;
+    const beats = gs.conflict_beats.items;
+    for (beats, 0..) |*b, i| {
+        const c = gs.conflicts.getPtr(b.conflict) orelse return error.CorruptSave;
+        const o = conflict.offense(c) orelse return error.CorruptSave;
+        if (political_event.findBeat(b.template_key) == null) return error.CorruptSave;
+        if (b.text.len == 0 or !std.unicode.utf8ValidateSlice(b.text)) return error.CorruptSave;
+        if (!(o.strike_day < b.day and b.day < o.expires_day) or b.day > today) return error.CorruptSave;
+        if (i > 0) {
+            const prev = &beats[i - 1];
+            const after = b.day > prev.day or (b.day == prev.day and @intFromEnum(b.conflict) > @intFromEnum(prev.conflict));
+            if (!after) return error.CorruptSave;
+        }
+        const earlier = conflict.latestBeat(beats[0..i], b.conflict);
+        const want_seq: u64 = if (earlier) |e| @as(u64, e.seq) + 1 else 1;
+        if (b.seq != want_seq) return error.CorruptSave;
+        const gap = b.day - (if (earlier) |e| e.day else o.strike_day);
+        if (gap < pol.beat_gap_days_min or gap > pol.beat_gap_days_max) return error.CorruptSave;
+    }
+    for (gs.conflicts.values()) |*c| {
+        const next = c.next_beat_day orelse continue;
+        const o = conflict.offense(c) orelse return error.CorruptSave;
+        if (c.outcome != null or next <= today) return error.CorruptSave;
+        if (!(o.strike_day < next and next < o.expires_day)) return error.CorruptSave;
+        const from = if (conflict.latestBeat(beats, c.id)) |last| @max(last.day, o.strike_day) else o.strike_day;
+        if (next <= from) return error.CorruptSave;
+        const gap = next - from;
+        if (gap < pol.beat_gap_days_min or gap > pol.beat_gap_days_max) return error.CorruptSave;
+    }
+}
+
+/// A contract holding a position (`Contract.holdsPosition`) of a standing
+/// need or an offensive conflict faces what `positionOpposition` gives it
+/// today (decisions Q5, B5; rule 47): its enemy faction and the four
+/// opposing-force fields, so a threat's strike and resolution, and a beat,
+/// can never be half applied. Every other contract, and one with no
+/// backer, passes.
 fn validateHeldOpposition(gs: *const GameState, c: *const contract_mod.Contract) error{CorruptSave}!void {
-    if (!c.holdsPosition()) return;
-    const backer = gs.conflicts.getPtr(c.conflict_id) orelse return;
-    if (backer.family != .standing) return;
+    if (!c.holdsPosition() or c.conflict_id == .none) return;
     const want = try positionOpposition(gs, c.conflict_id, c.side, gs.clock.day_index);
     var expected = c.*;
     expected.setOpposition(want.enemy_key, want.force);
@@ -2034,7 +2254,7 @@ test "a conflict a presence hears is news on its discovery, strike and resolutio
         try std.testing.expectEqual(id, item.conflict);
         try std.testing.expectEqual(news_dom.PresenceKind.hq, item.reach_from);
         try std.testing.expectEqualStrings("skye", item.reach_from_planet_key);
-        try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, &gs.conflicts.get(id).?));
+        try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, &gs.conflicts.get(id).?, gs.conflict_beats.items));
         try std.testing.expectEqual(severities[at], news_dom.severity(item.kind));
         // The item's text is the sentence its log line carries.
         const entry = &gs.event_log.items[gs.event_log.items.len - 1];
@@ -2085,7 +2305,8 @@ test "a conflict no presence hears still resolves on its day, moves its world an
 
 test "two campaigns on one seed with their HQs on different worlds hold the same political world and the same merc company hires and movements, and their news differs" {
     // Rule 71 and §K "Progression is independent of the player": presence
-    // decides only who hears. The merc companies' hires and movements
+    // decides only who hears, beats included (decision B7). The merc
+    // companies' hires and movements
     // follow the political world in the same phase
     // (`merc_contracts.runDaily`) and read no player presence either.
     var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
@@ -2142,7 +2363,8 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     const kinds = hireKindsForTest(&a);
     try std.testing.expect(kinds.defence > 0);
     try std.testing.expect(kinds.escalation > 0);
-    inline for (.{ "personages", "conflicts", "world_states" }) |field| {
+    try std.testing.expect(a.conflict_beats.items.len > 0);
+    inline for (.{ "personages", "conflicts", "conflict_beats", "world_states" }) |field| {
         var ha = std.hash.Wyhash.init(0);
         var hb = std.hash.Wyhash.init(0);
         digest.update(&ha, @field(a, field));
@@ -2244,7 +2466,8 @@ test "a campaign whose player holds an accepted, unfought position in a conflict
     for (a.contracts.values()) |*c| held_hires += @intFromBool(c.conflict_id == held.? and !a.contractOwnedByPlayer(c));
     try std.testing.expect(held_hires > 0);
     try std.testing.expectEqual(npcHiresHashForTest(&a), npcHiresHashForTest(&b));
-    inline for (.{ "personages", "conflicts", "world_states" }) |field| {
+    try std.testing.expect(a.conflict_beats.items.len > 0);
+    inline for (.{ "personages", "conflicts", "conflict_beats", "world_states" }) |field| {
         var ha = std.hash.Wyhash.init(0);
         var hb = std.hash.Wyhash.init(0);
         digest.update(&ha, @field(a, field));
@@ -2638,7 +2861,7 @@ test "the loader admits an escalation station day on another outfit's contract w
     const player = try gs.createForce("Player Co", .company, .none);
     const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
     gs.next_contract_id += 1;
-    const hire: contract_mod.Contract = .{
+    var hire: contract_mod.Contract = .{
         .id = cid,
         .kind = .recon_raid,
         .employer_key = k.aggressor.?.faction_key,
@@ -2654,6 +2877,8 @@ test "the loader admits an escalation station day on another outfit's contract w
         .on_station_by = k.expires_day,
         .close_day = k.expires_day.? - 15,
     };
+    // A hire faces its side's opposition (`positionOpposition`).
+    hire.setOpposition(k.defender.faction_key, k.local_force);
     try gs.contracts.put(gs.allocator(), cid, hire);
     try std.testing.expect(!gs.contractOwnedByPlayer(gs.contracts.getPtr(cid).?));
     try validate(&gs);
@@ -2701,6 +2926,9 @@ pub const ThreatenedForTest = struct {
     child: types.ConflictId,
     contract: types.ContractId,
     company: types.ForceId,
+    /// The beat schedule `threatEmerges` drew for the threat, before the
+    /// helper cleared it.
+    drawn_next_beat_day: ?u32,
 };
 
 /// Whether a threat may choose conflict `id` today: a standing need whose
@@ -2721,8 +2949,10 @@ pub fn threatenableForTest(gs: *const GameState, id: types.ConflictId) !bool {
 /// world has a threat candidate (`threatenableForTest`), priced by
 /// `contract_market.positionTerms` on a generator of its own, arrived on it
 /// today (`contract_control.arrive`), and whose `.politics` stream is set so
-/// that `threatEmerges` draws a threat against it today. Returns the
-/// garrison under threat. Tests only.
+/// that `threatEmerges` draws a threat against it today. The threat has no
+/// beat schedule (as a conflict schema v93 held), so a test may step
+/// straight to any of its days. Returns the garrison under threat. Tests
+/// only.
 pub fn threatenedGarrisonForTest(gs: *GameState) !ThreatenedForTest {
     std.debug.assert(@import("builtin").is_test);
     const contract_market = @import("contract_market.zig");
@@ -2761,7 +2991,10 @@ pub fn threatenedGarrisonForTest(gs: *GameState) !ThreatenedForTest {
     gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(tuning.politics.quiet_threat_chance_bp, true), .politics);
     const threats = try threatEmerges(gs);
     if (threats.len != 1) return error.TestNoThreat;
-    return .{ .need = need.id, .child = threats.ids[0], .contract = offer.id, .company = company };
+    const child = gs.conflicts.getPtr(threats.ids[0]).?;
+    const drawn = child.next_beat_day;
+    child.next_beat_day = null;
+    return .{ .need = need.id, .child = threats.ids[0], .contract = offer.id, .company = company, .drawn_next_beat_day = drawn };
 }
 
 /// A standing need's position held on station by a new player company: a
@@ -3402,6 +3635,526 @@ test "a fixed-seed garrison held 24 months draws threats only against its own ne
     // candidate rules).
     try std.testing.expect(threatenable > 0 and threatenable < needs);
     try validate(&gs);
+}
+
+// ---- Scheduled beats ----
+
+/// A campaign holding one conflict on Skye of even forces, two regular
+/// lances of 1 000 BV a side (`skyeConflictForTest`, its seat HQ on Skye),
+/// whose first beat is due `beat_gap_days_min` days after its strike, the
+/// next gap then falling past its resolution. Tests only.
+fn beatWarForTest(gs: *GameState) !types.ConflictId {
+    const id = try skyeConflictForTest(gs, 1_000, 1_000);
+    const c = gs.conflicts.getPtr(id).?;
+    c.next_beat_day = c.strike_day.? + tuning.politics.beat_gap_days_min;
+    return id;
+}
+
+/// A founded campaign whose conflict on Skye (`beatWarForTest`) has had its
+/// one beat, heard by the seat HQ on Skye, the days to it played by the
+/// advance command: a beat record of the conflict and its beat news item.
+/// Returns the conflict's id. Tests only.
+pub fn beatenWarForTest(gs: *GameState) !types.ConflictId {
+    std.debug.assert(@import("builtin").is_test);
+    const id = try beatWarForTest(gs);
+    const day = gs.conflicts.get(id).?.next_beat_day.?;
+    while (gs.clock.day_index < day) {
+        try @import("tick.zig").clearHolds(gs);
+        _ = try commands.execute(gs, .advance_day);
+    }
+    if (conflict.latestBeat(gs.conflict_beats.items, id) == null) return error.TestNoBeat;
+    return id;
+}
+
+/// A position on `side` of conflict `id` held by a new player company,
+/// `status` since today, facing its side's opposition today
+/// (`positionOpposition`) as an accepted position does. Tests only.
+fn heldPositionForTest(gs: *GameState, id: types.ConflictId, side: contract_mod.ConflictSide, status: contract_mod.ContractStatus) !types.ContractId {
+    const k = gs.conflicts.get(id).?;
+    const company = try gs.createForce("Held Co", .company, .none);
+    const cid: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    try gs.contracts.put(gs.allocator(), cid, .{
+        .id = cid,
+        .kind = .recon_raid,
+        .employer_key = conflict.sideFaction(&k, side).?,
+        .enemy_key = conflict.sideFaction(&k, side.other()).?,
+        .planet_key = k.planet_key,
+        .terms = .{ .length_months = 6, .base_pay_month = 100_000 },
+        .status = status,
+        .assigned_company = company,
+        .start_day = if (status == .active) gs.clock.day_index else null,
+        .conflict_id = id,
+        .side = side,
+        .on_station_by = conflict.onStationBy(&k),
+        .close_day = conflict.onStationBy(&k),
+    });
+    const opposition = try positionOpposition(gs, id, side, gs.clock.day_index);
+    gs.contracts.getPtr(cid).?.setOpposition(opposition.enemy_key, opposition.force);
+    return cid;
+}
+
+/// Set `.politics` to the first fresh stream from seed 1 on which the beat
+/// due on `day` applies a row `wanted` accepts, tried on copies of `gs`.
+/// Tests only.
+fn beatSeedForTest(gs: *GameState, day: u32, wanted: *const fn (*const political_event.BeatRow) bool) !void {
+    var seed: u64 = 1;
+    while (seed < 1_000) : (seed += 1) {
+        var probe = try campaign_backup.take(gs);
+        defer campaign_backup.discard(&probe);
+        probe.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+        const beats = probe.conflict_beats.items.len;
+        try advanceOnForTest(&probe, day);
+        if (probe.conflict_beats.items.len != beats + 1) return error.TestNoBeat;
+        if (!wanted(political_event.findBeat(probe.conflict_beats.items[beats].template_key).?)) continue;
+        gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(seed, .politics);
+        return;
+    }
+    return error.TestNoBeatSeed;
+}
+
+fn isDefectForTest(row: *const political_event.BeatRow) bool {
+    return row.effect == .defect;
+}
+
+/// Whether a beat of `row` changes the aggressor's strike force.
+fn movesStrikeForTest(row: *const political_event.BeatRow) bool {
+    return row.side == .aggressor or row.effect == .defect;
+}
+
+test "a conflict runSchemes opens schedules its first beat a drawn gap after its strike and before its resolution, and a standing need none" {
+    // Decision B2; `conflict.nextBeatDay` owns the boundary.
+    const pol = tuning.politics;
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94001 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    for (gs.conflicts.values()) |*c| try std.testing.expectEqual(@as(?u32, null), c.next_beat_day);
+    toMonthStartForTest(&gs);
+    try advanceWorld(&gs);
+    var scheduled: usize = 0;
+    for (gs.conflicts.values()) |*c| {
+        const o = conflict.offense(c) orelse {
+            try std.testing.expectEqual(@as(?u32, null), c.next_beat_day);
+            continue;
+        };
+        if (c.next_beat_day) |day| {
+            try std.testing.expect(day - o.strike_day >= pol.beat_gap_days_min and day - o.strike_day <= pol.beat_gap_days_max);
+            try std.testing.expect(day < o.expires_day);
+            scheduled += 1;
+        } else try std.testing.expect(o.strike_day + pol.beat_gap_days_max >= o.expires_day);
+    }
+    try std.testing.expect(scheduled > 0);
+    try validate(&gs);
+}
+
+test "a beat changes its side's force by its row's effect, keeps quality, BV and tons, and the resolution chance and the losing side read the forces it leaves" {
+    // Decisions B3, H3: even forces, so every beat turns the losing side.
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94002 });
+    defer gs.deinit();
+    const id = try beatWarForTest(&gs);
+    const before = gs.conflicts.get(id).?;
+    try std.testing.expectEqual(@as(?contract_mod.ConflictSide, null), conflict.losingSide(try resolutionChanceBp(&gs, a, &before, conflict.offense(&before).?, before.strike_day.?)));
+    try advanceOnForTest(&gs, before.next_beat_day.?);
+    try std.testing.expectEqual(@as(usize, 1), gs.conflict_beats.items.len);
+    const b = gs.conflict_beats.items[0];
+    try std.testing.expectEqual(id, b.conflict);
+    try std.testing.expectEqual(@as(u32, 1), b.seq);
+    try std.testing.expectEqual(before.next_beat_day.?, b.day);
+    const row = political_event.findBeat(b.template_key).?;
+    var want = before;
+    conflict.applyBeat(&want, row.effect, row.side);
+    const after = gs.conflicts.get(id).?;
+    try std.testing.expectEqual(want.local_force, after.local_force);
+    try std.testing.expectEqual(want.strike_force.?, after.strike_force.?);
+    // The next gap falls at or past the resolution.
+    try std.testing.expectEqual(@as(?u32, null), after.next_beat_day);
+    const chance = try resolutionChanceBp(&gs, a, &after, conflict.offense(&after).?, gs.clock.day_index);
+    try std.testing.expectEqual(conflict.aggressorWinChanceBp(after.strike_force.?, after.local_force, 0, 0), chance);
+    const aggressor_up = (row.side == .aggressor) == (row.effect == .reinforce);
+    try std.testing.expectEqual(@as(?contract_mod.ConflictSide, if (aggressor_up) .defender else .aggressor), conflict.losingSide(chance));
+    try std.testing.expectEqualStrings(try templateText(a, &gs, &before, row.sentence), b.text);
+    try validate(&gs);
+}
+
+/// Two conflicts of even forces, the lower id on `lower_world` and the
+/// higher on the other of Skye and Tharkad, each heard by an HQ on its
+/// world, with beats due `lower_offset` and `higher_offset` days after
+/// their strike, run through both beat days on `.politics` seeded
+/// `politics_seed`. Returns their ids in id order. Tests only.
+fn twoBeatsForTest(gs: *GameState, lower_world: []const u8, lower_offset: u32, higher_offset: u32, politics_seed: u64) ![2]types.ConflictId {
+    const lower = try beatWarForTest(gs);
+    const k = gs.conflicts.getPtr(lower).?;
+    k.planet_key = lower_world;
+    k.next_beat_day = k.strike_day.? + lower_offset;
+    var higher = k.*;
+    higher.id = @enumFromInt(gs.next_conflict_id);
+    gs.next_conflict_id += 1;
+    higher.planet_key = if (std.mem.eql(u8, lower_world, "skye")) "tharkad" else "skye";
+    higher.next_beat_day = higher.strike_day.? + higher_offset;
+    try gs.conflicts.put(gs.allocator(), higher.id, higher);
+    const far: types.HqId = @enumFromInt(gs.next_hq_id);
+    gs.next_hq_id += 1;
+    try gs.hqs.put(gs.allocator(), far, .{ .id = far, .name = "Far", .tier = .field, .planet_key = "tharkad" });
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politics_seed, .politics);
+    const first = @min(lower_offset, higher_offset);
+    try advanceOnForTest(gs, higher.strike_day.? + first);
+    if (lower_offset != higher_offset) try advanceOnForTest(gs, higher.strike_day.? + @max(lower_offset, higher_offset));
+    return .{ lower, higher.id };
+}
+
+test "beats due on one day happen in ConflictId order, their records, news ids and draws following the ids, and swapping which conflict holds the lower id swaps the draws" {
+    // docs/p5d-conflict-world-design.md §K "Progression": due beats run by
+    // (day, `ConflictId`).
+    const min = tuning.politics.beat_gap_days_min;
+    var seed: u64 = 1;
+    while (seed < 1_000) : (seed += 1) {
+        var x = GameState.init(std.testing.allocator, .{ .seed = 94003 });
+        defer x.deinit();
+        const xs = try twoBeatsForTest(&x, "skye", min, min, seed);
+        const xb = x.conflict_beats.items;
+        try std.testing.expectEqual(@as(usize, 2), xb.len);
+        // A seed whose two draws differ, so the swap is observable.
+        if (std.mem.eql(u8, xb[0].template_key, xb[1].template_key)) continue;
+        var y = GameState.init(std.testing.allocator, .{ .seed = 94003 });
+        defer y.deinit();
+        const ys = try twoBeatsForTest(&y, "tharkad", min, min, seed);
+        const yb = y.conflict_beats.items;
+        try std.testing.expectEqual(@as(usize, 2), yb.len);
+        for ([_]*GameState{ &x, &y }, [_][2]types.ConflictId{ xs, ys }) |g, ids| {
+            const beats = g.conflict_beats.items;
+            for (beats, ids) |b, id| {
+                try std.testing.expectEqual(id, b.conflict);
+                try std.testing.expectEqual(@as(u32, 1), b.seq);
+                try std.testing.expectEqual(beats[0].day, b.day);
+            }
+            // Their items take the next ids in the same order.
+            const items = g.news_items.values();
+            try std.testing.expectEqual(@as(usize, 2), items.len);
+            for (items, ids) |item, id| {
+                try std.testing.expectEqual(news_dom.NewsKind.beat, item.kind);
+                try std.testing.expectEqual(id, item.conflict);
+                try std.testing.expectEqual(@as(?u32, 1), item.beat);
+            }
+            try std.testing.expect(@intFromEnum(items[0].id) < @intFromEnum(items[1].id));
+        }
+        // The lower id draws first, whichever world it is on.
+        try std.testing.expectEqualStrings(xb[0].template_key, yb[0].template_key);
+        try std.testing.expectEqualStrings(xb[1].template_key, yb[1].template_key);
+        try std.testing.expect(std.mem.indexOf(u8, xb[0].text, "Skye") != null);
+        try std.testing.expect(std.mem.indexOf(u8, yb[0].text, "Tharkad") != null);
+        // On successive days the earlier day's beat is recorded first, the
+        // higher id's here.
+        var z = GameState.init(std.testing.allocator, .{ .seed = 94003 });
+        defer z.deinit();
+        const zs = try twoBeatsForTest(&z, "skye", min + 1, min, seed);
+        try std.testing.expectEqual(zs[1], z.conflict_beats.items[0].conflict);
+        try std.testing.expectEqual(zs[0], z.conflict_beats.items[1].conflict);
+        try std.testing.expect(z.conflict_beats.items[0].day < z.conflict_beats.items[1].day);
+        return;
+    }
+    return error.TestNoSeed;
+}
+
+test "every held position a beat moves follows it, each player contract with one [opposition] line and no stop, and two wars, a beat on one: the other's holders get nothing" {
+    // Decisions B5, K4; rules 41, 71: a defect moves both sides' forces.
+    const checklist = @import("checklist.zig");
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94004 });
+    defer gs.deinit();
+    const war = try beatWarForTest(&gs);
+    const k = gs.conflicts.get(war).?;
+    // A second war on Tharkad, beyond reach, with no beat due.
+    const other = try openConflictForTest(&gs, "tharkad", "border_grab");
+    // It fights on past the beat.
+    const o = gs.conflicts.getPtr(other).?;
+    o.expires_day = o.strike_day.? + tuning.politics.fight_days_max;
+    gs.clock.day_index = k.strike_day.?;
+    const attacker = try heldPositionForTest(&gs, war, .aggressor, .active);
+    const defender = try heldPositionForTest(&gs, war, .defender, .active);
+    const accepted = try heldPositionForTest(&gs, war, .defender, .accepted);
+    const elsewhere = try heldPositionForTest(&gs, other, .defender, .active);
+    const npc = try merc_contracts.onStationForTest(&gs, gs.merc_companies.keys()[0], war, .defender);
+    {
+        const opposition = try positionOpposition(&gs, war, .defender, gs.clock.day_index);
+        gs.contracts.getPtr(npc).?.setOpposition(opposition.enemy_key, opposition.force);
+    }
+    const day = k.next_beat_day.?;
+    try beatSeedForTest(&gs, day, &isDefectForTest);
+    const before_elsewhere = gs.contracts.get(elsewhere).?;
+    gs.clock.day_index = day - 1;
+    gs.clock.date = .{ .year = 3025, .month = 3, .day = 14 };
+    const watch = try checklist.watchDay(a, &gs);
+    const log = gs.event_log.items.len;
+    try advanceOnForTest(&gs, day);
+    const b = gs.conflict_beats.items[0];
+    try std.testing.expectEqual(political_event.BeatEffect.defect, political_event.findBeat(b.template_key).?.effect);
+    const after = gs.conflicts.get(war).?;
+    try std.testing.expect(after.local_force.lances != k.local_force.lances and after.strike_force.?.lances != k.strike_force.?.lances);
+    // Every holder of the war carries today's opposition; the player's
+    // each have one line, the other outfit's none.
+    const want_line = try std.fmt.allocPrint(a, "[opposition] Skye: {s}", .{b.text});
+    for ([_]types.ContractId{ attacker, defender, accepted, npc }) |cid| {
+        const c = gs.contracts.get(cid).?;
+        const want = try positionOpposition(&gs, war, c.side, day);
+        try std.testing.expectEqual(want.force.?.lances, c.enemy_lances);
+        try std.testing.expectEqual(want.force.?.lance_bv, c.enemy_lance_bv);
+        var lines: usize = 0;
+        for (gs.event_log.items[log..]) |*e| {
+            if (e.contract != cid) continue;
+            lines += 1;
+            try std.testing.expectEqual(state_mod.LogCategory.contract, e.category);
+            try std.testing.expectEqual(c.assigned_company, e.company);
+            try std.testing.expect(std.mem.endsWith(u8, e.text, want_line));
+        }
+        try std.testing.expectEqual(@as(usize, @intFromBool(cid != npc)), lines);
+    }
+    // The other war's holder: unchanged and told nothing.
+    try std.testing.expectEqualDeep(before_elsewhere, gs.contracts.get(elsewhere).?);
+    for (gs.event_log.items[log..]) |*e| try std.testing.expect(e.contract != elsewhere);
+    // No stop: a beat is a notice, not a decision.
+    try std.testing.expectEqual(@as(?checklist.Stop, null), checklist.advanceStop(&gs, &watch));
+    try validate(&gs);
+}
+
+/// Whether a beat of `row` changes one side's force only.
+fn isOneSidedForTest(row: *const political_event.BeatRow) bool {
+    return row.effect != .defect;
+}
+
+test "a beat that changes one side's force moves only the held positions facing it, and the other side's holders are unchanged and told nothing" {
+    // Decision B5: a contract whose `positionOpposition` the beat leaves as
+    // it was gets no change and no line.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94009 });
+    defer gs.deinit();
+    const war = try beatWarForTest(&gs);
+    const k = gs.conflicts.get(war).?;
+    gs.clock.day_index = k.strike_day.?;
+    const attacker = try heldPositionForTest(&gs, war, .aggressor, .active);
+    const defender = try heldPositionForTest(&gs, war, .defender, .active);
+    const day = k.next_beat_day.?;
+    try beatSeedForTest(&gs, day, &isOneSidedForTest);
+    const before = [_]contract_mod.Contract{ gs.contracts.get(attacker).?, gs.contracts.get(defender).? };
+    const log = gs.event_log.items.len;
+    try advanceOnForTest(&gs, day);
+    const row = political_event.findBeat(gs.conflict_beats.items[0].template_key).?;
+    try std.testing.expect(row.effect != .defect);
+    // A side's force faces the other side's holders.
+    const moved = if (row.side == .aggressor) defender else attacker;
+    for ([_]types.ContractId{ attacker, defender }, before) |cid, prior| {
+        const c = gs.contracts.get(cid).?;
+        var lines: usize = 0;
+        for (gs.event_log.items[log..]) |*e| lines += @intFromBool(e.contract == cid);
+        if (cid == moved) {
+            try std.testing.expect(c.enemy_lances != prior.enemy_lances);
+            try std.testing.expectEqual(@as(usize, 1), lines);
+        } else {
+            try std.testing.expectEqualDeep(prior, c);
+            try std.testing.expectEqual(@as(usize, 0), lines);
+        }
+    }
+    try validate(&gs);
+}
+
+test "a threat's beat that moves its strike force moves its need's held garrison with one line, leaves a garrison offer's posted snapshot, and an acceptance after it takes today's opposition" {
+    // Decisions B5, Q5: an offer keeps its posted snapshot and acceptance
+    // takes today's opposition, as for a garrison offer posted before a
+    // threat's strike.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94005 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.getPtr(t.child).?;
+    // `threatEmerges` plans a threat as `runSchemes` plans a scheme
+    // (decision B2): its first beat a drawn gap after its strike, while
+    // before its resolution.
+    {
+        const pol = tuning.politics;
+        const o = conflict.offense(child).?;
+        if (t.drawn_next_beat_day) |drawn| {
+            try std.testing.expect(drawn - o.strike_day >= pol.beat_gap_days_min and drawn - o.strike_day <= pol.beat_gap_days_max);
+            try std.testing.expect(drawn < o.expires_day);
+        } else try std.testing.expect(o.strike_day + pol.beat_gap_days_max >= o.expires_day);
+    }
+    child.next_beat_day = child.strike_day.? + tuning.politics.beat_gap_days_min;
+    const day = child.next_beat_day.?;
+    try advanceOnForTest(&gs, child.strike_day.?);
+    // A garrison position on the need, posted with today's opposition.
+    const bravo = try @import("starter_company.zig").generateInto(&gs, "Bravo");
+    const need = gs.conflicts.get(t.need).?;
+    const offer_id: types.ContractId = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    var offer: contract_mod.Contract = .{ .id = offer_id, .kind = .garrison_duty, .employer_key = need.defender.faction_key, .enemy_key = "PER", .planet_key = need.planet_key, .terms = .{ .length_months = 12, .base_pay_month = 100_000 }, .offer_hq = gs.seat(), .conflict_id = t.need, .side = .defender };
+    {
+        const posted = try positionOpposition(&gs, t.need, .defender, gs.clock.day_index);
+        offer.setOpposition(posted.enemy_key, posted.force);
+    }
+    try gs.contract_offers.append(gs.allocator(), offer);
+    try beatSeedForTest(&gs, day, &movesStrikeForTest);
+    const log = gs.event_log.items.len;
+    try advanceOnForTest(&gs, day);
+    const strike = gs.conflicts.get(t.child).?.strike_force.?;
+    try std.testing.expect(strike.lances != offer.enemy_lances);
+    const garrison = gs.contracts.get(t.contract).?;
+    try std.testing.expectEqual(strike.lances, garrison.enemy_lances);
+    try std.testing.expectEqual(strike.lance_bv, garrison.enemy_lance_bv);
+    var lines: usize = 0;
+    for (gs.event_log.items[log..]) |*e| lines += @intFromBool(e.contract == t.contract and std.mem.indexOf(u8, e.text, "[opposition] ") != null);
+    try std.testing.expectEqual(@as(usize, 1), lines);
+    // The board keeps its snapshot; acceptance takes today's.
+    const posted = for (gs.contract_offers.items) |o| {
+        if (o.id == offer_id) break o;
+    } else unreachable;
+    try std.testing.expectEqualDeep(offer, posted);
+    try validate(&gs);
+    _ = try commands.execute(&gs, .{ .accept_contract = .{ .offer = offer_id, .company = bravo } });
+    const taken = gs.contracts.get(offer_id).?;
+    try std.testing.expectEqual(strike.lances, taken.enemy_lances);
+    try std.testing.expectEqual(strike.lance_bv, taken.enemy_lance_bv);
+    try validate(&gs);
+}
+
+test "a beat a presence hears is one [politics] line and one notable beat item naming its record, and out of reach neither, the beat happening alike" {
+    // Decisions B7, G1, D11.
+    var heard = GameState.init(std.testing.allocator, .{ .seed = 94006 });
+    defer heard.deinit();
+    var unheard = GameState.init(std.testing.allocator, .{ .seed = 94006 });
+    defer unheard.deinit();
+    const id = try beatWarForTest(&heard);
+    _ = try beatWarForTest(&unheard);
+    unheard.hqs.getPtr(unheard.seat()).?.planet_key = "tharkad";
+    const day = heard.conflicts.get(id).?.next_beat_day.?;
+    for ([_]*GameState{ &heard, &unheard }) |g| try advanceOnForTest(g, day);
+    const hb = heard.conflict_beats.items;
+    const ub = unheard.conflict_beats.items;
+    try std.testing.expectEqual(@as(usize, 1), hb.len);
+    try std.testing.expectEqual(@as(usize, 1), ub.len);
+    try std.testing.expectEqualStrings(hb[0].template_key, ub[0].template_key);
+    try std.testing.expectEqualStrings(hb[0].text, ub[0].text);
+    try std.testing.expectEqualSlices(u8, &heard.rng.encode(.politics), &unheard.rng.encode(.politics));
+    try std.testing.expectEqualDeep(heard.conflicts.get(id).?, unheard.conflicts.get(id).?);
+    try std.testing.expectEqual(@as(usize, 1), heard.news_items.count());
+    const item = heard.news_items.values()[0];
+    try std.testing.expectEqual(news_dom.NewsKind.beat, item.kind);
+    try std.testing.expectEqual(@as(?u32, 1), item.beat);
+    try std.testing.expectEqual(news_dom.Severity.notable, news_dom.severity(item.kind));
+    try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, &heard.conflicts.get(id).?, hb));
+    try std.testing.expectEqualStrings(hb[0].text, item.text);
+    try std.testing.expectEqual(@as(usize, 1), politicsLinesForTest(&heard));
+    try std.testing.expectEqualStrings(item.text, politicsSentenceForTest(&heard.event_log.items[heard.event_log.items.len - 1]));
+    try std.testing.expectEqual(@as(usize, 0), unheard.news_items.count());
+    try std.testing.expectEqual(@as(usize, 0), politicsLinesForTest(&unheard));
+    try news.validate(&heard);
+    try news.validate(&unheard);
+}
+
+test "the loader refuses a malformed beat schedule or record, and a held offensive position whose opposition is not today's" {
+    // Rule 47; decisions B2, B3, B5, B7.
+    const pol = tuning.politics;
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 94007 });
+    defer gs.deinit();
+    const war = try beatWarForTest(&gs);
+    const k = gs.conflicts.get(war).?;
+    gs.clock.day_index = k.strike_day.?;
+    const held = try heldPositionForTest(&gs, war, .aggressor, .active);
+    try advanceOnForTest(&gs, k.next_beat_day.?);
+    try std.testing.expectEqual(@as(usize, 1), gs.conflict_beats.items.len);
+    try std.testing.expectEqual(@as(usize, 1), gs.news_items.count());
+    try validate(&gs);
+    try news.validate(&gs);
+    const standing = for (gs.conflicts.values()) |*c| {
+        if (c.family == .standing and c.outcome == null) break c.id;
+    } else unreachable;
+    const Case = enum { schedule_on_standing, schedule_at_strike, schedule_at_resolution, schedule_today, schedule_on_resolved, unknown_conflict, standing_conflict, not_a_beat_template, sequence_not_one, day_at_strike, day_after_today, gap_below_range, out_of_order, empty_text, text_not_utf8, held_opposition, item_naming_no_record, item_twice, reference_on_another_kind };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var copy = try campaign_backup.take(&gs);
+        defer campaign_backup.discard(&copy);
+        const c = copy.conflicts.getPtr(war).?;
+        const b = &copy.conflict_beats.items[0];
+        const today = copy.clock.day_index;
+        var news_case = false;
+        switch (case) {
+            .schedule_on_standing => copy.conflicts.getPtr(standing).?.next_beat_day = today + 1,
+            .schedule_at_strike => c.next_beat_day = c.strike_day,
+            .schedule_at_resolution => c.next_beat_day = c.expires_day,
+            .schedule_today => c.next_beat_day = today,
+            .schedule_on_resolved => {
+                copy.clock.day_index = c.expires_day.?;
+                c.outcome = .defender_held;
+                c.next_beat_day = c.expires_day.? - 1;
+            },
+            .unknown_conflict => b.conflict = @enumFromInt(copy.next_conflict_id + 5),
+            .standing_conflict => b.conflict = standing,
+            .not_a_beat_template => b.template_key = "border_grab",
+            .sequence_not_one => b.seq = 2,
+            .day_at_strike => b.day = c.strike_day.?,
+            .day_after_today => b.day = today + 1,
+            .gap_below_range => b.day = c.strike_day.? + pol.beat_gap_days_min - 1,
+            .out_of_order => try copy.conflict_beats.append(copy.allocator(), b.*),
+            .empty_text => b.text = "",
+            .text_not_utf8 => b.text = "\xff",
+            .held_opposition => copy.contracts.getPtr(held).?.enemy_lances += 1,
+            .item_naming_no_record => {
+                copy.news_items.values()[0].beat = 2;
+                news_case = true;
+            },
+            .item_twice => {
+                var again = copy.news_items.values()[0];
+                again.id = @enumFromInt(copy.next_news_id);
+                copy.next_news_id += 1;
+                try copy.news_items.put(copy.allocator(), again.id, again);
+                news_case = true;
+            },
+            .reference_on_another_kind => {
+                copy.news_items.values()[0].kind = .strike;
+                news_case = true;
+            },
+        }
+        if (news_case) {
+            try validate(&copy);
+            try std.testing.expectError(error.CorruptSave, news.validate(&copy));
+        } else try std.testing.expectError(error.CorruptSave, validate(&copy));
+    }
+    // A schedule `beat_gap_days_min` to `beat_gap_days_max` days after the
+    // strike loads, and one outside that range does not.
+    var fresh = GameState.init(std.testing.allocator, .{ .seed = 94007 });
+    defer fresh.deinit();
+    const id = try beatWarForTest(&fresh);
+    const f = fresh.conflicts.getPtr(id).?;
+    f.expires_day = f.strike_day.? + pol.fight_days_max;
+    fresh.clock.day_index = f.strike_day.? + 1;
+    for ([_]struct { gap: u32, ok: bool }{ .{ .gap = pol.beat_gap_days_min, .ok = true }, .{ .gap = pol.beat_gap_days_max, .ok = true }, .{ .gap = pol.beat_gap_days_min - 1, .ok = false }, .{ .gap = pol.beat_gap_days_max + 1, .ok = false } }) |case| {
+        f.next_beat_day = f.strike_day.? + case.gap;
+        if (case.ok) try validate(&fresh) else try std.testing.expectError(error.CorruptSave, validate(&fresh));
+    }
+}
+
+test "a beat day that moves forces, held contracts, log, notice, record and news changes nothing when any allocation fails, on a 15th and on a 1st, and the retry is the unfailed day" {
+    // Rules 12, 17, 69: the beat is prepared before `commitDue`, and on a
+    // 1st `rollbackDue` takes it back when `maintainStanding`, `runSchemes`
+    // or `threatEmerges` fails after it.
+    for ([_]u5{ 15, 1 }) |date_day| {
+        errdefer std.debug.print("date day {d}\n", .{date_day});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 94008 });
+        defer gs.deinit();
+        const war = try beatWarForTest(&gs);
+        const k = gs.conflicts.get(war).?;
+        gs.clock.day_index = k.strike_day.?;
+        _ = try heldPositionForTest(&gs, war, .aggressor, .active);
+        _ = try heldPositionForTest(&gs, war, .defender, .active);
+        gs.clock.day_index = k.next_beat_day.?;
+        gs.clock.date = .{ .year = 3025, .month = 6, .day = date_day };
+        const retried = try advanceWorldRetryHashForTest(&gs);
+        try advanceWorld(&gs);
+        try std.testing.expectEqual(digest.stateHash(&gs), retried);
+        try std.testing.expectEqual(@as(usize, 1), gs.conflict_beats.items.len);
+        try std.testing.expectEqual(@as(usize, 1), gs.news_items.count());
+        try validate(&gs);
+    }
 }
 
 test "the cause names the instigator, the target, the world and the sides" {

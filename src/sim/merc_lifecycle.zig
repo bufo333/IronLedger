@@ -3984,7 +3984,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // on `.politics`: a hire's money and monthly pay are in their bases'
     // funds. The first hires are on day 31, the first month start
     // (conflicts 234 and 235 hire companies 7 and 11), and the run makes
-    // nine: eight recruitments and one escalation. Each hire on station
+    // ten, every one a recruitment. Each hire on station
     // fights its own engagements from its conflict's strike, every draw on
     // `.rivals` (ARCHITECTURE.md §7 "NPC engagements"; decision H1): its
     // units destroyed and struck off, the house
@@ -4005,7 +4005,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 9771156234165622849), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 10997426121546338900), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

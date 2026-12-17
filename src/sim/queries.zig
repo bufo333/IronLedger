@@ -12885,8 +12885,10 @@ pub const ConflictRow = struct {
 /// the template's name and the world, the aggressor and defender factions
 /// (a standing need only its defender), the status (and a resolved one's
 /// outcome), the strike day, the resolution day or the expected one, the
-/// positions on the boards, the side the outfit holds if any, and the
-/// cause (`politics.causeText`). Names are escaped. `CorruptSave` when a
+/// positions on the boards, the side the outfit holds if any, the cause
+/// (`politics.causeText`), and its latest beat's day and stored sentence
+/// (`conflict.latestBeat`; decision B7), reloaded, never regenerated, at
+/// any distance. Names and texts are escaped. `CorruptSave` when a
 /// conflict's template, world, faction or personage does not resolve;
 /// allocation errors propagate.
 pub fn conflictRows(alloc: Alloc, gs: *GameState) ![]ConflictRow {
@@ -12926,7 +12928,11 @@ pub fn conflictRows(alloc: Alloc, gs: *GameState) ![]ConflictRow {
             break :blk try std.fmt.allocPrint(alloc, "  strike {s}  {s}", .{ strike, ends });
         } else if (c.family == .offensive) return error.CorruptSave else "";
         const you: []const u8 = if (held) |side| try std.fmt.allocPrint(alloc, "  {{g}}you: {s}{{/}}", .{side.label()}) else "";
-        try rows.append(alloc, .{ .id = c.id, .text = try std.fmt.allocPrint(alloc, "#{d}  {s} on {s}  {s}  {s}{s}  {d} posted{s}  {s}", .{
+        const beat: []const u8 = if (conflict_dom.latestBeat(gs.conflict_beats.items, c.id)) |b|
+            try std.fmt.allocPrint(alloc, "  {{d}}latest d{d}:{{/}} {s}", .{ b.day, try table.plain(alloc, b.text) })
+        else
+            "";
+        try rows.append(alloc, .{ .id = c.id, .text = try std.fmt.allocPrint(alloc, "#{d}  {s} on {s}  {s}  {s}{s}  {d} posted{s}  {s}{s}", .{
             @intFromEnum(c.id),
             try table.plain(alloc, row.name),
             try table.plain(alloc, world.name),
@@ -12936,6 +12942,7 @@ pub fn conflictRows(alloc: Alloc, gs: *GameState) ![]ConflictRow {
             posted,
             you,
             try table.plain(alloc, try politics.causeText(alloc, gs, c)),
+            beat,
         }) });
     }
     return rows.toOwnedSlice(alloc);
@@ -13079,7 +13086,7 @@ pub fn newsRows(alloc: Alloc, gs: *GameState, limit: usize) ![]NewsRow {
         i -= 1;
         const n = &items[i];
         const c = gs.conflicts.getPtr(n.conflict) orelse return error.CorruptSave;
-        const day = news_dom.day(n, c) orelse return error.CorruptSave;
+        const day = news_dom.day(n, c, gs.conflict_beats.items) orelse return error.CorruptSave;
         const date = gs.clock.dateOf(day) catch return error.CorruptSave;
         var date_buf: [10]u8 = undefined;
         const distance = news_dom.reachLy(n, c) orelse return error.CorruptSave;
@@ -13143,6 +13150,40 @@ test "news rows are the newest items first, cut at the limit, each with its id, 
     const view = try desk(a, &gs, desk_log_rows);
     try std.testing.expectEqual(rows.len, view.news.len);
     for (rows, view.news) |r, d| try std.testing.expectEqualStrings(r.text, d.text);
+}
+
+test "a conflict row shows its latest beat's day and stored sentence, escaped, and a beat news row is notable and dated by its record" {
+    // Decision B7: beats stay queryable at any distance; stored text is
+    // shown, never regenerated.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 75304 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    _ = try @import("commands.zig").execute(&gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+    gs.hqs.getPtr(gs.seat()).?.planet_key = "galatea";
+    const id = try politics.openConflictForTest(&gs, "skye", "border_grab");
+    const c = gs.conflicts.get(id).?;
+    gs.clock.day_index = c.discovery_day;
+    try std.testing.expect(std.mem.indexOf(u8, (try conflictRowForTest(a, &gs, id)).?, "latest") == null);
+    // Two records, the later one's text holding markup.
+    const first_day = c.strike_day.? + 20;
+    try gs.conflict_beats.append(gs.allocator(), .{ .conflict = id, .seq = 1, .day = first_day, .template_key = "garrison_losses", .text = "An earlier beat." });
+    try gs.conflict_beats.append(gs.allocator(), .{ .conflict = id, .seq = 2, .day = first_day + 3, .template_key = "supply_lines_cut", .text = "{c}Red troops desert." });
+    gs.clock.day_index = first_day + 3;
+    const shown = (try conflictRowForTest(a, &gs, id)).?;
+    try std.testing.expect(std.mem.indexOf(u8, shown, try std.fmt.allocPrint(a, "{{d}}latest d{d}:{{/}} {{{{c}}Red troops desert.", .{first_day + 3})) != null);
+    try std.testing.expect(std.mem.indexOf(u8, shown, "An earlier beat.") == null);
+    // A beat item: notable, dated by its record's day.
+    try gs.news_items.put(gs.allocator(), @enumFromInt(1), .{ .id = @enumFromInt(1), .kind = .beat, .conflict = id, .reach_from = .hq, .reach_from_planet_key = "galatea", .text = "An earlier beat.", .beat = 1 });
+    gs.next_news_id = 2;
+    const rows = try newsRows(a, &gs, newswire_rows);
+    try std.testing.expectEqual(@as(usize, 1), rows.len);
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, "{a}·{/}") != null);
+    var buf: [10]u8 = undefined;
+    const date = try gs.clock.dateOf(first_day);
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, try std.fmt.allocPrint(a, "{{d}}{s}{{/}}", .{date.text(&buf)})) != null);
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, "An earlier beat.") != null);
 }
 
 test "a news row shows the calendar date of the day it tells of, after the clock has moved past a month end" {
