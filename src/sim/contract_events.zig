@@ -1547,7 +1547,7 @@ test "a defaulted notice resigns a person to the company based on their world, a
     try std.testing.expectEqual(@as(usize, 1), gs.merc_companies.count());
     try std.testing.expectEqualStrings("terra", (try rivals.mercCompanyBaseWorld(&gs, raiders)).key);
     try std.testing.expectEqualStrings("terra", (try rivals.mercCompanyCurrentWorld(&gs, raiders)).key);
-    try std.testing.expect(gs.person(veteran).?.tenureMonths(gs.clock.day_index) >= @import("../domain/tuning.zig").t.person.retire_tenure_months);
+    try std.testing.expect(gs.person(veteran).?.tenureMonths(gs.clock.day_index) >= tuning.person.retire_tenure_months);
     var owed: types.CBills = 0;
     for ([_]types.PersonId{ on_terra, on_vega, veteran }) |id| {
         try std.testing.expect(personnel.severanceOwed(&gs, id, types.full_bp) > 0);
