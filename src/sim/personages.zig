@@ -291,9 +291,10 @@ fn matchesData(p: *const personage.Personage, row: *const personage_data.Row) bo
 /// personage is a planetary ruler with a deposition day not after today; an
 /// active one has none (decisions N6, N13). Ids ascend in map order
 /// (successors take the next id). Every standing entry names a loaded
-/// personage and lies in −100…100 (decision N5). Which data rows a campaign
-/// holds is not checked: the start year is not saved. Where each deposition
-/// came from is `intrigue.validate`'s. `CorruptSave` otherwise.
+/// personage and lies within `types.standing_max` of 0 (decision N5). Which
+/// data rows a campaign holds is not checked: the start year is not saved.
+/// Where each deposition came from is `intrigue.validate`'s. `CorruptSave`
+/// otherwise.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     if (gs.commander == null and gs.personages.count() > 0) return error.CorruptSave;
     var ruled = [_]bool{false} ** planet.catalog.len;
@@ -349,7 +350,7 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         }
     }
     for (gs.personage_standing.keys(), gs.personage_standing.values()) |id, value| {
-        if (!gs.personages.contains(id) or value < -standing_bound or value > standing_bound) return error.CorruptSave;
+        if (!gs.personages.contains(id) or value < -types.standing_max or value > types.standing_max) return error.CorruptSave;
     }
     if (gs.commander == null) return;
     for (planet.catalog, ruled) |*world, has| if (personage.worldHasRuler(world) and !has) return error.CorruptSave;
@@ -510,10 +511,6 @@ pub const Consequences = struct {
 };
 
 // ---------------------------------------------------------------- standing
-
-/// The bound of the standing scale either side of 0, as
-/// `GameState.adjustedStandingValue` clamps it and the save schema checks it.
-const standing_bound: i32 = 100;
 
 /// The player's standing with personage `id` (§B `standing_with_player`;
 /// decision N5): its entry, or 0 when it has none. Pure.
@@ -1061,15 +1058,30 @@ test "the loader refuses a deposed personage that is no ruler, has no day or one
     leader.deposed_day = null;
     try validate(&gs);
     // Standing on no personage, or past either bound.
-    try gs.personage_standing.put(gs.allocator(), r.vassal, 100);
+    try gs.personage_standing.put(gs.allocator(), r.vassal, types.standing_max);
     try validate(&gs);
-    gs.personage_standing.getPtr(r.vassal).?.* = 101;
+    gs.personage_standing.getPtr(r.vassal).?.* = types.standing_max + 1;
     try std.testing.expectError(error.CorruptSave, validate(&gs));
-    gs.personage_standing.getPtr(r.vassal).?.* = -101;
+    gs.personage_standing.getPtr(r.vassal).?.* = -types.standing_max - 1;
     try std.testing.expectError(error.CorruptSave, validate(&gs));
-    gs.personage_standing.getPtr(r.vassal).?.* = -100;
+    gs.personage_standing.getPtr(r.vassal).?.* = -types.standing_max;
     try validate(&gs);
     try gs.personage_standing.put(gs.allocator(), @enumFromInt(gs.next_personage_id), 5);
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+}
+
+test "the loader refuses personage ids that do not ascend in map order" {
+    // Rule 47: a successor takes the next id and is appended, so map order
+    // is id order. The lowest-id personage re-added last breaks it.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70113 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    try std.testing.expect(gs.personages.count() > 1);
+    try validate(&gs);
+    const first = gs.personages.keys()[0];
+    const moved = gs.personages.get(first).?;
+    try std.testing.expect(gs.personages.orderedRemove(first));
+    try gs.personages.put(gs.allocator(), first, moved);
     try std.testing.expectError(error.CorruptSave, validate(&gs));
 }
 

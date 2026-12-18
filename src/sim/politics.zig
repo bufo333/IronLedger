@@ -3170,7 +3170,7 @@ test "after a deposition the schemes and threats target the successor, the depos
 }
 
 test "a resolution day that deposes, seats a successor, swears a grudge, moves standing and makes news changes nothing when any allocation fails, on a 15th and on a 1st, and the retry is the unfailed day" {
-    // Rules 12, 17, 69; criterion 13(a).
+    // Rules 12, 17, 69; decisions N1, N3, N4, N5.
     for ([_]u8{ 15, 1 }) |day_of_month| {
         errdefer std.debug.print("day {d}\n", .{day_of_month});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 95208 });

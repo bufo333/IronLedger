@@ -879,9 +879,9 @@ pub const GameState = struct {
     };
 
     /// Apply a standing delta to a known current value, clamped to the
-    /// campaign's standing bounds.
+    /// campaign's standing bounds (`types.standing_max`).
     pub fn adjustedStandingValue(current: i32, delta: i32) i32 {
-        return std.math.clamp(current + delta, -100, 100);
+        return std.math.clamp(current + delta, -types.standing_max, types.standing_max);
     }
 
     /// Calculate a clamped standing result, reserve map capacity, and own a

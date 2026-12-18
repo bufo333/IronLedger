@@ -295,12 +295,12 @@ comptime {
             @compileError("data/tables/tuning.zon: politics relation chances must lie in 0..10000 bp");
     }
     // The governor-removal bound is a loyalty, on the relation-weight scale;
-    // a standing step moves standing within the -100..100 the save schema's
-    // check holds; the monthly intrigue count sizes a fixed array.
+    // a standing step moves standing within the standing scale
+    // (`types.standing_max`); the monthly intrigue count sizes a fixed array.
     if (pol.intrigue_depose_loyalty_max < pol.relation_weight_min or pol.intrigue_depose_loyalty_max > pol.relation_weight_max)
         @compileError("data/tables/tuning.zon: politics.intrigue_depose_loyalty_max must lie on the relation weight scale (§B)");
-    if (pol.personage_standing_step < 1 or pol.personage_standing_step > 100)
-        @compileError("data/tables/tuning.zon: politics.personage_standing_step must lie in 1..100");
+    if (pol.personage_standing_step < 1 or pol.personage_standing_step > types.standing_max)
+        @compileError("data/tables/tuning.zon: politics.personage_standing_step must lie in 1..standing_max (types.standing_max)");
     if (pol.intrigues_per_month < 1 or pol.intrigues_per_month > 16)
         @compileError("data/tables/tuning.zon: politics.intrigues_per_month must lie in 1..16");
 }

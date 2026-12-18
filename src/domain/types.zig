@@ -35,6 +35,14 @@ pub const days_per_month: u32 = 30;
 pub const days_per_year: u32 = 365;
 pub const months_per_year: u32 = 12;
 
+/// The standing scale's bound either side of 0 (rule 24; decision N5): a
+/// faction standing and the player's standing with a personage both lie in
+/// -standing_max..standing_max. The standing clamp, the personage load check
+/// and the tuning bounds read it. The save schema's `personage_standing`
+/// CHECK states it as frozen DDL text, which the store's corrupt-save tests
+/// exercise.
+pub const standing_max: i32 = 100;
+
 pub fn applyBp(amount: CBills, bp: Bp) CBills {
     return @divTrunc(amount * bp, 10_000);
 }
