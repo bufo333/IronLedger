@@ -515,6 +515,17 @@ employer prices the opposition. A new outfit starts with lights and
 mediums, which its founding mek bay can rebuild; heavies wait for a bigger
 bay.
 
+Rival mercenary companies want the same work. When a side of a war starts
+recruiting, its employer may take bids from them, quietly: on a day a few
+weeks on, if a rival company can still reach the world in time, it signs on.
+Until that day every offer of that side is yours to take. From it, the
+first of your board's offers of that side the rival beats stays on the
+board marked `filled`, and its brief says who took it, at what monthly pay
+and why — a lower price, an earlier arrival, a better standing or a better
+rating than yours; you can no longer accept or negotiate it. An offer the
+rival beats on nothing stays open. The company that took it travels, arrives
+and fights like any other hire, opposite you if you hold the other side.
+
 ## A worked month (mid-game)
 
 Marik border, 3027. Two regional HQs: **Zenith** (home region, mature) and

@@ -357,7 +357,7 @@ pub fn hireCandidate(gs: *GameState, id: types.MercCompanyId, employer: *const f
 }
 
 /// One candidate for a side, with the day it would arrive.
-const Candidate = struct {
+pub const Candidate = struct {
     arrive_day: u32,
     id: types.MercCompanyId,
     force: types.ForceId,
@@ -408,8 +408,9 @@ fn runHires(gs: *GameState) !void {
 
 /// The faction row of side `side` of conflict `c` when that faction hires
 /// (`FactionRow.hires`); null for one that hires no one. `CorruptSave` for a
-/// side with no faction or an unknown one.
-fn hiringFaction(c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide) error{CorruptSave}!?*const faction_mod.FactionRow {
+/// side with no faction or an unknown one. The hires and the NPC bids
+/// (`competition`) read it.
+pub fn hiringFaction(c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide) error{CorruptSave}!?*const faction_mod.FactionRow {
     const key = conflict_mod.sideFaction(c, side) orelse return error.CorruptSave;
     const row = faction_mod.find(key) orelse return error.CorruptSave;
     return if (row.hires) row else null;
@@ -419,8 +420,9 @@ fn hiringFaction(c: *const conflict_mod.Conflict, side: contract_mod.ConflictSid
 /// by `employer` against the other side's faction) into `out`, replacing
 /// its contents: earliest arrival first, by the travel rule from where each
 /// stands (`contract_control.transitDaysFor`), then lower `MercCompanyId`.
-/// Allocates from `alloc`; draws nothing.
-fn rankCandidates(gs: *GameState, alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(Candidate), c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide, employer: *const faction_mod.FactionRow) !void {
+/// Allocates from `alloc`; draws nothing. The hires try them in this order;
+/// an NPC bid (`competition`) ranks the same candidates by price first.
+pub fn rankCandidates(gs: *GameState, alloc: std.mem.Allocator, out: *std.ArrayListUnmanaged(Candidate), c: *const conflict_mod.Conflict, side: contract_mod.ConflictSide, employer: *const faction_mod.FactionRow) !void {
     const enemy = conflict_mod.sideFaction(c, side.other()) orelse return error.CorruptSave;
     const today = gs.clock.day_index;
     out.clearRetainingCapacity();

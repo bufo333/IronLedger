@@ -168,30 +168,30 @@ printf '%s\n' \
   'day 30 force' \
   'day 30 force' \
   'offers' \
-  'candidates 92' \
-  'accept 92 61' \
+  'candidates 106' \
+  'accept 106 61' \
   'day 28 force' \
   'offers' \
   'day 30 force' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
-  'battle 92' \
-  'battle 92 pursue' \
-  'battle 92 reserve' \
-  'commit 92 4 secure_objective' \
-  'task 92 4 63 reserve' \
-  'battle 92 engage' \
+  'battle 106' \
+  'battle 106 pursue' \
+  'battle 106 reserve' \
+  'commit 106 4 secure_objective' \
+  'task 106 4 63 reserve' \
+  'battle 106 engage' \
   'sell 195' \
-  'battle 92 reserve' \
-  'battle 92 call recon' \
-  'battle 92 call air' \
-  'battle 92 call recon' \
-  'battle 92' \
-  'battle 92 roe hold' \
-  'battle 92 on' \
-  'battle 92 consolidate' \
-  'battle 92 withdraw' \
+  'battle 106 reserve' \
+  'battle 106 call recon' \
+  'battle 106 call air' \
+  'battle 106 call recon' \
+  'battle 106' \
+  'battle 106 roe hold' \
+  'battle 106 on' \
+  'battle 106 consolidate' \
+  'battle 106 withdraw' \
   'conflicts' \
   'save' \
   'quit' >> "$work/input"
@@ -276,7 +276,7 @@ check '#1 sold'
 # `battle`: an order not legal at the pause and any other command under the
 # battle lock are refused; the AAR names each phase and its order.
 check 'an engagement waits on your orders'
-check 'battle 92 engage'
+check 'battle 106 engage'
 check 'refused: that order cannot be given at this point of the battle'
 check 'engage: contact fought — the battle pauses for orders'
 check 'refused: a battle is being fought'
@@ -288,7 +288,7 @@ check 'AAR\]   contact — engage: margin'
 # the contract's committed depot raid; air cover without a fighter (or in
 # weather that grounds one), recon a second time, and a lever before contact
 # are refused; the AAR names each lever.
-check 'battle 92 reserve  *commit the reserve'
+check 'battle 106 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
 check 'refused: the intervention gate is not met\|refused: the weather has grounded the fighters'
@@ -340,7 +340,7 @@ fi
 # posted and the discovered conflicts, with the side the outfit holds; a
 # trailing token is refused.
 check 'Border watch on Menkent  Lyran Commonwealth standing  a standing need  [0-9]* posted'
-check 'Border grab on Zebebelgenubi  Draconis Combine against Lyran Commonwealth  .*you: aggressor'
+check 'Border grab on Gienah  Free Worlds League against Lyran Commonwealth  .*you: aggressor'
 check 'usage: conflicts'
 # P5d.1g: `news` and `news 3` print the newest items heard within reach, on
 # day 0 none; a count that is not a positive number, or a second one, is
@@ -350,7 +350,7 @@ check 'usage: conflicts'
 # P5d.1f, P5d.1k: every offer says why it exists, which side it serves, when
 # the company must be on station, when it closes and the merc companies known
 # on the other side.
-check '#92 why Shigeo Nanbara (Magistrate of Dieron) covets Zebebelgenubi and moves to take it from Ines Jankowski (Governor of Zebebelgenubi).  ·  aggressor side  ·  on station d371 (65 days)  ·  closes d344 (38 days)  ·  against no merc company on the other side'
+check '#106 why Sana Mbeki (Governor of Connaught) covets Gienah and moves to take it from Chen Halloran (Governor of Gienah).  ·  aggressor side  ·  on station d358 (52 days)  ·  closes d338 (32 days)  ·  against no merc company on the other side'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
@@ -361,7 +361,7 @@ closed_db="$work/closed.db"
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'day 170 force' \
+  'day 306 force' \
   'save' \
   'quit' > "$work/closed-setup"
 run_repl "$closed_db" "$work/closed-setup" "$work/closed-setup-output"
@@ -385,8 +385,47 @@ run_repl "$closed_db" "$work/closed-input" "$work/closed-output"
 out=$(cat "$work/closed-output")
 check 'loaded campaign \[1\]'
 check 'refused: that position has closed — no company of its board can reach the world in time'
+# P5d.1o: an offer an NPC bid filled says who filled it, at what pay and
+# why, and is refused. A campaign in its own private store is saved with an
+# offer on its board whose side an NPC contract holds for the same station
+# day; that offer is marked filled by it on price in the store (a state the
+# loader accepts), and the reloaded campaign's `offers` and `accept` show and
+# refuse it.
+filled_db="$work/filled.db"
+printf '%s\n' \
+  'start LC quartermaster Erik Kalmar' \
+  'newco Alpha' \
+  'day 60 force' \
+  'save' \
+  'quit' > "$work/filled-setup"
+run_repl "$filled_db" "$work/filled-setup" "$work/filled-setup-output"
+filled_id=$(python3 - "$filled_db" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+cid, today = db.execute("SELECT cid, value FROM meta WHERE key = 'day_index'").fetchone()
+row = db.execute(
+    "SELECT o.id, n.id FROM contract o JOIN contract n ON n.cid = o.cid AND n.is_offer = 0 AND n.conflict_id = o.conflict_id AND n.side = o.side AND n.on_station_by = o.on_station_by"
+    " WHERE o.cid = ? AND o.is_offer = 1 AND o.offer_hq = 1 AND n.company IN (SELECT force_id FROM merc_company_force WHERE cid = ?) AND n.arrive_day - n.transit_days <= ?"
+    " ORDER BY o.ord LIMIT 1", (cid, cid, today)).fetchone()
+if row is None:
+    sys.exit("no offer whose side an NPC contract holds")
+db.execute("UPDATE contract SET filled_by = ?, fill_cause = 'price' WHERE cid = ? AND is_offer = 1 AND id = ?", (row[1], cid, row[0]))
+db.commit()
+print(row[0])
+PY
+) || { echo "MISSING: an offer whose side an NPC contract holds on the filled-offer campaign's board"; exit 1; }
+printf '%s\n' \
+  'load 1' \
+  'offers' \
+  "accept $filled_id 61" \
+  'quit' > "$work/filled-input"
+run_repl "$filled_db" "$work/filled-input" "$work/filled-output"
+out=$(cat "$work/filled-output")
+check 'loaded campaign \[1\]'
+check "#$filled_id why .*  ·  filled by .* at .*/mo — lower price"
+check 'refused: that position has been filled by another company'
 # P5d.1f: holding one side of a conflict refuses the other side to another
-# company. A third campaign in its own private store holds a company on each
+# company. Another campaign in its own private store holds a company on each
 # of two HQs and is saved on a day both sides of one conflict are posted, a
 # side on each board; the company of the first board takes its side and the
 # other company is refused the other.
@@ -394,9 +433,9 @@ sides_db="$work/sides.db"
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'found zebebelgenubi Forward Base' \
+  'found connaught Forward Base' \
   'newco Bravo' \
-  'day 128 force' \
+  'day 320 force' \
   'save' \
   'quit' > "$work/sides-setup"
 run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"

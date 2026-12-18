@@ -624,6 +624,9 @@
         .intrigues_per_month = 2, // TUNE: project value (decision N8), intrigues per 1st of the month
         .intrigue_depose_loyalty_max = 25, // TUNE: project value (decision N9), loyalty on the 1–100 scale
         .personage_standing_step = 10, // TUNE: project value (decision N5), standing points per side
+        .bid_chance_bp = 5_000, // TUNE: project value (decision O2), per hiring offensive side on its posting day
+        .bid_fill_days_min = 7, // TUNE: project value (decision O2), days after the side's posting day
+        .bid_fill_days_max = 21, // TUNE: project value (decision O2)
         .news_reach_ly = 100, // TUNE: decision D10, light-years, inclusive
     },
 }

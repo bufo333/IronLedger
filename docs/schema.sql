@@ -1,9 +1,9 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 95, the current store and campaign format. Schema
+-- Matches schema_version 96, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
 -- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91, v92,
--- v93 or v94 store reaches 95 on open through each migration in turn, all in
+-- v93, v94 or v95 store reaches 96 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -32,10 +32,12 @@
 -- `personage` with `status` and `deposed_day`, every row active and never
 -- deposed, and `news_item` with a nullable `conflict_id` and
 -- `intrigue_id`, every row's NULL, and adds `personage_standing` and
--- `intrigue`, empty, and next_intrigue_id = 1; see each at its table).
+-- `intrigue`, empty, and next_intrigue_id = 1, v95 → v96 rebuilds
+-- `contract` with `filled_by` and `fill_cause`, every row's NULL, and adds
+-- `position_bid`, empty; see each at its table).
 -- Older and newer formats are refused before persistent mutation under
 -- docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 95.
+-- schema 96.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -602,6 +604,17 @@ CREATE TABLE contract (
     side            TEXT    NOT NULL DEFAULT 'defender' CHECK (typeof(side)='text' AND side IN ('aggressor','defender')), -- contract.ConflictSide
     on_station_by   INTEGER CHECK (on_station_by IS NULL OR (typeof(on_station_by)='integer' AND on_station_by BETWEEN 0 AND 4294967295)), -- the backer's strike day, or its expires_day on an NPC escalation hire (v92); NULL for a standing need's position
     close_day       INTEGER CHECK (close_day IS NULL OR (typeof(close_day)='integer' AND close_day BETWEEN 0 AND 4294967295)),         -- last day it may be accepted; NULL: it closes at the month start
+    -- The fill of an offer an NPC bid filled (v96; docs/p5d-conflict-world-design.md
+    -- §G, decisions O4, O8): the filler's contract id and the cause, set
+    -- together and only on an offer with a backer. The loader
+    -- (competition.validate) also refuses a filled offer with no board, a
+    -- filler that is unknown, the player's, of another conflict, side or
+    -- station day, or taken after today, two filled offers of one board,
+    -- conflict and side, and a contract carrying a fill.
+    filled_by       INTEGER CHECK (filled_by IS NULL OR (typeof(filled_by)='integer' AND filled_by BETWEEN 1 AND 4294967295)), -- the filler's contract.id; no foreign key (contract has no unique id key)
+    fill_cause      TEXT    CHECK (fill_cause IS NULL OR (typeof(fill_cause)='text' AND fill_cause IN ('price','arrival','standing','rating'))), -- contract.FillCause
+    CHECK ((filled_by IS NULL) = (fill_cause IS NULL)),
+    CHECK (filled_by IS NULL OR (is_offer = 1 AND conflict_id IS NOT NULL)),
     CHECK (conflict_id IS NOT NULL OR (side = 'defender' AND on_station_by IS NULL AND close_day IS NULL)),
     CHECK ((close_day IS NULL) = (on_station_by IS NULL) AND (close_day IS NULL OR close_day <= on_station_by)),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
@@ -615,6 +628,30 @@ CREATE TABLE contract (
 -- decision H3): no table or row changes. The source check refuses a v91
 -- store holding an offer or contract that wants its company on another day
 -- than its backer's strike day, which the v91 loader refused.
+-- Migration v95 → v96 (`migrateV95ToV96`; decision O9): the table is
+-- rebuilt (create–copy–drop–rename, rows in stored order, every ord and id
+-- kept, ix_contract_cid recreated); every row gains filled_by and
+-- fill_cause NULL: no v95 offer was filled.
+
+-- Pending NPC bids (v96; docs/p5d-conflict-world-design.md §G, decisions
+-- O1, O2): one row per bid, in (conflict, side) order, one per side. The
+-- loader (competition.validate) also refuses a bid on a resolved or standing
+-- conflict, a side whose faction hires no one, before its side's posting
+-- day, a fill day at or before today, at or after the strike or not
+-- bid_fill_days_min..bid_fill_days_max days after the posting day, and bids
+-- out of order. Migration v95 → v96 creates it empty.
+CREATE TABLE position_bid (
+    cid             INTEGER NOT NULL,
+    ord             INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0),
+    conflict_id     INTEGER NOT NULL CHECK (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295), -- -> conflict.id
+    side            TEXT    NOT NULL CHECK (typeof(side)='text' AND side IN ('aggressor','defender')), -- contract.ConflictSide
+    fill_day        INTEGER NOT NULL CHECK (typeof(fill_day)='integer' AND fill_day BETWEEN 0 AND 4294967295),
+    PRIMARY KEY (cid, conflict_id, side),
+    UNIQUE (cid, ord),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, conflict_id) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX ix_position_bid_cid ON position_bid(cid);
 
 -- Operations instantiated on a contract: missions offered during arc beats.
 -- (P4b) A row exists from instantiation through the campaign save; outcome is

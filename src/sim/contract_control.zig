@@ -1096,8 +1096,11 @@ fn findOffer(gs: *GameState, offer_id: types.ContractId) ?usize {
 /// need it threatens are one war, whose need's position is its defender's,
 /// decision Q8): both sides are barred per outfit, so another outfit's
 /// position never refuses it. A position with no backer is never refused
-/// for either. Pure.
-pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract, outfit: types.Outfit) error{ TooLateToArrive, OppositeSide }!void {
+/// for either. Before both, `error.PositionFilled` for an offer an NPC bid
+/// filled (`Contract.filled`; §G "Competition for positions", decision O8).
+/// Pure.
+pub fn requireOpenPosition(gs: *const GameState, offer: *const contract_mod.Contract, outfit: types.Outfit) error{ PositionFilled, TooLateToArrive, OppositeSide }!void {
+    if (offer.filled != null) return error.PositionFilled;
     return requireSlotOpen(gs, .{ .close_day = offer.close_day, .conflict_id = offer.conflict_id, .side = offer.side }, outfit);
 }
 
@@ -1417,8 +1420,31 @@ comptime {
 /// posted by no board; the company off its world; its base HQ's funds moved
 /// by the advance and signing bonus less the freight at the full rate, with
 /// no ledger row and no line (R11b-D9); and the staged `.politics` stream.
-/// A refusal, `OutOfMemory` or `CorruptSave` changes nothing.
+/// A refusal, `OutOfMemory` or `CorruptSave` changes nothing. Composes
+/// `prepareHire` and `commitHire`.
 pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: contract_mod.ConflictSide, company_force: types.ForceId) (HireRefusal || error{ OutOfMemory, CorruptSave })!types.ContractId {
+    const prepared = try prepareHire(gs, conflict_id, side, company_force);
+    return commitHire(gs, &prepared);
+}
+
+/// An NPC hire validated and drawn but not committed (`prepareHire`): the
+/// contract under the next `ContractId`, the company force it moves, the
+/// base HQ whose funds it moves and by how much, and the `.politics` stream
+/// after its draws.
+pub const PreparedHire = struct {
+    contract: contract_mod.Contract,
+    company_force: types.ForceId,
+    base_hq: types.HqId,
+    base_funds_delta: types.CBills,
+    politics: std.Random.DefaultPrng,
+};
+
+/// `hireMercCompany`'s validation and preparation: every check, the draws on
+/// a copy of `.politics`, and room for one more contract in
+/// `gs.contracts`; nothing observable changes. The commit (`commitHire`)
+/// cannot fail while no contract is added in between. Its refusals and
+/// errors are `hireMercCompany`'s.
+pub fn prepareHire(gs: *GameState, conflict_id: types.ConflictId, side: contract_mod.ConflictSide, company_force: types.ForceId) (HireRefusal || error{ OutOfMemory, CorruptSave })!PreparedHire {
     // ---- VALIDATE: no mutation, no draw ----
     const force = try requireCompany(gs, company_force);
     const company_id = switch (force.outfit) {
@@ -1455,7 +1481,7 @@ pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: cont
         .beachhead = false,
         .dist_ly = dist,
         .hq = .none,
-        .base = types.applyBp(contract_market.companyOpsCost(gs, force.outfit), contract_market.market_margin_bp),
+        .base = contract_market.npcPayBase(gs, force.outfit),
         .rating_pay_bp = types.full_bp,
         .employer_cooling = false,
         .employer_standing = 0,
@@ -1474,14 +1500,28 @@ pub fn hireMercCompany(gs: *GameState, conflict_id: types.ConflictId, side: cont
     const money = acceptanceMoney(&c);
     c.monthly_net = money.monthly_net;
     try gs.contracts.ensureUnusedCapacity(gs.allocator(), 1);
+    return .{
+        .contract = c,
+        .company_force = company_force,
+        .base_hq = base_hq.id,
+        .base_funds_delta = money.signing - money.freight,
+        .politics = rng.prngs[@intFromEnum(rng_mod.Stream.politics)],
+    };
+}
 
-    // ---- COMMIT: cannot fail ----
-    gs.contracts.putAssumeCapacity(c.id, c);
+/// Commit a hire `prepareHire` prepared on the campaign as it still stands
+/// (no contract added since): the contract under its id, the next
+/// `ContractId`, the company off its world, its base HQ's funds and the
+/// staged `.politics` stream. Cannot fail. Returns the contract's id
+/// (rule 16).
+pub fn commitHire(gs: *GameState, prepared: *const PreparedHire) types.ContractId {
+    std.debug.assert(@intFromEnum(prepared.contract.id) == gs.next_contract_id);
+    gs.contracts.putAssumeCapacity(prepared.contract.id, prepared.contract);
     gs.next_contract_id += 1;
-    force.location_planet = null;
-    base_hq.funds += money.signing - money.freight;
-    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng.prngs[@intFromEnum(rng_mod.Stream.politics)];
-    return c.id;
+    gs.force(prepared.company_force).?.location_planet = null;
+    gs.hqs.getPtr(prepared.base_hq).?.funds += prepared.base_funds_delta;
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = prepared.politics;
+    return prepared.contract.id;
 }
 
 test "an offer carries its backer's opposition, and acceptance sizes the pool from it" {

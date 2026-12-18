@@ -438,6 +438,9 @@ pub const Error = error{
     CompanyInTransit,
     TooLateToArrive,
     OppositeSide,
+    /// An NPC bid filled the offer's position (docs/p5d-conflict-world-design.md
+    /// §G; decision O8).
+    PositionFilled,
     NoPlan,
     IllegalFit,
     RefitClassTooHigh,

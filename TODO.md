@@ -452,9 +452,21 @@ A package has one primary invariant or subsystem outcome.
   instigate, are never targeted and hold no seat; the who's-who shows
   former rulers, standing and history; schema v95 with a chained v71–v94 →
   v95 migration.
-- [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes
-  including arrival); a fill is an NPC company's contract. Needs P5d.1f and
-  R11b.
+- [x] P5d.1o competition: per-side bids on `.politics` — on its posting day
+  a hiring offensive side draws below `bid_chance_bp` (5 000) and on a hit a
+  fill day `bid_fill_days_min` (7) to `bid_fill_days_max` (21) days on,
+  kept as a pending `position_bid` only before the strike
+  (`competition.runDaily`, after `merc_contracts.runDaily`); on the fill day
+  the side's candidates, cheapest (`contract_market.npcPayBase`), then
+  earliest, then by id, are tried through the NPC hire
+  (`contract_control.prepareHire`), the first admitted committed as an R11
+  contract for the strike, else the bid lapses; on each player board the
+  lowest-id open offer of that side the bidder beats on a cause
+  (`contract.fillCause`: price, arrival, standing, rating) is marked filled,
+  its `closes` cell `filled` and its brief naming the company, its pay and
+  the cause; `accept` and `negotiate` refuse it `PositionFilled`, consuming
+  nothing; bids and fills read no player state; schema v96 with a chained
+  v71–v95 → v96 migration.
 - [ ] P5d.1p political decisions: in-reach, stake-bearing happenings raise
   personage-owned inbox decisions with a deadline and default. Needs P5d.1g
   and P5d.1n.

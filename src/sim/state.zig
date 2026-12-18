@@ -407,6 +407,11 @@ pub const GameState = struct {
     /// order (docs/p5d-conflict-world-design.md §K; decisions B3, B7;
     /// `politics.validate`). Keys and text live in the campaign arena.
     conflict_beats: std.ArrayListUnmanaged(conflict_mod.Beat) = .empty,
+    /// Every pending NPC bid on an offensive conflict's side, one per side
+    /// at most, in (`ConflictId`, side) order (docs/p5d-conflict-world-design.md
+    /// §G "Competition for positions"; decisions O1, O2;
+    /// `competition.validate`). A bid leaves on its fill day.
+    position_bids: std.ArrayListUnmanaged(conflict_mod.PositionBid) = .empty,
     /// Every news item the outfit heard, in id (emission) order
     /// (docs/p5d-conflict-world-design.md §K "News"; `news.validate`).
     /// Text and keys live in the campaign arena.
@@ -1632,6 +1637,7 @@ pub const GameState = struct {
         .{ "conflicts", .persisted },
         .{ "next_conflict_id", .persisted },
         .{ "conflict_beats", .persisted },
+        .{ "position_bids", .persisted },
         .{ "news_items", .persisted },
         .{ "next_news_id", .persisted },
     };

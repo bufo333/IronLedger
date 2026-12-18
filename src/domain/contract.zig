@@ -104,6 +104,63 @@ pub const ConflictSide = enum {
     }
 };
 
+/// Why an NPC bid took a position from the player's offer
+/// (docs/p5d-conflict-world-design.md §G "Competition for positions";
+/// decisions D5, O4), in §G's order. Persisted by tag name.
+pub const FillCause = enum {
+    price,
+    arrival,
+    standing,
+    rating,
+
+    /// "lower price" — the cause as the offer's brief prints it (decision O7).
+    pub fn label(self: FillCause) []const u8 {
+        return switch (self) {
+            .price => "lower price",
+            .arrival => "earlier arrival",
+            .standing => "better standing",
+            .rating => "better rating",
+        };
+    }
+};
+
+/// A player offer an NPC bid filled (decisions O4, O8): the NPC contract
+/// that took the position and why.
+pub const Fill = struct {
+    contract: types.ContractId,
+    cause: FillCause,
+};
+
+/// What the employer weighs of the player for one offer against a bid
+/// (`fillCause`).
+pub const OfferStanding = struct {
+    /// The offer's monthly pay (`Terms.base_pay_month`).
+    pay_month: types.CBills,
+    /// The day the player's best-placed company would be on the world if it
+    /// took the offer on the fill day (`contract_market.offerTransitDays`).
+    arrive_day: u32,
+    /// The player's standing with the offer's employer (`GameState.standing`).
+    standing: i32,
+    /// The player's rating pay multiplier (`rating.payBp`).
+    rating_pay_bp: types.Bp,
+};
+
+/// The cause on which an NPC bid whose contract pays `bid_pay_month` a
+/// month and arrives on `bid_arrive_day` beats the player's `offer` (§G;
+/// decisions D5, O4), the first that holds in §G's order: `price` (the bid
+/// is paid less), `arrival` (the bid arrives sooner), `standing` (the
+/// player's standing with the employer is below the bidder's neutral 0) and
+/// `rating` (the player's rating pay multiplier is below the bidder's
+/// neutral `types.full_bp`, R11b-D2); null when none holds and the employer
+/// still prefers the player. Equal pay or arrival is no cause. Pure.
+pub fn fillCause(bid_pay_month: types.CBills, bid_arrive_day: u32, offer: OfferStanding) ?FillCause {
+    if (bid_pay_month < offer.pay_month) return .price;
+    if (bid_arrive_day < offer.arrive_day) return .arrival;
+    if (offer.standing < 0) return .standing;
+    if (offer.rating_pay_bp < types.full_bp) return .rating;
+    return null;
+}
+
 /// Who runs the show (AtB/CamOps command rights). Integrated: the
 /// employer's officers command — more fights, half the salvage, harder
 /// grading, no training lances, scouts pulled into the line, +10% pay.
@@ -333,6 +390,10 @@ pub const Contract = struct {
     /// `contract_market.closeDay`); null when it closes at the next month
     /// start instead.
     close_day: ?u32 = null,
+    /// Set only on a player offer an NPC bid filled (decisions O4, O8):
+    /// it stays on its board until it retires, and accepting or negotiating
+    /// it is refused `PositionFilled`. Null on every contract.
+    filled: ?Fill = null,
 
     /// The company is out on it: in transit to the world or on station.
     pub fn isRunning(self: *const Contract) bool {
@@ -471,6 +532,32 @@ pub fn monthlyPayment(
     pay = types.applyBp(pay, employer_mult_bp);
     pay = types.applyBp(pay, reputation_mult_bp);
     return pay;
+}
+
+test "a fill's cause is the first of price, arrival, standing and rating the bid beats the offer on, and none when it beats it on nothing" {
+    // Decisions D5, O4: §G's order.
+    const even: OfferStanding = .{ .pay_month = 100_000, .arrive_day = 40, .standing = 0, .rating_pay_bp = types.full_bp };
+    const Case = struct { name: []const u8, pay: types.CBills, arrive: u32, offer: OfferStanding, want: ?FillCause };
+    const cases = [_]Case{
+        .{ .name = "price alone", .pay = 99_999, .arrive = 40, .offer = even, .want = .price },
+        .{ .name = "arrival alone", .pay = 100_000, .arrive = 39, .offer = even, .want = .arrival },
+        .{ .name = "standing alone", .pay = 100_000, .arrive = 40, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = -1, .rating_pay_bp = types.full_bp }, .want = .standing },
+        .{ .name = "rating alone", .pay = 100_000, .arrive = 40, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = 0, .rating_pay_bp = types.full_bp - 1 }, .want = .rating },
+        .{ .name = "price over arrival", .pay = 90_000, .arrive = 10, .offer = even, .want = .price },
+        .{ .name = "arrival over standing", .pay = 100_000, .arrive = 10, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = -50, .rating_pay_bp = types.full_bp }, .want = .arrival },
+        .{ .name = "standing over rating", .pay = 100_000, .arrive = 40, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = -50, .rating_pay_bp = 8_000 }, .want = .standing },
+        .{ .name = "all four: price", .pay = 1, .arrive = 1, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = -50, .rating_pay_bp = 8_000 }, .want = .price },
+        .{ .name = "equal pay and arrival, standing 0, rating full: none", .pay = 100_000, .arrive = 40, .offer = even, .want = null },
+        .{ .name = "dearer and later, good standing and rating: none", .pay = 150_000, .arrive = 60, .offer = .{ .pay_month = 100_000, .arrive_day = 40, .standing = 30, .rating_pay_bp = 12_000 }, .want = null },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.name});
+        try std.testing.expectEqual(case.want, fillCause(case.pay, case.arrive, case.offer));
+    }
+    try std.testing.expectEqualStrings("lower price", FillCause.price.label());
+    try std.testing.expectEqualStrings("earlier arrival", FillCause.arrival.label());
+    try std.testing.expectEqualStrings("better standing", FillCause.standing.label());
+    try std.testing.expectEqualStrings("better rating", FillCause.rating.label());
 }
 
 test "garrison classification" {

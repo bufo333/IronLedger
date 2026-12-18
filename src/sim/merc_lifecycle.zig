@@ -3984,7 +3984,10 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     // on `.politics`: a hire's money and monthly pay are in their bases'
     // funds. The first hires are on day 31, the first month start
     // (conflicts 234 and 235 hire companies 7 and 11), and the run makes
-    // five, every one a recruitment. Each 1st's intrigues draw on
+    // eight: seven recruitments and one defence. Each hiring side draws its
+    // NPC bid on `.politics` on its posting day, after the day's hires
+    // (docs/p5d-conflict-world-design.md §G, decisions O1, O2). Each 1st's
+    // intrigues draw on
     // `.politics` after its schemes and threats, before the day's hires
     // draw their terms. Each hire on station
     // fights its own engagements from its conflict's strike, every draw on
@@ -4007,7 +4010,7 @@ test "a fixed-seed campaign's NPC trajectory over thirteen monthly passes is pin
     try churnNpcsForTest(&gs);
     _ = try commands.execute(&gs, .{ .advance_days = 410 });
     try std.testing.expectEqual(@as(u32, 420), gs.clock.day_index);
-    try std.testing.expectEqual(@as(u64, 5632973969878718712), try npcTrajectoryForTest(&gs));
+    try std.testing.expectEqual(@as(u64, 8276671637682557486), try npcTrajectoryForTest(&gs));
 }
 
 /// Every unit of merc company `id` in the line is seated by a fit crew

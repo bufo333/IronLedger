@@ -1888,7 +1888,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         // The report holds the company and rival met and the opposing
         // line's ROE: none and standard on either path.
         try std.testing.expectEqual(types.MercCompanyId.none, gs.battle_reports.kept.items[0].opposing_company);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 12082025527055278117) else @as(u64, 6189719236529327772), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 18362976793886424636) else @as(u64, 8085086728073374774), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -5873,7 +5873,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // Each report also holds the company and rival met, the opposing
     // line's ROE and each rolled phase's enemy ROE term: none, standard and
     // 0 here.
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 11496912417982808140 }, .{ .enemy = "PER", .pinned = 3973303308335527269 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 14890441643711551302 }, .{ .enemy = "PER", .pinned = 12141731408241543197 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();

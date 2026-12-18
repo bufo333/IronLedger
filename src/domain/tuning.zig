@@ -1042,6 +1042,17 @@ pub const Tuning = struct {
         /// offensive conflict's resolution, per side served or failed, on
         /// the -100..100 standing scale (decision N5).
         personage_standing_step: u8,
+        /// Chance, in basis points of `types.full_bp`, that a hiring
+        /// offensive conflict side draws an NPC bid on its posting day
+        /// (`competition.runDaily`; docs/p5d-conflict-world-design.md §G
+        /// "Competition for positions", decisions O1, O2). Drawn on
+        /// `.politics`, once per side.
+        bid_chance_bp: types.Bp,
+        /// Fewest and most days after a side's posting day on which its bid
+        /// fills, inclusive (`conflict.bidFillDay`; decision O2). Drawn on
+        /// `.politics` on a hit.
+        bid_fill_days_min: u32,
+        bid_fill_days_max: u32,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

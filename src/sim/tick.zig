@@ -17,6 +17,7 @@ const faction_surplus = @import("faction_surplus.zig");
 const black_market = @import("black_market.zig");
 const merc_lifecycle = @import("merc_lifecycle.zig");
 const merc_contracts = @import("merc_contracts.zig");
+const competition = @import("competition.zig");
 const politics = @import("politics.zig");
 const maintenance = @import("maintenance.zig");
 const contract_events = @import("contract_events.zig");
@@ -644,13 +645,16 @@ fn runSupplyConsumption(gs: *GameState) !void {
 /// daily and schemes on the 1st (docs/p5d-conflict-world-design.md §K);
 /// the merc companies' contracts run and their hires are made
 /// (`merc_contracts.runDaily`, §K step 1) after the political world moves;
-/// the contract board posts and retires its positions daily, after both
-/// (§A posting cadence); site-market listings refresh on the 1st.
+/// the NPC bids fill and roll (`competition.runDaily`, §G) after the NPC
+/// contract step; the contract board posts and retires its positions daily,
+/// after all three (§A posting cadence), so a filled offer is marked before
+/// the board posts; site-market listings refresh on the 1st.
 fn runMarkets(gs: *GameState) !void {
     try artillery.syncMarkets(gs);
     try contract_market.churnCandidates(gs); // people move daily
     try politics.advanceWorld(gs);
     try merc_contracts.runDaily(gs);
+    try competition.runDaily(gs);
     try contract_market.refresh(gs);
     if (gs.clock.date.day != 1) return;
     try contract_market.refreshListings(gs);

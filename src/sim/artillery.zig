@@ -902,7 +902,7 @@ test "fixed seed artillery acquisition attachment freight and disposal script ha
     // magazines, service checkpoint and acquisition/transport history together
     // (docs/p2-artillery-operations-design.md,
     // Acquisition, placement, sale and defaults).
-    try std.testing.expectEqual(@as(u64, 13636533112245353778), digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u64, 40723778675042020), digest.stateHash(&gs));
 }
 
 fn validatePlacement(gs: *GameState, f: dom.Formation) error{CorruptSave}!void {

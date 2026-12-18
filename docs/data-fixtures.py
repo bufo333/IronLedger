@@ -173,6 +173,9 @@ CASES = [
     ("no intrigues a month", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.intrigues_per_month = \d+,", ".intrigues_per_month = 0,")}, True),
     ("a governor-removal loyalty bound off the relation weight scale", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.intrigue_depose_loyalty_max = \d+,", ".intrigue_depose_loyalty_max = 101,")}, True),
     ("a personage standing step of zero", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.personage_standing_step = \d+,", ".personage_standing_step = 0,")}, True),
+    ("a bid chance above the whole", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.bid_chance_bp = [\d_]+,", ".bid_chance_bp = 10_001,")}, True),
+    ("a bid fill minimum of zero", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.bid_fill_days_min = \d+,", ".bid_fill_days_min = 0,")}, True),
+    ("a bid fill minimum above its maximum", lambda: {"tables/tuning.zon": mutate("tables/tuning.zon", r"\.bid_fill_days_min = \d+,", ".bid_fill_days_min = 22,")}, True),
 ]
 
 

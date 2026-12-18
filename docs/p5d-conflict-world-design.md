@@ -924,6 +924,36 @@ no row (`migrateV91ToV92`).
 - A fill becomes a §D commitment with travel, and can be the player's
   opposition on the other side.
 
+**Landed in P5d.1o** (decisions O1–O9), at schema v96. A bid is per side,
+not per player offer (O1): on its posting day (`conflict.postsFrom`) a
+hiring offensive side draws once on `.politics` below `bid_chance_bp`
+(`competition.rollBid`; `.politics`, not `.rivals`, which the player's
+acceptance advances); on a hit a second draw of `bid_fill_days_min` to
+`bid_fill_days_max` days gives the fill day, and a fill day not before the
+strike records no bid (O2). Pending bids are `GameState.position_bids`.
+Standing needs draw none (O6). The markets-phase step is
+`competition.runDaily`, after `merc_contracts.runDaily` and before the
+board posts: fills, then rolls. On the fill day the side's hire candidates
+(`merc_contracts.rankCandidates`), ranked lowest price
+(`contract_market.npcPayBase`), then earliest arrival, then
+`MercCompanyId` (`competition.Bidder.before`), are tried through the NPC
+hire's preparation (`contract_control.prepareHire`); the first admitted is
+committed as an ordinary R11 contract for the strike (O3), counted in
+`sideHires` and not capped by it (O5); with none admitted the bid lapses,
+nothing drawn. On each player board the lowest-`ContractId` open offer of
+the side the bidder beats on a cause (`contract.fillCause`: price, arrival
+against the player's ETA, standing below 0, rating below C) is marked
+filled with the filler and the cause (`competition.boardMarks`, O4); an
+offer the bidder beats on nothing stays open. The filled offer stays on its
+board until its close day (O8), its `closes` cell reading `filled` and its
+brief "filled by <company> at <pay>/mo — <cause>" (O7); `accept` and
+`negotiate` refuse it `PositionFilled` before any draw. No log line, news
+item or stop. Bids and fills read no player presence, board, acceptance,
+rating or standing (§K); the marks alone read them. With the shipped
+`// TUNE` values and travel times most bids lapse: the fixed-seed 24-month
+report (`competition` tests) rolled 92 sides, 34 bids, 5 late rolls and 53
+misses, and every due bid lapsed, each bidder too far to reach the strike.
+
 ## §H Corpus: size, provenance and composition (D6, D8)
 
 - **Composition (three layers, each row's layer internal metadata, never
@@ -1088,7 +1118,18 @@ rule-51 refusal applies to older stores. The loader fails closed on:
   1st, an unknown template, a missing or repeated personage, a world other
   than its effect's or empty or non-UTF-8 text; an `intrigue` news item
   naming a conflict or no loaded record, two items for one record, a record
-  on another kind, or one beyond reach of its record's world.
+  on another kind, or one beyond reach of its record's world;
+- a pending `position_bid` (schema v96, P5d.1o) on an unknown, resolved or
+  standing conflict, on a side whose faction hires no one, before its
+  side's posting day, with a fill day at or before today, at or after the
+  strike or not `bid_fill_days_min` to `bid_fill_days_max` days after the
+  posting day, or out of (`ConflictId`, side) order or twice for a side; a
+  filled offer with no backer or board, whose filler is unknown, the
+  player's, of another conflict, side or station day, or taken after today,
+  or a second filled offer of one board, conflict and side; and a contract
+  carrying a fill (`competition.validate`). The executable schema refuses an
+  unknown cause, a filler without a cause or the reverse, and a fill on a
+  row that is not an offer with a backer.
 
 Every field is classified (rule 45) and digest-covered (rule 53). `.politics`
 is a new stream with a permanent salt (rule 57). §L's draws stay on the
@@ -1145,6 +1186,14 @@ player's cores, then the aggressor sides' hires for the conflicts still
 preparing. It writes no line or news (R11b-D9); hire and arrival news is a
 later item. The asymmetric test above also holds the merc companies'
 contracts and movements equal.
+
+**Landed in P5d.1o.** The NPC bids (§G) follow step 1 in the same phase,
+before the board posts: `competition.runDaily` fills the bids due today,
+then rolls the sides posting today. It reads no player presence, board,
+acceptance, rating or standing, so it needs no exception (decision O1); the
+asymmetric test and the accepted-position twin also hold the bids, the
+fills and `.politics` equal, and a third twin shows a player taking one of a
+pending bid's side offers before its fill day changes no filler.
 
 - **Rule:** player presence and visibility are never inputs to progression.
 - **Test (asymmetric, rule 71):** two campaigns on the same seed, with the HQ on
@@ -1634,7 +1683,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.1m** quiet-contract threats (landed) | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery (Q1–Q10; schema v93) | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n.1** scheduled beats (landed) | `political_events.zon` `beat` family; each offensive conflict's beat schedule from its strike; beats change the forces and the held positions follow; persisted beat records and beat news (B1–B8; schema v94) | 1c, 1g | beat order by (day, id); stored text survives a template edit |
 | **P5d.1n.2** intrigue — landed | `intrigue` family on each 1st by `PersonageId`; personage refs and personage-only news; resolution's personage consequences (deposition, grudges, standing) | 1n.1, 1c, 1g | landed: decisions N1–N13 at schema v95; owner tests for status, succession, standing and each intrigue effect; resolution and intrigue reach twins; position-independence twins; failure-atomicity sweeps of a resolution day and a 1st; v94 → v95 migration fixture, failure and refusal tests |
-| **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
+| **P5d.1o** competition (landed) | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | landed: decisions O1–O9 at schema v96; per-side bids on `.politics`; the cause owner's table test (§G's order); bidder tie order; close-day priority; per-board marking on two asymmetric boards; refusals with the full digest unchanged; position-independence twins with fills and lapses; failure-atomicity sweeps of a fill day and a roll day; v95 → v96 migration fixture, failure and refusal tests; fixed-seed report |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting (landed) | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule; CR1–CR5) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
 | **P5d.4l** NPC artillery (not scheduled) | John's choice (2026-12-10): not at this time. Do not start it. If later dispatched, NPC artillery uses the player's formation records under an outfit, then earned artillery growth | explicit dispatch | defined by its own plan |
@@ -1695,9 +1744,9 @@ removed.
 | P5d.1 — breach | §D "Release" | R11 (contract breached on dissolution); P5d.5a (landed: concede or breach when unable to field, U1–U3) |
 | P5d.5 — added rule: a rival met as opposing force is named in the briefing and the after-action report, and its standing moves | §D "Rival overlay" | P5d.5b (landed: V1–V4) |
 | P5d.1 — completion | §D "Release", §C resolution | R11 |
-| P5d.1 — NPC companies bid on the offers the player sees | §G | 1o |
-| P5d.1 — the board says who took it and at what price | §G | 1o |
-| P5d.1 — a lost bid names its cause (rating, standing, price, speed) | §G | 1o (speed is `arrival`, the bidder's arrival day against the player's ETA) |
+| P5d.1 — NPC companies bid on the offers the player sees | §G | 1o (landed: a bid per side of the conflict the offers serve, O1) |
+| P5d.1 — the board says who took it and at what price | §G | 1o (landed: the filled offer's brief, O7) |
+| P5d.1 — a lost bid names its cause (rating, standing, price, speed) | §G | 1o (landed; speed is `arrival`, the bidder's arrival day against the player's ETA; O4) |
 | P5d.4 — 12 companies / 16 active mechs / 50M | §L8 | 4b (D23–D25 set how the 50M applies per band); R2 (as units) |
 | P5d.4 — shared mech-market replacement | §L | 4b (band targets); R9 (the player's buy owners at the base HQ); R13 (upgrades) |
 | P5d.4 — player-equivalent operating costs | §L | R12 (landed: the player's own bill owners) |
@@ -1733,6 +1782,7 @@ whose design depends on a different choice is re-planned.
   own people (P2).
 - **D5 — competition.** *Recommended:* P5d.1o with causes rating, standing,
   price and arrival. *Alternatives:* drop bidding; move it to P5f.
+  **Settled by O1–O9** (the P5d.1o plan): the recommendation.
 - **D6 — corpus.** *Recommended:* three labelled layers. Procedural rulers come
   first (1a), and canon and authored rows follow (1d). The target is about
   3,000 scenarios from about 60 templates. *Alternatives:* authored-only;
@@ -2812,6 +2862,55 @@ whose design depends on a different choice is re-planned.
     and holds no seat for the who's-who, the standing needs or the
     schemes. *Alternatives:* its standing need stands down at once; its
     relations are stripped.
+- **O1 to O9 — competition. John's choices (the P5d.1o plan's
+  recommendations):**
+  - *O1 — what a bid is, and whose state it reads.* One bid per side of an
+    offensive conflict, rolled on that side's posting day from conflict
+    state only; on its fill day the bidder is chosen from merc company state
+    only and hired as an R11 contract whether or not the player holds a
+    position of that side; the player's boards only show the fill and refuse
+    the filled offer; no §K exception. *Alternatives:* a bid per posted
+    player offer (a new §K exception); a player holding the side's position
+    cancels the bid (against H3).
+  - *O2 — share and timing.* On its posting day, a side whose faction hires
+    draws once on `.politics` below `bid_chance_bp` (5 000, `// TUNE`); on a
+    hit one draw of `bid_fill_days_min` (7, `// TUNE`) to
+    `bid_fill_days_max` (21, `// TUNE`) days gives the fill day; a fill day
+    not before the strike records no bid, both draws spent, so every fill
+    takes a strike-day position. *Alternatives:* other values; clamp a late
+    fill day to the day before the strike.
+  - *O3 — the bidder.* Chosen on the fill day among the side's hire
+    candidates in §G's tie order: lowest price (the company's pay base),
+    then earliest arrival, then standing and rating (neutral for every merc
+    company, R11b-D2), then lowest `MercCompanyId`; each tried through the
+    NPC hire, a refusal passing to the next; none hired: the bid lapses.
+    *Alternative:* the bidder fixed on the roll day.
+  - *O4 — which offers a fill closes, and the cause.* The first of price,
+    arrival (against the player's ETA), standing (below 0) and rating (pay
+    multiplier below the whole) on which the bidder beats the offer; on each
+    player board the lowest-`ContractId` open, unfilled offer of the side
+    with a cause is filled; an offer the bidder beats on nothing stays open;
+    offers posted after the fill day are not filled. *Alternatives:* every
+    open offer of the side filled; a fallback cause.
+  - *O5 — fills and the strike-hire cap.* A fill counts in `sideHires` and
+    is not capped by `npc_hires_per_side`. *Alternative:* a fill only below
+    the cap.
+  - *O6 — standing needs.* Their positions draw no bid and are never
+    filled. *Alternative:* an NPC standing-need hire rule first.
+  - *O7 — what the player sees.* The board's `closes` cell reads `filled`
+    (dim); the brief appends "filled by <company> at <pay>/mo — <cause>",
+    the company's name escaped, the pay by `moneyShort`, the cause labels
+    "lower price", "earlier arrival", "better standing", "better rating"; no
+    log line, news item or stop. *Alternative:* a `[contract]` line per
+    filled offer.
+  - *O8 — the refusal and the row's life.* `accept` of a filled offer is
+    refused `PositionFilled` first among the position checks, and
+    `negotiate` before its roll; the filled offer stays on its board until
+    its close day retires it, counting in the board's caps.
+    *Alternative:* remove it on the fill day.
+  - *O9 — migrated campaigns.* Every v95 offer is unfilled and no bid is
+    pending; a v95 conflict whose sides' posting days are past never draws
+    a bid.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

@@ -338,6 +338,36 @@ pub fn hireKind(c: *const Conflict, side: ConflictSide, on_station_by: ?u32) ?Hi
     return null;
 }
 
+/// A pending NPC bid on one side of an offensive conflict
+/// (docs/p5d-conflict-world-design.md §G "Competition for positions";
+/// decisions O1-O3): on `fill_day` the best eligible merc company takes that
+/// side's strike-day position as a contract (`competition.runDaily`). Kept
+/// in `GameState.position_bids`, one per side at most, in (`ConflictId`,
+/// side) order (`bidBefore`).
+pub const PositionBid = struct {
+    conflict: types.ConflictId,
+    side: ConflictSide,
+    fill_day: u32,
+};
+
+/// Whether bid `a` comes before bid `b` in the bids' order: lower
+/// `ConflictId` first, then the aggressor's before the defender's. Pure.
+pub fn bidBefore(a: PositionBid, b: PositionBid) bool {
+    if (a.conflict != b.conflict) return @intFromEnum(a.conflict) < @intFromEnum(b.conflict);
+    return @intFromEnum(a.side) < @intFromEnum(b.side);
+}
+
+/// The day a bid rolled on its side's posting day `posting_day` with a drawn
+/// offset of `offset_days` fills (decision O2): `posting_day + offset_days`
+/// when that day falls before `strike_day`, so every fill takes a
+/// strike-day position (`hireStationDay`) and none is an escalation; null on
+/// or after it (no bid). The sum is taken in u64, so no day overflows. Pure.
+pub fn bidFillDay(posting_day: u32, offset_days: u32, strike_day: u32) ?u32 {
+    const day = @as(u64, posting_day) + offset_days;
+    if (day >= strike_day) return null;
+    return @intCast(day);
+}
+
 /// The side losing an offensive conflict at the aggressor's chance
 /// `aggressor_chance_bp` (decision H3): the side whose share of the
 /// resolution chance (`aggressorWinChanceBp`, of the forces and each side's
@@ -444,6 +474,26 @@ comptime {
     // A beat falls strictly after the strike or the beat before it.
     if (pol.beat_gap_days_min < 1) @compileError(file ++ "beat_gap_days_min must be at least 1");
     if (pol.beat_gap_days_min > pol.beat_gap_days_max) @compileError(file ++ "beat_gap_days_min must not exceed beat_gap_days_max");
+    // A bid is a share of the hiring sides, and fills strictly after the
+    // day it is rolled.
+    if (pol.bid_chance_bp < 0 or pol.bid_chance_bp > types.full_bp) @compileError(file ++ "bid_chance_bp must lie in 0..10000");
+    if (pol.bid_fill_days_min < 1) @compileError(file ++ "bid_fill_days_min must be at least 1");
+    if (pol.bid_fill_days_min > pol.bid_fill_days_max) @compileError(file ++ "bid_fill_days_min must not exceed bid_fill_days_max");
+}
+
+test "a bid fills its offset after its posting day while that is before the strike, none on or after it, and bids order by conflict then side" {
+    // Decision O2.
+    try std.testing.expectEqual(@as(?u32, 17), bidFillDay(10, 7, 50));
+    try std.testing.expectEqual(@as(?u32, 49), bidFillDay(30, 19, 50));
+    try std.testing.expectEqual(@as(?u32, null), bidFillDay(30, 20, 50));
+    try std.testing.expectEqual(@as(?u32, null), bidFillDay(30, 21, 50));
+    try std.testing.expectEqual(@as(?u32, null), bidFillDay(std.math.maxInt(u32), 1, std.math.maxInt(u32)));
+    const a: types.ConflictId = @enumFromInt(1);
+    const b: types.ConflictId = @enumFromInt(2);
+    try std.testing.expect(bidBefore(.{ .conflict = a, .side = .defender, .fill_day = 90 }, .{ .conflict = b, .side = .aggressor, .fill_day = 1 }));
+    try std.testing.expect(bidBefore(.{ .conflict = a, .side = .aggressor, .fill_day = 90 }, .{ .conflict = a, .side = .defender, .fill_day = 1 }));
+    try std.testing.expect(!bidBefore(.{ .conflict = a, .side = .defender, .fill_day = 1 }, .{ .conflict = a, .side = .aggressor, .fill_day = 90 }));
+    try std.testing.expect(!bidBefore(.{ .conflict = a, .side = .aggressor, .fill_day = 1 }, .{ .conflict = a, .side = .aggressor, .fill_day = 1 }));
 }
 
 test "status follows the days and the outcome" {

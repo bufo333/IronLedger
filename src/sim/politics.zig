@@ -2539,12 +2539,45 @@ test "a conflict no presence hears still resolves on its day, moves its world an
     try std.testing.expectEqual(@as(u32, 1), unheard.next_news_id);
 }
 
-test "two campaigns on one seed with their HQs on different worlds hold the same political world and the same merc company hires and movements, and their news differs" {
+/// The fills and lapses of NPC bids a twin's run made
+/// (`competition.runDaily`), and the bids it has based a bidder for.
+const BidTallyForTest = struct {
+    fills: usize = 0,
+    lapses: usize = 0,
+    placed: std.ArrayListUnmanaged(conflict.PositionBid) = .empty,
+
+    fn deinit(self: *BidTallyForTest) void {
+        self.placed.deinit(std.testing.allocator);
+    }
+};
+
+/// One day of a twin's markets phase: the political world, the NPC
+/// contracts and the NPC bids (`competition.runDaily`), tallied into
+/// `tally`. Each bid newly pending gets its fill a bidder that can arrive
+/// (`competition.placeBiddersForTest`), alike in twins sharing a political
+/// world. Tests only.
+fn marketsDayForTest(g: *GameState, tally: *BidTallyForTest) !void {
+    const competition = @import("competition.zig");
+    g.clock.advance();
+    try advanceWorld(g);
+    try merc_contracts.runDaily(g);
+    var due: usize = 0;
+    for (g.position_bids.items) |b| due += @intFromBool(b.fill_day == g.clock.day_index);
+    const contracts = g.contracts.count();
+    try competition.runDaily(g);
+    const hired = g.contracts.count() - contracts;
+    tally.fills += hired;
+    tally.lapses += due - hired;
+    try competition.placeBiddersForTest(g, &tally.placed);
+}
+
+test "two campaigns on one seed with their HQs on different worlds hold the same political world and the same merc company hires, bids, fills and movements, and their news differs" {
     // Rule 71 and §K "Progression is independent of the player": presence
     // decides only who hears, beats included (decision B7). The merc
-    // companies' hires and movements
-    // follow the political world in the same phase
-    // (`merc_contracts.runDaily`) and read no player presence either.
+    // companies' hires, the NPC bids and their fills, and the companies'
+    // movements follow the political world in the same phase
+    // (`merc_contracts.runDaily`, `competition.runDaily`; decision O1) and
+    // read no player presence either.
     var a = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer a.deinit();
     var b = GameState.init(std.testing.allocator, .{ .seed = 73022 });
@@ -2553,20 +2586,22 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     try createdForTest(&b);
     a.hqs.getPtr(a.seat()).?.planet_key = "skye";
     b.hqs.getPtr(b.seat()).?.planet_key = "tharkad";
+    var tallies = [_]BidTallyForTest{ .{}, .{} };
+    defer for (&tallies) |*t| t.deinit();
     // Two years: long enough for defender hires and an escalation, which
     // only a company that can arrive before the resolution answers.
     for (0..24) |_| {
-        for ([_]*GameState{ &a, &b }) |g| {
-            g.clock.advance();
-            try advanceWorld(g);
-            try merc_contracts.runDaily(g);
-            while (g.clock.date.day != 1) {
-                g.clock.advance();
-                try advanceWorld(g);
-                try merc_contracts.runDaily(g);
-            }
+        for ([_]*GameState{ &a, &b }, &tallies) |g, *t| {
+            try marketsDayForTest(g, t);
+            while (g.clock.date.day != 1) try marketsDayForTest(g, t);
         }
     }
+    // The window holds a fill and a lapse, the same in both.
+    try std.testing.expect(tallies[0].fills > 0 and tallies[0].lapses > 0);
+    try std.testing.expectEqual(tallies[0].fills, tallies[1].fills);
+    try std.testing.expectEqual(tallies[0].lapses, tallies[1].lapses);
+    try std.testing.expectEqualSlices(conflict.PositionBid, a.position_bids.items, b.position_bids.items);
+    try std.testing.expectEqual(npcHiresHashForTest(&a), npcHiresHashForTest(&b));
     // Hires were made, and some company has moved.
     var hires: usize = 0;
     var moved: usize = 0;
@@ -2648,9 +2683,10 @@ fn npcHiresHashForTest(gs: *const GameState) u64 {
     return h.final();
 }
 
-test "a campaign whose player holds an accepted, unfought position in a conflict and its twin that holds none hire the same merc companies, draw the same escalations and keep the same political world and .politics stream" {
-    // §K "Progression is independent of the player"; decision D14: the
-    // player's acceptance is never an input to a hire or an escalation.
+test "a campaign whose player holds an accepted, unfought position in a conflict and its twin that holds none hire the same merc companies, draw the same escalations and bids, fill them alike and keep the same political world and .politics stream" {
+    // §K "Progression is independent of the player"; decisions D14, O1: the
+    // player's acceptance is never an input to a hire, an escalation, a bid
+    // or a fill.
     var a = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer a.deinit();
     var b = GameState.init(std.testing.allocator, .{ .seed = 73022 });
@@ -2660,17 +2696,13 @@ test "a campaign whose player holds an accepted, unfought position in a conflict
     a.hqs.getPtr(a.seat()).?.planet_key = "skye";
     b.hqs.getPtr(b.seat()).?.planet_key = "skye";
     var held: ?types.ConflictId = null;
+    var tallies = [_]BidTallyForTest{ .{}, .{} };
+    defer for (&tallies) |*t| t.deinit();
     // Two years, as the presence twin's.
     for (0..24) |_| {
-        for ([_]*GameState{ &a, &b }) |g| {
-            g.clock.advance();
-            try advanceWorld(g);
-            try merc_contracts.runDaily(g);
-            while (g.clock.date.day != 1) {
-                g.clock.advance();
-                try advanceWorld(g);
-                try merc_contracts.runDaily(g);
-            }
+        for ([_]*GameState{ &a, &b }, &tallies) |g, *t| {
+            try marketsDayForTest(g, t);
+            while (g.clock.date.day != 1) try marketsDayForTest(g, t);
         }
         // Once the first offensive conflict opens, b's player takes its
         // defender position, accepted and never fought.
@@ -2705,6 +2737,10 @@ test "a campaign whose player holds an accepted, unfought position in a conflict
     for (a.contracts.values()) |*c| held_hires += @intFromBool(c.conflict_id == held.? and !a.contractOwnedByPlayer(c));
     try std.testing.expect(held_hires > 0);
     try std.testing.expectEqual(npcHiresHashForTest(&a), npcHiresHashForTest(&b));
+    try std.testing.expect(tallies[0].fills > 0 and tallies[0].lapses > 0);
+    try std.testing.expectEqual(tallies[0].fills, tallies[1].fills);
+    try std.testing.expectEqual(tallies[0].lapses, tallies[1].lapses);
+    try std.testing.expectEqualSlices(conflict.PositionBid, a.position_bids.items, b.position_bids.items);
     try std.testing.expect(a.conflict_beats.items.len > 0);
     try std.testing.expect(a.intrigues.count() > 0);
     inline for (.{ "personages", "personage_relations", "intrigues", "conflicts", "conflict_beats", "world_states" }) |field| {

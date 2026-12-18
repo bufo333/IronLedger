@@ -968,6 +968,16 @@ pub fn companyOpsCost(gs: *GameState, outfit: types.Outfit) types.CBills {
     return @max(@divTrunc(ops_cost, @max(1, companies)), tuning.market.min_ops_cost);
 }
 
+/// The month's pay base of a position an NPC company is priced for
+/// (docs/p5d-conflict-world-design.md R11b-D2): its own outfit's
+/// `companyOpsCost` with the market margin, and no difficulty multiplier,
+/// which is the player's alone. The NPC hire's terms
+/// (`contract_control.prepareHire`) and the bidder's price
+/// (`competition`, decision O3) both read it. Pure.
+pub fn npcPayBase(gs: *GameState, outfit: types.Outfit) types.CBills {
+    return types.applyBp(companyOpsCost(gs, outfit), market_margin_bp);
+}
+
 /// Expected monthly maintenance consumables of `outfit`:
 /// `maintenance.monthlyConsumablesEstimate`.
 fn maintenanceEstimate(gs: *GameState, outfit: types.Outfit) types.CBills {
@@ -1647,10 +1657,13 @@ pub fn offerBoardHq(gs: *GameState, offer: *const contract.Contract) types.HqId 
 /// CamOps negotiation, one round per offer: 2d6 + reputation edge
 /// + the command office's skill edge against a target eased by standing
 /// with the employer. Success moves the chosen term a step; a miss hardens
-/// the pay; a natural 2 and the employer walks away.
-pub fn negotiate(gs: *GameState, offer_index: usize, term: contract.NegotiableTerm) error{ NoSuchOffer, AlreadyNegotiated, TermAtCap, OutOfMemory }!NegotiateOutcome {
+/// the pay; a natural 2 and the employer walks away. An offer an NPC bid
+/// filled is refused `PositionFilled` before anything else, with no roll
+/// (docs/p5d-conflict-world-design.md §G; decision O8).
+pub fn negotiate(gs: *GameState, offer_index: usize, term: contract.NegotiableTerm) error{ NoSuchOffer, PositionFilled, AlreadyNegotiated, TermAtCap, OutOfMemory }!NegotiateOutcome {
     if (offer_index >= gs.contract_offers.items.len) return error.NoSuchOffer;
     const c = &gs.contract_offers.items[offer_index];
+    if (c.filled != null) return error.PositionFilled;
     if (c.negotiated) return error.AlreadyNegotiated;
     var probe = c.terms;
     if (!probe.improve(term)) return error.TermAtCap;

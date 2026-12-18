@@ -1081,6 +1081,31 @@ fn closesText(alloc: Alloc, c: *const contract_mod.Contract, day: u32) ![]const 
     return clock_mod.etaText(alloc, close, day);
 }
 
+/// An offer's board `closes` cell: `filled` (dim) for an offer an NPC bid
+/// filled (docs/p5d-conflict-world-design.md §G; decision O7), else
+/// `closesText`.
+fn boardClosesText(alloc: Alloc, c: *const contract_mod.Contract, day: u32) ![]const u8 {
+    if (c.filled != null) return "{d}filled{/}";
+    return closesText(alloc, c, day);
+}
+
+/// "  ·  filled by <company> at <pay>/mo — <cause>" for an offer an NPC bid
+/// filled (§G "a filled position says who and at what price"; decision O7):
+/// the filler's company by `unit_name`, escaped (rule 41), the filler
+/// contract's monthly pay (`moneyShort`) and the cause's label
+/// (`FillCause.label`); "" for an unfilled offer. `CorruptSave` for a
+/// filler no record holds or one the player holds.
+fn filledClause(alloc: Alloc, gs: *GameState, c: *const contract_mod.Contract) ![]const u8 {
+    const fill = c.filled orelse return "";
+    const filler = gs.contracts.getPtr(fill.contract) orelse return error.CorruptSave;
+    const company_id = switch (gs.contractOutfit(filler)) {
+        .player => return error.CorruptSave,
+        .merc_company => |id| id,
+    };
+    const company = gs.merc_companies.get(company_id) orelse return error.CorruptSave;
+    return std.fmt.allocPrint(alloc, "  ·  filled by {s} at {s}/mo — {s}", .{ try table.plain(alloc, company.unit_name), try moneyShort(alloc, filler.terms.base_pay_month), fill.cause.label() });
+}
+
 /// The day an offer wants the company on its world, or "—" for a
 /// position with none (a standing need's, or one with no backer).
 fn onStationText(alloc: Alloc, c: *const contract_mod.Contract, day: u32) ![]const u8 {
@@ -1143,16 +1168,18 @@ pub fn opposingForcesLine(alloc: Alloc, gs: *GameState, c: *const contract_mod.C
 /// "Timing"): its cause, the side it serves, the day it wants the company
 /// on the world, the day it closes, and the merc companies known on the
 /// other side today (`opposingForcesLine`, read live each day the offer is
-/// on the board; decision K5). Null past the board.
+/// on the board; decision K5), then for a filled offer who filled it, at
+/// what pay and why (`filledClause`; decision O7). Null past the board.
 pub fn offerBrief(alloc: Alloc, gs: *GameState, offer_id: types.ContractId) !?[]const u8 {
     const c = findOfferPtr(gs, offer_id) orelse return null;
     const day = gs.clock.day_index;
-    return try std.fmt.allocPrint(alloc, "{{a}}why{{/}} {s}  ·  {s} side  ·  on station {s}  ·  closes {s}  ·  {{a}}against{{/}} {s}", .{
+    return try std.fmt.allocPrint(alloc, "{{a}}why{{/}} {s}  ·  {s} side  ·  on station {s}  ·  closes {s}  ·  {{a}}against{{/}} {s}{s}", .{
         try causeLine(alloc, gs, c),
         sideText(c),
         try onStationText(alloc, c, day),
         try closesText(alloc, c, day),
         try opposingForcesLine(alloc, gs, c),
+        try filledClause(alloc, gs, c),
     });
 }
 
@@ -1344,7 +1371,7 @@ pub fn contracts(alloc: Alloc, gs: *GameState, board_hq_id: types.HqId) !Contrac
             try std.fmt.allocPrint(alloc, "{d}%{s}", .{ c.terms.salvage_pct, if (c.terms.salvage_exchange) " cash" else "" }),
             @tagName(c.terms.command_rights),
             try std.fmt.allocPrint(alloc, "{d}d", .{offerTransitDays(gs, &c)}),
-            try closesText(alloc, &c, day),
+            try boardClosesText(alloc, &c, day),
             try onStationText(alloc, &c, day),
             sideText(&c),
             rt[0],
@@ -7345,6 +7372,45 @@ test "an offer's brief and board row carry its cause, side, station day and clos
     try std.testing.expectEqualStrings("aggressor", row.cells[col("side")]);
     try std.testing.expectEqual(@as(?[]const u8, null), try offerBrief(a, &gs, @enumFromInt(999_999)));
     try std.testing.expectError(error.OutOfMemory, offerBrief(std.testing.failing_allocator, &gs, offer.id));
+}
+
+test "a filled offer's board row closes `filled` under its id and its brief names the filler, escaped, its pay and the cause; an unfilled offer's row and brief are as before" {
+    // docs/p5d-conflict-world-design.md §G; decision O7; rules 28, 32, 41.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 96101 });
+    defer gs.deinit();
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const id = try merc_contracts.conflictForTest(&gs);
+    const offer = for (gs.contract_offers.items) |o| {
+        if (o.conflict_id == id) break o;
+    } else unreachable;
+    const brief_before = (try offerBrief(a, &gs, offer.id)).?;
+    const first = merc_contracts.firstCandidateForTest(&gs, id).?;
+    const cid = try contract_control.hireMercCompany(&gs, id, .aggressor, rivals_m.mercCompanyForce(&gs, first).?);
+    const unfilled = (try offerBrief(a, &gs, offer.id)).?;
+    // An aggressor's hire is on the offer's own side, so its against line,
+    // and with it the brief, reads as before.
+    try std.testing.expectEqualStrings(brief_before, unfilled);
+    const index = for (gs.contract_offers.items, 0..) |o, i| {
+        if (o.id == offer.id) break i;
+    } else unreachable;
+    gs.contract_offers.items[index].filled = .{ .contract = cid, .cause = .price };
+    gs.merc_companies.getPtr(first).?.unit_name = "{c}Red Lancers";
+    const brief = (try offerBrief(a, &gs, offer.id)).?;
+    try std.testing.expectEqualStrings(try std.fmt.allocPrint(a, "{s}  ·  filled by {{{{c}}Red Lancers at {s}/mo — lower price", .{ unfilled, try moneyShort(a, gs.contracts.get(cid).?.terms.base_pay_month) }), brief);
+    const view = try contracts(a, &gs, gs.seat());
+    const col = for (board_cols, 0..) |c, i| {
+        if (std.mem.eql(u8, c.name, "closes")) break i;
+    } else unreachable;
+    for (view.board) |r| {
+        if (r.id == offer.id) {
+            try std.testing.expectEqualStrings("{d}filled{/}", r.cells[col]);
+        } else try std.testing.expect(std.mem.indexOf(u8, r.cells[col], "filled") == null);
+    }
+    // A filler no record holds is corruption, never a plausible line.
+    gs.contract_offers.items[index].filled.?.contract = @enumFromInt(gs.next_contract_id);
+    try std.testing.expectError(error.CorruptSave, offerBrief(a, &gs, offer.id));
 }
 
 test "the board's transit and close day are the afield company's, not its HQ's" {

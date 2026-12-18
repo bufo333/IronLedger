@@ -803,6 +803,7 @@ pub fn errorText(err: anyerror) []const u8 {
         error.CompanyInTransit => "that company is in transit",
         error.TooLateToArrive => "that position has closed — no company of its board can reach the world in time",
         error.OppositeSide => "the outfit already holds a position on the other side of that conflict",
+        error.PositionFilled => "that position has been filled by another company",
         error.NoPlan => "that hull has no refit plan",
         error.NotAMek => "only meks go through the MekLab",
         error.NoSuchSlot => "that hull has no slot by that key",

@@ -943,8 +943,10 @@ part of the spec:
    threatened one's defender hire for the strike, and on the 1st an open
    conflict's losing side draws once on `.politics` for an escalation, all
    quiet but an arrival's late-arrival notice to a player holding the
-   other side of its conflict.
-   Then the
+   other side of its conflict. Then the NPC bids
+   (`competition.runDaily`, §9.2): each bid due today fills as an NPC
+   contract or lapses, marking the player offers it beats, then each hiring
+   side posting today draws its bid on `.politics`, all quiet. Then the
    contract board posts the day's positions from the conflicts and retires
    the closed ones (§9.2).
 5. **Maintenance** *(weekly per unit)* — tech rolls vs. target number
@@ -1476,12 +1478,31 @@ engagement, the strike force and aggressor faction of its open threat
 owner that day, so a garrison taken while a threat is open faces it, and a
 threat's strike and resolution move every held garrison's opposition with
 it (§6). Everything is prepared before the first mutation. Accepting
-refuses a position past its `close_day` (`TooLateToArrive`) or on the other
-side of a war the outfit holds a position in (`OppositeSide`;
-`contract_control.requireOpenPosition`; a threat and the standing need it
-threatens are one war, `politics.warOf`, decision Q8), both before any
-change. Between contracts a day that posts new positions stops
-an advance (`positions_posted`).
+refuses a position an NPC bid filled (`PositionFilled`), past its
+`close_day` (`TooLateToArrive`) or on the other side of a war the outfit
+holds a position in (`OppositeSide`; `contract_control.requireOpenPosition`;
+a threat and the standing need it threatens are one war, `politics.warOf`,
+decision Q8), all before any change; negotiating a filled offer is refused
+`PositionFilled` before its roll. Between contracts a day that posts new
+positions stops an advance (`positions_posted`).
+
+NPC merc companies compete for the positions the player sees
+(docs/p5d-conflict-world-design.md §G; decisions O1–O9;
+`sim/competition.zig`). A bid is per side of an offensive conflict, never per
+offer: on its posting day a hiring side draws once on `.politics` below
+`bid_chance_bp`, and on a hit a fill day `bid_fill_days_min` to
+`bid_fill_days_max` days on, kept as a pending bid (`GameState.position_bids`)
+only when it falls before the strike. On the fill day the side's hire
+candidates, ranked by price (`contract_market.npcPayBase`), arrival and id,
+are tried through the NPC hire (`contract_control.prepareHire`); the first
+admitted becomes an ordinary NPC contract for the strike, else the bid
+lapses. On each player board the lowest-id open offer of that side the
+bidder beats on a cause (`contract.fillCause`: price, then arrival against
+the player's ETA, then standing, then rating) is marked filled with the
+filler and the cause; it stays on its board, its `closes` cell reading
+`filled` and its brief naming the company, its pay and the cause, until its
+close day retires it. Bids and fills read no player presence, board,
+acceptance, rating or standing; only the marks do.
 
 ### 9.3 Capacity slots
 
@@ -2425,6 +2446,17 @@ foreign keys) and the meta counter `next_intrigue_id`; a news item of kind
 `intrigue` has a NULL `conflict_id` and its `intrigue_id`, tied by checks,
 one item per record and a foreign key to it. `intrigue.validate` runs
 between `politics.validate` and `news.validate`.
+**NPC bids and filled offers are saved** (schema 96;
+docs/p5d-conflict-world-design.md §G, decisions O1–O9): one `position_bid`
+row per pending bid (ordinal, conflict id, side by tag and fill day; keyed
+by campaign, conflict and side, so one bid per side; its conflict a foreign
+key), and on `contract` the columns `filled_by` (the filler's contract id)
+and `fill_cause` (`price`, `arrival`, `standing` or `rating`), NULL
+together, set only on an offer with a backer. `competition.validate` runs
+between `politics.validate` and `intrigue.validate` and refuses a bid no
+posting day reaches or out of order, and a filled offer without a board or
+whose filler is unknown, the player's, of another side or station day, or
+taken after today.
 
 **Older stores migrate on open** through a chain of migrations, each from
 one version to the next (`Store.migrate`; schema 71 is the oldest
@@ -2432,16 +2464,17 @@ supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
 v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91,
-v91 → v92, v92 → v93, v93 → v94 and v94 → v95; a v72 store the last
-twenty-three; a v73 store the last twenty-two; a v74 store the last
-twenty-one; a v75 store the last twenty; a v76 store the last nineteen; a
-v77 store the last eighteen; a v78 store the last seventeen; a v79 store
-the last sixteen; a v80 store the last fifteen; a v81 store the last
-fourteen; a v82 store the last thirteen; a v83 store the last twelve; a v84
-store the last eleven; a v85 store the last ten; a v86 store the last nine;
-a v87 store the last eight; a v88 store the last seven; a v89 store the last
-six; a v90 store the last five; a v91 store the last four; a v92 store the
-last three; a v93 store the last two; a v94 store only v94 → v95. The
+v91 → v92, v92 → v93, v93 → v94, v94 → v95 and v95 → v96; a v72 store the
+last twenty-four; a v73 store the last twenty-three; a v74 store the last
+twenty-two; a v75 store the last twenty-one; a v76 store the last twenty; a
+v77 store the last nineteen; a v78 store the last eighteen; a v79 store the
+last seventeen; a v80 store the last sixteen; a v81 store the last fifteen;
+a v82 store the last fourteen; a v83 store the last thirteen; a v84 store
+the last twelve; a v85 store the last eleven; a v86 store the last ten; a
+v87 store the last nine; a v88 store the last eight; a v89 store the last
+seven; a v90 store the last six; a v91 store the last five; a v92 store the
+last four; a v93 store the last three; a v94 store the last two; a v95
+store only v95 → v96. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2793,9 +2826,22 @@ the current `index_ddl` is v84's unchanged.
   resolved v94 conflicts get no retroactive consequences. It sets every
   campaign and the store to 95; it reads no seed and draws nothing, and no
   other value, id, counter or stream changes.
+- **v95 → v96** (`migrateV95ToV96`; docs/p5d-conflict-world-design.md §G
+  "Landed in P5d.1o", decision O9). `contract` gains `filled_by` and
+  `fill_cause`, rebuilt create–copy–drop–rename as v73 → v74 rebuilt it,
+  rows in stored order, every `ord` and id kept, and `ix_contract_cid`
+  recreated; `position_bid` is created empty with `ix_position_bid_cid`.
+  The source check: every v95 table, column and index (`ddl_v95`,
+  `index_ddl_v95`), a `contract` holding exactly the v74 columns, no
+  `position_bid` table or v96 index, and only v95 campaigns. Every contract
+  and offer gains `filled_by` and `fill_cause` NULL, the documented
+  compatibility values: no v95 offer was filled and no v95 position had a
+  bid; a v95 conflict whose sides' posting days are past never draws one. It
+  sets every campaign and the store to 96; it reads no seed and draws
+  nothing, and no other value, id, counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v95 — for a campaign with merc companies migrated from before v79, the
+at v96 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and

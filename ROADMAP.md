@@ -2076,7 +2076,13 @@ matter until something does.
     `intrigues` list, each a persisted record holding its sentence and,
     under G1, personage-only news; the who's-who shows former governors,
     standing and history; schema v95.
-  - P5d.1o competition: NPC bids fill positions.
+  - P5d.1o competition (delivered): NPC bids fill positions. On its posting
+    day a hiring side of an offensive conflict draws a bid on `.politics`;
+    on the fill day the cheapest merc company that can still arrive takes
+    the side's position as an ordinary NPC contract, or the bid lapses; on
+    each player board the first offer of that side it beats stays visible
+    as filled, naming who, at what pay and why (price, arrival, standing or
+    rating), and accepting it is refused `PositionFilled`; schema v96.
   - P5d.1p political decisions in the inbox.
 - P5d.2 NPC merc-company identity: unique company names across the campaign;
   assign each unused logo once before creating any logo-less company, then
