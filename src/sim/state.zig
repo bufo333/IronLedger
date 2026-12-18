@@ -384,8 +384,9 @@ pub const GameState = struct {
     faction_rosters: std.StringArrayHashMapUnmanaged(std.ArrayListUnmanaged(types.HullInstanceId)) = .empty,
 
     /// Persistent world personages (docs/p5d-conflict-world-design.md §B).
-    /// With a commander, exactly one ruler per hiring world and one leader per
-    /// leader-bearing faction; without one, none (`personages.validate`).
+    /// With a commander, exactly one active ruler per hiring world and one
+    /// active leader per leader-bearing faction, beside any deposed rulers
+    /// (decision N13); without one, none (`personages.validate`).
     personages: std.AutoArrayHashMapUnmanaged(types.PersonageId, personage_mod.Personage) = .empty,
     /// Relations between personages, in generation order, then in the
     /// order resolutions and intrigues added them (§B relations);

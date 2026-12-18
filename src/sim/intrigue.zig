@@ -338,9 +338,9 @@ pub fn runMonthly(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
 /// other than `worldOf` its row's effect and personages; empty text or
 /// text that is not UTF-8; a `depose_vassal` record whose object is not
 /// deposed on its day. And every deposed personage has exactly one source:
-/// a resolved `aggressor_won` conflict of a `deposes` template whose
-/// defender it is with its `expires_day` the deposition day, or a
-/// `depose_vassal` record whose object it is on that day.
+/// a conflict whose resolution deposed it on its deposition day
+/// (`politics.resolutionDeposed`), or a `depose_vassal` record whose
+/// object it is on that day.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     if (gs.next_intrigue_id == 0) return error.CorruptSave;
     var previous: u32 = @intFromEnum(types.IntrigueId.none);
@@ -361,11 +361,7 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     for (gs.personages.values()) |*p| {
         const day = p.deposed_day orelse continue;
         var sources: usize = 0;
-        for (gs.conflicts.values()) |*c| {
-            if (c.outcome != .aggressor_won or c.defender.personage != p.id or c.expires_day != day) continue;
-            const row = political_event.find(c.template_key) orelse return error.CorruptSave;
-            sources += @intFromBool(row.deposes);
-        }
+        for (gs.conflicts.values()) |*c| sources += @intFromBool(try politics.resolutionDeposed(c, p.id, day));
         for (gs.intrigues.values()) |*rec| {
             if (rec.object != p.id or rec.day != day) continue;
             const row = political_event.findIntrigue(rec.template_key) orelse return error.CorruptSave;
@@ -808,7 +804,7 @@ test "a counter of 0 refuses the step and changes nothing" {
     try std.testing.expectEqual(before, digest.stateHash(&gs));
 }
 
-test "the loader refuses a malformed intrigue record, a deposition with no source or two, and a removal whose object is not deposed on its day" {
+test "the loader refuses a malformed intrigue record, ids out of order, a deposition with no source or two, and a removal whose object is not deposed on its day" {
     // Rule 47; decisions N1, N7.
     var gs = GameState.init(std.testing.allocator, .{ .seed = 95012 });
     defer gs.deinit();
@@ -901,6 +897,25 @@ test "the loader refuses a malformed intrigue record, a deposition with no sourc
     try std.testing.expectError(error.CorruptSave, validate(&gs));
     gs.conflicts.getPtr(c.id).?.template_key = "supply_raid";
     try validate(&gs);
+    // Ids out of map order: a second record, valid after the first, is
+    // refused before it.
+    const grudge = political_event.findIntrigue("grudge_sworn").?;
+    const second: personage.Intrigue = .{
+        .id = @enumFromInt(gs.next_intrigue_id),
+        .day = good.day,
+        .template_key = grudge.key,
+        .subject = good.subject,
+        .object = good.object,
+        .world_key = worldOf(grudge.effect, gs.personages.getPtr(good.subject).?, gs.personages.getPtr(good.object).?),
+        .text = good.text,
+    };
+    gs.next_intrigue_id += 1;
+    try gs.intrigues.put(gs.allocator(), second.id, second);
+    try validate(&gs);
+    _ = gs.intrigues.orderedRemove(good.id);
+    try gs.intrigues.put(gs.allocator(), good.id, good);
+    try std.testing.expectEqual(second.id, gs.intrigues.keys()[0]);
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
     // A counter of 0.
     gs.next_intrigue_id = 0;
     try std.testing.expectError(error.CorruptSave, validate(&gs));

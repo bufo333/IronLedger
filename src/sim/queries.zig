@@ -12268,7 +12268,7 @@ pub const WhoFilter = union(enum) {
     leaders,
     /// A `factions.zon` key: its leader, then its rulers.
     faction: []const u8,
-    /// A `planets.zon` key: its ruler.
+    /// A `planets.zon` key: its ruler, then its former rulers, deposed.
     planet: []const u8,
 };
 
@@ -12491,9 +12491,9 @@ pub const PersonageHistoryRow = struct {
 /// One personage's history (docs/p5d-conflict-world-design.md §K "queryable
 /// through ... personage records", §F; rules 29–32): every intrigue record
 /// naming it as subject or object, its stored sentence shown, and, for a
-/// ruler deposed by a resolution, that conflict ("deposed when <aggressor>
-/// took <world>"), newest first (a resolution before the same day's
-/// intrigues, records by id). Empty when it has none. `CorruptSave` when a
+/// ruler deposed by a resolution (`politics.resolutionDeposed`), that
+/// conflict ("deposed when <aggressor> took <world>"), newest first (a
+/// resolution before the same day's intrigues, records by id). Empty when it has none. `CorruptSave` when a
 /// day has no calendar date or a conflict, faction or world does not
 /// resolve.
 pub fn personageHistoryRows(alloc: Alloc, gs: *GameState, id: types.PersonageId) ![]PersonageHistoryRow {
@@ -12507,9 +12507,7 @@ pub fn personageHistoryRows(alloc: Alloc, gs: *GameState, id: types.PersonageId)
         } });
     }
     if (gs.personages.getPtr(id)) |p| if (p.deposed_day) |day| for (gs.conflicts.values()) |*c| {
-        if (c.outcome != .aggressor_won or c.defender.personage != id or c.expires_day != day) continue;
-        const row = political_event_dom.find(c.template_key) orelse return error.CorruptSave;
-        if (!row.deposes) continue;
+        if (!try politics.resolutionDeposed(c, id, day)) continue;
         const aggressor = faction_dom.find((c.aggressor orelse return error.CorruptSave).faction_key) orelse return error.CorruptSave;
         const world = planet_mod.find(c.planet_key) orelse return error.CorruptSave;
         const sentence = try std.fmt.allocPrint(alloc, "deposed when the {s} took {s}", .{ try table.plain(alloc, aggressor.name), try table.plain(alloc, world.name) });

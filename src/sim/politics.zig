@@ -1199,6 +1199,27 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     };
 }
 
+/// Whether a resolution `outcome` of template `row` deposes the defender
+/// personage, when that personage is the world's active ruler (decisions
+/// N1, N2): an `aggressor_won` resolution of a `deposes` template. Pure.
+fn outcomeDeposes(outcome: conflict.Outcome, row: *const Row) bool {
+    return outcome == .aggressor_won and row.deposes;
+}
+
+/// Whether conflict `c`'s resolution deposed personage `p` on day `day`
+/// (decisions N1, N2): `c` resolved on `day` (its `expires_day`) with an
+/// outcome that deposes under its template (`outcomeDeposes`), and `p` is
+/// its defender personage. The one reading of a resolution's deposition
+/// that load validation (`intrigue.validate`) and the who's-who history
+/// consume. `CorruptSave` when such a conflict's template is no
+/// `political_events.zon` row. Pure.
+pub fn resolutionDeposed(c: *const Conflict, p: types.PersonageId, day: u32) error{CorruptSave}!bool {
+    const outcome = c.outcome orelse return false;
+    if (c.defender.personage != p or c.expires_day != day) return false;
+    const row = political_event.find(c.template_key) orelse return error.CorruptSave;
+    return outcomeDeposes(outcome, row);
+}
+
 /// The personage consequences of offensive conflict `c`'s resolution
 /// `outcome` (docs/p5d-conflict-world-design.md §C "Resolution"; decisions
 /// N1-N5, N11), prepared into `consequences`, drawing on `rng`'s
@@ -1219,7 +1240,7 @@ fn prepareResolution(gs: *GameState, ta: std.mem.Allocator, c: *const Conflict, 
     const scratch = gs.scratch();
     const today = gs.clock.day_index;
     var clause: ?[]const u8 = null;
-    if (outcome == .aggressor_won and row.deposes) {
+    if (outcomeDeposes(outcome, row)) {
         const ruler = gs.personages.getPtr(c.defender.personage) orelse return error.CorruptSave;
         if (personage.rulesWorld(ruler, c.planet_key)) {
             // The preparation may grow the personage map: keep the id only.

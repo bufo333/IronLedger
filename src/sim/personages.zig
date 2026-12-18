@@ -57,7 +57,9 @@ pub const extra_row_count: usize = blk: {
     break :blk n;
 };
 
-/// The most personages a campaign holds: every seat and every extra row.
+/// The most personages a new campaign seats (`Seeding`): every seat and
+/// every extra row. Successors seated at a deposition (decisions N1, N3)
+/// come in addition, so a campaign in play may hold more.
 pub const max_count = seed_count + extra_row_count;
 
 /// Whether a role fills a ruler or leader seat that a procedural draw
