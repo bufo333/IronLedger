@@ -17251,9 +17251,56 @@ fn competitionCampaignForTest(gs: *GameState) !void {
     return error.TestFixtureLacksCompetition;
 }
 
+const FillForTest = struct { day: u32, bid: conflict_mod.PositionBid, contract: contract_mod.Contract };
+
+/// `gs` played on day by day to the first fill. On the eve of a bid's fill
+/// day the bid gets the bidder `competition.placeBiddersForTest` places
+/// (placed earlier, the NPC hires take it first); on the day, a fill is an
+/// NPC contract on the bid's side that `gs` holds and the same day with the
+/// day's due bids removed (their lapse; a fill draws nothing) does not.
+/// Errors with no fill within a year. Tests only.
+fn nextFillForTest(gs: *GameState) !FillForTest {
+    const commands = @import("../sim/commands.zig");
+    const campaign_backup = @import("../sim/campaign_backup.zig");
+    const tick = @import("../sim/tick.zig");
+    var placed: std.ArrayListUnmanaged(conflict_mod.PositionBid) = .empty;
+    defer placed.deinit(std.testing.allocator);
+    for (0..365) |_| {
+        const tomorrow = gs.clock.day_index + 1;
+        // Every pending bid not due tomorrow counts as placed, so only the
+        // due ones get a bidder.
+        placed.clearRetainingCapacity();
+        for (gs.position_bids.items) |b| if (b.fill_day != tomorrow) try placed.append(std.testing.allocator, b);
+        const due = placed.items.len;
+        if (due == gs.position_bids.items.len) {
+            try tick.clearHolds(gs);
+            _ = try commands.execute(gs, .{ .advance_days = 1 });
+            continue;
+        }
+        try competition.placeBiddersForTest(gs, &placed);
+        var lapse = try campaign_backup.take(gs);
+        defer campaign_backup.discard(&lapse);
+        var i: usize = 0;
+        while (i < lapse.position_bids.items.len) {
+            if (lapse.position_bids.items[i].fill_day == tomorrow) _ = lapse.position_bids.orderedRemove(i) else i += 1;
+        }
+        for ([_]*GameState{ gs, &lapse }) |t| {
+            try tick.clearHolds(t);
+            _ = try commands.execute(t, .{ .advance_days = 1 });
+        }
+        for (placed.items[due..]) |bid| {
+            for (gs.contracts.values()) |*k| {
+                if (gs.contractOwnedByPlayer(k) or k.conflict_id != bid.conflict or k.side != bid.side) continue;
+                if (lapse.contracts.get(k.id)) |l| if (l.assigned_company == k.assigned_company) continue;
+                return .{ .day = tomorrow, .bid = bid, .contract = k.* };
+            }
+        }
+    }
+    return error.TestNoFill;
+}
+
 test "pending bids and filled offers survive save and load, every new field moves the digest, and the campaign plays on identically through its next fill" {
     // Rules 45, 46, 53, 70; decisions O1-O4.
-    const commands = @import("../sim/commands.zig");
     var gs = GameState.init(std.testing.allocator, .{ .seed = 96201 });
     defer gs.deinit();
     try competitionCampaignForTest(&gs);
@@ -17286,15 +17333,15 @@ test "pending bids and filled offers survive save and load, every new field move
     try expectChangeMovesDigestForTest(&gs, hash, &unfilled.filled, fill);
     try std.testing.expectEqual(hash, digest.stateHash(&gs));
 
-    // Continued evolution past the earliest pending fill: the saved and the
-    // never-saved campaign fill alike.
-    const due = gs.position_bids.items[0].fill_day;
-    for ([_]*GameState{ &gs, &loaded }) |g| {
-        while (g.clock.day_index <= due) {
-            try @import("../sim/tick.zig").clearHolds(g);
-            _ = try commands.execute(g, .{ .advance_days = 1 });
-        }
-    }
+    // Continued evolution through the next fill after the save, not a lapse
+    // (`nextFillForTest`, its bidders placed alike in both): the saved and
+    // the never-saved campaign hire the same filler on the same day and stay
+    // alike.
+    const fills = [_]FillForTest{ try nextFillForTest(&gs), try nextFillForTest(&loaded) };
+    try std.testing.expectEqual(fills[0].day, fills[1].day);
+    try std.testing.expectEqual(fills[0].bid, fills[1].bid);
+    try std.testing.expectEqual(fills[0].contract.id, fills[1].contract.id);
+    try std.testing.expectEqual(fills[0].contract.assigned_company, fills[1].contract.assigned_company);
     try std.testing.expectEqualStrings("", digest.firstStateDifference(&gs, &loaded, &difference) orelse "");
     try std.testing.expectEqual(digest.stateHash(&gs), digest.stateHash(&loaded));
     try store.save(&loaded);
