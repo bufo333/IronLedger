@@ -161,7 +161,7 @@ no room.
 | F1 | Desk | Emblem · Checklist · Inbox · Companies · Log · Newswire (the newest news items heard within reach; Enter reads one) · HQs · Reports (Campaign summary · Readiness · Battles · Merc companies leaderboard — Enter drills into a per-company detail sheet) |
 | F2 | Map | Star map · World |
 | F3 | Forces | TO&E tree · Hull/Person detail · Unassigned pool · Artillery panel (last `]` view) |
-| F4 | Contracts | Board (each offer's close day, on-station day and side; under it the selected offer's cause, side, on-station and close days) · Active · History (closed contracts: outcome, world, days served, VP, pay received) · Contract log · `w` who's who (the contract's world governor, employer and enemy leaders) |
+| F4 | Contracts | Board (each offer's close day, on-station day and side; under it the selected offer's cause, side, on-station and close days) · Active · History (closed contracts: outcome, world, days served, VP, pay received) · Contract log · `w` who's who (the contract's world governor and its deposed former rulers, employer and enemy leaders, each with standing, relations and history) |
 | F5 | Ledger | Treasuries · P&L · Ledger |
 | F6 | Supply | Sites · Demand · Order form · Shop |
 | F7 | HQ | Facilities/projects · Bays · Back office · Hiring hall |

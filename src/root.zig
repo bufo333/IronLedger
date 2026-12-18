@@ -105,6 +105,7 @@ pub const merc_identity = @import("sim/merc_identity.zig");
 pub const personages = @import("sim/personages.zig");
 pub const personage_relations = @import("sim/personage_relations.zig");
 pub const politics = @import("sim/politics.zig");
+pub const intrigue = @import("sim/intrigue.zig");
 pub const news = @import("sim/news.zig");
 
 // persist/ — SQLite save files

@@ -8,9 +8,12 @@
 //! seat, posting only garrison and cadre positions. The `beat` family is the
 //! `beats` list: what may happen to an offensive conflict on a beat day
 //! while its fighting runs, each row naming the side it touches, what it
-//! does to that side's force and one sentence (§K; decisions B3, B4). Data
-//! in data/tables/political_events.zon; `sim/politics.zig` opens conflicts
-//! from it and applies its beats.
+//! does to that side's force and one sentence (§K; decisions B3, B4). The
+//! `intrigue` family is the `intrigues` list: the non-violent happenings a
+//! 1st may draw between personages, each row naming who may act, its one
+//! effect and one sentence (§K; decision N7). Data in
+//! data/tables/political_events.zon; `sim/politics.zig` opens conflicts
+//! from it and applies its beats, `sim/intrigue.zig` its intrigues.
 //! No MekHQ counterpart: MekHQ has no political events (docs/mekhq-map.md).
 
 const std = @import("std");
@@ -20,7 +23,9 @@ const opfor = @import("opfor.zig");
 
 /// §K's template families. `events` holds `opening` and `standing` rows and
 /// the build refuses any other family there; the `beat` family is the
-/// `beats` list (`BeatRow`); `resolution` and `intrigue` have no producer.
+/// `beats` list (`BeatRow`) and the `intrigue` family the `intrigues` list
+/// (`IntrigueRow`); `resolution` has no producer: a resolution's
+/// consequences are code rules (`sim/politics.zig`).
 pub const Family = enum { opening, standing, beat, resolution, intrigue };
 
 /// What a scheme targets (§C producer). `sim/politics.zig` owns each rule's
@@ -103,6 +108,52 @@ pub const Row = struct {
     weight: u32,
     /// One sentence; `{…}` holds a `Placeholder` name.
     cause: []const u8,
+    /// Whether an `aggressor_won` resolution deposes the defender personage
+    /// when it is the world's active ruler (decisions N1, N2). Never set on
+    /// a `standing` row.
+    deposes: bool = false,
+};
+
+/// What an intrigue does, each one rule owner in `sim/intrigue.zig`
+/// (decision N7).
+pub const IntrigueEffect = enum {
+    /// The subject ruler swears a grudge against the object ruler.
+    swear_grudge,
+    /// Two rulers become allies.
+    form_alliance,
+    /// Two allied rulers end their alliance.
+    break_alliance,
+    /// A faction leader deposes a vassal governor of low loyalty, and a
+    /// successor is seated.
+    depose_vassal,
+
+    /// The one role a subject of this effect may hold: a leader removes a
+    /// governor, every other effect joins two rulers.
+    pub fn subjectRole(self: IntrigueEffect) personage.Role {
+        return switch (self) {
+            .depose_vassal => .faction_leader,
+            .swear_grudge, .form_alliance, .break_alliance => .planetary_ruler,
+        };
+    }
+};
+
+/// One `intrigue` template (§K "One event architecture"; decision N7).
+pub const IntrigueRow = struct {
+    /// Stable key a save stores in `intrigue.template_key`; never renamed,
+    /// and never a key of `events` or `beats`.
+    key: []const u8,
+    /// Short display label, such as "Grudge sworn".
+    name: []const u8,
+    effect: IntrigueEffect,
+    /// The subject holds one of these roles…
+    subject_roles: []const personage.Role,
+    /// …and at least one of these motives.
+    motives: []const personage.Motive,
+    /// Relative draw weight, before the subject's ambition.
+    weight: u32,
+    /// One sentence; `{instigator}` is the subject, `{target}` the object
+    /// and `{world}` the record's world; no other placeholder.
+    sentence: []const u8,
 };
 
 /// What a beat does to the force of the side it names (decision B3). A
@@ -137,6 +188,7 @@ pub const BeatRow = struct {
 pub const Table = struct {
     events: []const Row,
     beats: []const BeatRow,
+    intrigues: []const IntrigueRow,
 };
 
 pub const table: Table = @import("political_events_zon");
@@ -156,6 +208,24 @@ pub fn findBeat(key: []const u8) ?*const BeatRow {
         if (std.mem.eql(u8, row.key, key)) return row;
     }
     return null;
+}
+
+/// The `intrigue` row with this key, or null. The row lives in static table
+/// memory.
+pub fn findIntrigue(key: []const u8) ?*const IntrigueRow {
+    for (table.intrigues) |*row| {
+        if (std.mem.eql(u8, row.key, key)) return row;
+    }
+    return null;
+}
+
+/// Whether an intrigue sentence may hold `ph` (decision N7): the subject,
+/// the object and the world; an intrigue has no sides.
+pub fn intriguePlaceholder(ph: Placeholder) bool {
+    return switch (ph) {
+        .instigator, .target, .world => true,
+        .aggressor, .defender => false,
+    };
 }
 
 /// One piece of a cause sentence: literal text or a placeholder.
@@ -227,6 +297,7 @@ comptime {
             },
             .standing => {
                 if (row.strike_kind != null) @compileError(file ++ "a standing row names a strike_kind: " ++ k);
+                if (row.deposes) @compileError(file ++ "a standing row deposes: " ++ k);
                 for (row.position_kinds) |kind| {
                     if (!standingKind(kind)) @compileError(file ++ "a standing row posts a kind other than garrison_duty or cadre_duty: " ++ k);
                 }
@@ -279,6 +350,35 @@ comptime {
     for (std.enums.values(Side)) |side| {
         if (!reinforce[@intFromEnum(side)]) @compileError(file ++ "no reinforce beat for the " ++ @tagName(side));
         if (!attrit[@intFromEnum(side)]) @compileError(file ++ "no attrit beat for the " ++ @tagName(side));
+    }
+    // The intrigues (decision N7): keys unique across every list, each row
+    // usable by its effect, and sentences that name only an intrigue's own
+    // placeholders.
+    for (table.intrigues, 0..) |row, i| {
+        const k = row.key;
+        if (!keyShaped(k)) @compileError(file ++ "an intrigue key is empty or not lowercase [a-z0-9_]: '" ++ k ++ "'");
+        for (table.intrigues[0..i]) |earlier| {
+            if (std.mem.eql(u8, k, earlier.key)) @compileError(file ++ "duplicate key: " ++ k);
+        }
+        for (table.events) |event| {
+            if (std.mem.eql(u8, k, event.key)) @compileError(file ++ "an intrigue key is also an event key: " ++ k);
+        }
+        for (table.beats) |beat| {
+            if (std.mem.eql(u8, k, beat.key)) @compileError(file ++ "an intrigue key is also a beat key: " ++ k);
+        }
+        if (row.subject_roles.len == 0) @compileError(file ++ "no subject role: " ++ k);
+        if (row.motives.len == 0) @compileError(file ++ "no motive: " ++ k);
+        for (row.subject_roles) |role| {
+            if (role != row.effect.subjectRole()) @compileError(file ++ "a subject role its effect cannot use: " ++ k);
+        }
+        if (row.weight == 0) @compileError(file ++ "weight must be positive: " ++ k);
+        if (row.name.len == 0) @compileError(file ++ "empty name: " ++ k);
+        if (row.sentence.len == 0) @compileError(file ++ "empty sentence: " ++ k);
+        var parts = CauseParts.init(row.sentence);
+        while (parts.next() catch @compileError(file ++ "a sentence holds an unknown placeholder: " ++ k)) |part| switch (part) {
+            .placeholder => |ph| if (!intriguePlaceholder(ph)) @compileError(file ++ "an intrigue sentence names a side: " ++ k),
+            .text => {},
+        };
     }
 }
 
@@ -363,6 +463,54 @@ test "every stock beat is found by its key and no event shares one, each side ha
         try std.testing.expectEqual(w.side, row.side);
         try std.testing.expectEqual(@as(u32, 10), row.weight);
     }
+}
+
+test "the stock deposing rows are decision N2's seizures and claims, and no raid or standing row deposes" {
+    const deposing = [_][]const u8{ "border_grab", "industrial_seizure", "secession_revolt", "sponsored_unrest", "dynastic_claim" };
+    var n: usize = 0;
+    for (table.events) |*row| {
+        const want = for (deposing) |key| {
+            if (std.mem.eql(u8, key, row.key)) break true;
+        } else false;
+        errdefer std.debug.print("row {s}\n", .{row.key});
+        try std.testing.expectEqual(want, row.deposes);
+        if (row.deposes) {
+            n += 1;
+            try std.testing.expectEqual(Family.opening, row.family);
+            try std.testing.expect(row.strike_kind.? == .planetary_assault or row.strike_kind.? == .guerrilla_warfare);
+        }
+    }
+    try std.testing.expectEqual(deposing.len, n);
+}
+
+test "the stock intrigues are decision N7's four rows, each found by its key, its subject role its effect's and its sentence an intrigue's" {
+    const Want = struct { key: []const u8, effect: IntrigueEffect, role: personage.Role, motives: []const personage.Motive, sentence: []const u8 };
+    const want = [_]Want{
+        .{ .key = "grudge_sworn", .effect = .swear_grudge, .role = .planetary_ruler, .motives = &.{ .revenge, .honor, .ambition }, .sentence = "{instigator} swears a grudge against {target}." },
+        .{ .key = "marriage_pact", .effect = .form_alliance, .role = .planetary_ruler, .motives = &.{ .dynastic_security, .ambition }, .sentence = "{instigator} seals a marriage pact with {target}." },
+        .{ .key = "alliance_broken", .effect = .break_alliance, .role = .planetary_ruler, .motives = &.{ .ambition, .expansion, .survival }, .sentence = "{instigator} breaks the alliance with {target}." },
+        .{ .key = "governor_removed", .effect = .depose_vassal, .role = .faction_leader, .motives = &.{ .dynastic_security, .reform, .survival }, .sentence = "{instigator} removes {target} from the rule of {world}." },
+    };
+    try std.testing.expectEqual(want.len, table.intrigues.len);
+    for (want, table.intrigues) |w, *row| {
+        try std.testing.expectEqualStrings(w.key, row.key);
+        try std.testing.expectEqual(row, findIntrigue(w.key).?);
+        try std.testing.expectEqual(w.effect, row.effect);
+        try std.testing.expectEqualSlices(personage.Role, &.{w.role}, row.subject_roles);
+        try std.testing.expectEqual(w.role, row.effect.subjectRole());
+        try std.testing.expectEqualSlices(personage.Motive, w.motives, row.motives);
+        try std.testing.expectEqual(@as(u32, 10), row.weight);
+        try std.testing.expectEqualStrings(w.sentence, row.sentence);
+        try std.testing.expectEqual(@as(?*const Row, null), find(row.key));
+        try std.testing.expectEqual(@as(?*const BeatRow, null), findBeat(row.key));
+        var parts = CauseParts.init(row.sentence);
+        while (try parts.next()) |part| switch (part) {
+            .placeholder => |ph| try std.testing.expect(intriguePlaceholder(ph)),
+            .text => {},
+        };
+    }
+    try std.testing.expectEqual(@as(?*const IntrigueRow, null), findIntrigue("border_grab"));
+    try std.testing.expect(!intriguePlaceholder(.aggressor) and !intriguePlaceholder(.defender));
 }
 
 test "a cause splits into text and placeholders, and refuses an unknown or unclosed one" {

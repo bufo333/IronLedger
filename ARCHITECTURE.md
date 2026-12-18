@@ -531,11 +531,35 @@ cheap, copyable, and impossible to mix up.
   `validate`): `create_commander` prepares the seeding before its first
   mutation and commits it once the commander exists, before the standing
   needs and the boards are drawn; any later failure restores the campaign
-  from the command's backup, so a seeding failure leaves it unchanged. `who` lists them through
+  from the command's backup, so a seeding failure leaves it unchanged.
+  A personage's `status` is `active` or `deposed`, with the day it was
+  deposed (docs/p5d-conflict-world-design.md §B "Landed in P5d.1n.2";
+  decisions N1–N13). Only a planetary ruler is deposed: by an
+  `aggressor_won` resolution of a `deposes` template whose defender is the
+  world's ruler, or by its liege's `depose_vassal` intrigue. A deposed
+  personage keeps its record, role, seat key, title, relations and standing
+  and stays a party to every conflict already naming it, but holds no seat:
+  `personage.rulesWorld` (an active ruler seated there) and
+  `personage.active` are the one ruler predicate the schemes, threats,
+  standing needs, intrigues and who's-who read. `personages.prepareDeposition`
+  seats a procedural successor of the world's faction under the next
+  `PersonageId` on `.politics` (`personage_gen.generate`, its name drawn
+  without replacement while the name space lasts, then with it), owing
+  fealty to its faction's leader with a drawn loyalty (none for `PER`), and
+  no other relation. The player's standing with each personage
+  (`GameState.personage_standing`, −100…100, absent = 0, clamped by
+  `GameState.adjustedStandingValue`; `personages.standingWith`,
+  `prepareStanding`) moves only at an offensive conflict's resolution by the
+  player's own contracts on its sides, and no draw reads it. `who` lists them through
   `queries.personageRows` (`who <faction>`: the leader, then its heirs,
-  family and officials, then its rulers); `who <contract id>` and the F4
+  family and officials, then its ruling governors; `who <world>`: its
+  ruler, then its former rulers, each with its standing and a deposed one
+  dated); `who <contract id>` and the F4
   `w` who's-who sheet read `queries.contractWhosWho` (the contract's world
-  governor, employer leader and enemy leader, a dim line for an empty seat).
+  governor and former rulers, employer leader and enemy leader, a dim line
+  for an empty seat), each with its relations and its history
+  (`queries.personageHistoryRows`: the intrigue records naming it and a
+  deposition by a resolution, newest first, stored text shown).
 - **Personage relation** — `personage.Relation { from, to, kind, weight }`
   in `GameState.personage_relations`, in generation order; `(from, to, kind)`
   is its identity. Kinds (§B): `liege` (vassal → liege), `kin`, `rival`,
@@ -553,8 +577,13 @@ cheap, copyable, and impossible to mix up.
   `relation_reach_ly` (`personage.inRelationReach`,
   `drawnRelationFactionsAllowed`, `factionsHostile`; decision R1 (relations)).
   Leaders hold only kin and receive lieges; heirs, family and officials hold
-  only kin. `personage_relations.validate`
-  is the load check. `queries.personageRelationRows` lists one personage's
+  only kin. Relations change at runtime through one prepared batch
+  (`personage_relations.Changes`: `prepareAdd`, `prepareRemove`, `commit`,
+  `rollback`): a resolution's grudge (the losing ruler's toward the
+  winning one, decision N4), a successor's fealty, and an intrigue's grudge,
+  alliance or broken alliance. `personage_relations.validate`
+  is the load check: an active ruler of a leader-bearing faction holds
+  exactly one liege, a deposed one may keep its own. `queries.personageRelationRows` lists one personage's
   relations (a leader's lieges collapse into one "fealty of N governors"
   row); `who <world>`, `who <contract id>` and the F4 sheet print them under
   each personage's row. The political schemes read lieges, grudges, rivals
@@ -633,7 +662,27 @@ cheap, copyable, and impossible to mix up.
   player's with one `[opposition] <world>: <sentence>` line, and one
   `conflict.Beat` record (conflict, sequence from 1, day, template key and
   the rendered sentence) is appended to `GameState.conflict_beats` in
-  (day, `ConflictId`) order. A standing need has no beats.
+  (day, `ConflictId`) order. A standing need has no beats. **Resolution
+  consequences** (docs/p5d-conflict-world-design.md §C "Landed in
+  P5d.1n.2"; decisions N1–N5, N11; `politics.prepareResolution`): a
+  deposition with its successor, the loser's grudge, and the player's
+  standing (a side the player served gains `personage_standing_step` with
+  its personage and costs the other side's; a side the player only failed
+  loses it), each change one `[standing] <First Last> +10 → 10` line; the
+  resolution's sentence gains "; <deposed> is deposed, and <successor>
+  succeeds".
+- **Intrigue** — `personage.Intrigue` in `GameState.intrigues`, keyed by
+  `IntrigueId` from `next_intrigue_id`, in id order, all kept
+  (docs/p5d-conflict-world-design.md §K "Landed in P5d.1n.2"; decisions
+  N7–N10): the record of one `intrigues` row of `political_events.zon`
+  applied on a 1st — its day, template key, subject (`{instigator}`),
+  object (`{target}`), the world it is heard from (the object's seat for
+  `depose_vassal`, the subject's otherwise) and its rendered sentence,
+  reloaded, never regenerated. `sim/intrigue.zig` owns the effect rules
+  (`swearGrudgeAllowed`, `formAllianceAllowed`, `breakAllianceAllowed`,
+  `deposeVassalAllowed`), the candidates, the monthly draw (`runMonthly`)
+  and the load check (`validate`, which also requires every deposed
+  personage to have exactly one source).
   `queries.conflictRows` lists, for REPL `conflicts`, every discovered
   offensive conflict and every standing need with a position posted or
   holding the outfit's contract, with its positions, the side the outfit
@@ -648,15 +697,19 @@ cheap, copyable, and impossible to mix up.
   `GameState.news_items`, keyed by `NewsId` from `next_news_id`, in id
   (emission) order, all kept (docs/p5d-conflict-world-design.md §K "News").
   One is made for each discovery, strike, beat and resolution of an
-  offensive conflict that a presence hears (`politics.advanceWorld`, §6); a
+  offensive conflict that a presence hears (`politics.advanceWorld`, §6),
+  and for each intrigue a presence hears (`intrigue.runMonthly`); a
   standing need makes none. It stores its kind (`discovery`, `strike`,
-  `beat`, `resolution`), its conflict, for a beat the sequence of the beat
-  record it tells of (`beat`), the presence that heard it (`hq` or
+  `beat`, `resolution`, `intrigue`), its conflict (`.none` exactly on an
+  intrigue item, a personage-only item), for a beat the sequence of the beat
+  record it tells of (`beat`), for an intrigue its record (`intrigue`), the
+  presence that heard it (`hq` or
   `company`) and that presence's world, and its text: the plain sentence of
   its `[politics]` log line, rendered once. Its day (the conflict's day for
-  the kind, a beat's record's day), distance (`reachLy`) and severity
-  (`severity`: a discovery, a strike or a beat notable, a resolution major)
-  are derived, never stored. Reach is
+  the kind, a beat's or an intrigue's record's day), distance (`reachLy`)
+  and severity (`severity`: a discovery, a strike, a beat or an intrigue
+  notable, a resolution major) are derived from what it tells of
+  (`news_item.Told`, `news.toldOf`), never stored. Reach is
   one owner, `news.newsReach(gs, planet_key)`: the nearest HQ or company
   world (`posture.companyWorld`, §9.7) within `tuning.politics.news_reach_ly`
   (100 ly, inclusive; separate from influence rings), an HQ before a company
@@ -864,17 +917,25 @@ part of the spec:
    and its next gap, its forces change, the held positions it moves follow
    with one `[opposition]` line to each player contract among them, its
    beat record is appended, and a beat a presence hears is news like the
-   other due days. Then on the 1st
+   other due days. A resolution's personage consequences follow its draw
+   (decisions N1–N5, N11; §5 "Conflict"): a deposing template's aggressor
+   win deposes the world's ruler and seats its successor, the losing ruler
+   swears a grudge against the winning one, and the player's own contracts
+   on its sides move its side personages' standing, one `[standing]` line
+   each. Then on the 1st
    `maintainStanding` stands down the lapsed standing needs and draws new
-   ones, `runSchemes` opens up to `schemes_per_month` conflicts and
+   ones, `runSchemes` opens up to `schemes_per_month` conflicts,
    `threatEmerges` may open a threat to each standing need a contract holds
-   on station, all unlogged because an opening is secret. Every fallible
+   on station, all unlogged because an opening is secret, and
+   `intrigue.runMonthly` draws up to `intrigues_per_month` intrigues (§5
+   "Intrigue"; decisions N7–N10), each a record and, when a presence hears
+   it, one `[politics]` line and one personage-only news item. Every fallible
    step is prepared before the first mutation, and a later step's failure
-   rolls the earlier ones back, news and contracts included. Player state,
-   presence and visibility are never inputs to progression — presence
-   decides only what is news — but a standing need stands on while a
-   contract it backs holds its position, and draws a threat only while one
-   holds it on station (decision Q1).
+   rolls the earlier ones back, news, contracts and personages included.
+   Player state, presence, visibility and standing are never inputs to
+   progression — presence decides only what is news — but a standing need
+   stands on while a contract it backs holds its position, and draws a
+   threat only while one holds it on station (decision Q1).
    News never stops time. Then the merc companies' contracts run
    (`merc_contracts.runDaily`, §K step 1): their returns, arrivals,
    releases and, on payday, their monthly net, then the hires conflict by
@@ -2351,7 +2412,19 @@ key naming no `personages.zon` row, a keyed row whose role, names, faction,
 seat, family, motives, ambition or provenance differ from its data row, a
 duplicate key, a procedural heir, family member or official, and a
 generator version that does not match the provenance. Which data rows a
-campaign holds is not checked: the start year is not saved.
+campaign holds is not checked: the start year is not saved. From schema 95
+each row also holds its `status` (`active` or `deposed`) and
+`deposed_day`, SQL checks tying the day to a deposed personage and a
+deposed personage to the ruler role; the coverage counts active rulers, and
+`intrigue.validate` requires each deposition's one source.
+**Standing and intrigues are saved** (schema 95): one `personage_standing`
+row per entry (ordinal, personage id, value −100…100; its personage a
+foreign key), one `intrigue` row per record (ordinal, id, day, template
+key, subject, object, world key and text, subject and object distinct
+foreign keys) and the meta counter `next_intrigue_id`; a news item of kind
+`intrigue` has a NULL `conflict_id` and its `intrigue_id`, tied by checks,
+one item per record and a foreign key to it. `intrigue.validate` runs
+between `politics.validate` and `news.validate`.
 
 **Older stores migrate on open** through a chain of migrations, each from
 one version to the next (`Store.migrate`; schema 71 is the oldest
@@ -2359,15 +2432,16 @@ supported format, `oldest_supported_schema_version`). A v71 store runs v71
 → v72, v72 → v73, v73 → v74, v74 → v75, v75 → v76, v76 → v77, v77 → v78,
 v78 → v79, v79 → v80, v80 → v81, v81 → v82, v82 → v83, v83 → v84, v84 →
 v85, v85 → v86, v86 → v87, v87 → v88, v88 → v89, v89 → v90, v90 → v91,
-v91 → v92, v92 → v93 and v93 → v94; a v72 store the last twenty-two; a v73
-store the last twenty-one; a v74 store the last twenty; a v75 store the last
-nineteen; a v76 store the last eighteen; a v77 store the last seventeen; a
-v78 store the last sixteen; a v79 store the last fifteen; a v80 store the
-last fourteen; a v81 store the last thirteen; a v82 store the last twelve; a
-v83 store the last eleven; a v84 store the last ten; a v85 store the last
-nine; a v86 store the last eight; a v87 store the last seven; a v88 store the
-last six; a v89 store the last five; a v90 store the last four; a v91 store
-the last three; a v92 store the last two; a v93 store only v93 → v94. The
+v91 → v92, v92 → v93, v93 → v94 and v94 → v95; a v72 store the last
+twenty-three; a v73 store the last twenty-two; a v74 store the last
+twenty-one; a v75 store the last twenty; a v76 store the last nineteen; a
+v77 store the last eighteen; a v78 store the last seventeen; a v79 store
+the last sixteen; a v80 store the last fifteen; a v81 store the last
+fourteen; a v82 store the last thirteen; a v83 store the last twelve; a v84
+store the last eleven; a v85 store the last ten; a v86 store the last nine;
+a v87 store the last eight; a v88 store the last seven; a v89 store the last
+six; a v90 store the last five; a v91 store the last four; a v92 store the
+last three; a v93 store the last two; a v94 store only v94 → v95. The
 v80 → v81 crew reconstruction and the v82 →
 v83 desk reconstruction load each campaign with the current loader, so they
 run once the chain has reached the current format, crews first
@@ -2701,9 +2775,27 @@ the current `index_ddl` is v84's unchanged.
   conflicts opened after the migration draw theirs. It sets every campaign
   and the store to 94; it reads no seed and draws nothing, and no other
   value, id, counter or stream changes.
+- **v94 → v95** (`migrateV94ToV95`; docs/p5d-conflict-world-design.md §K
+  "Landed in P5d.1n.2", decision N12). `personage` gains `status` and
+  `deposed_day` and `news_item` kind `intrigue`, a nullable `conflict_id`
+  and `intrigue_id`, each rebuilt create–copy–drop–rename, rows in stored
+  order, every `ord` and id kept, `ix_personage_cid`, `ux_personage_key`,
+  `ix_news_item_cid` and `ux_news_item_once` recreated (the foreign keys of
+  `personage_relation` and `conflict` name `personage` by name, checked
+  inside the transaction); `personage_standing` and `intrigue` are created
+  empty with their indexes, and every campaign gets `next_intrigue_id` 1.
+  The source check: every v94 table, column and index (`ddl_v94`,
+  `index_ddl_v94`), a `personage` and a `news_item` holding exactly their
+  v94 columns, no v95 table, index or counter, and only v94 campaigns.
+  Every personage becomes `active` with no deposition day and every item
+  gains `intrigue_id` NULL, the documented compatibility values: no v94
+  personage was deposed, held standing or took part in an intrigue, and
+  resolved v94 conflicts get no retroactive consequences. It sets every
+  campaign and the store to 95; it reads no seed and draws nothing, and no
+  other value, id, counter or stream changes.
 
 A migrated campaign loads with the digest of the same state saved directly
-at v94 — for a campaign with merc companies migrated from before v79, the
+at v95 — for a campaign with merc companies migrated from before v79, the
 same state with their holdings as v78 → v79 rebuilds them, from before v81
 their crews as v80 → v81 hires them, from before v83 their base HQs and
 admins as v82 → v83 builds them, and from v76 to v83 no hull arrival — and
@@ -2882,8 +2974,14 @@ conflict's beat record (`beat`, NULL on every other kind, tied to its
 `conflict_beat` row by foreign key); `(cid, conflict_id, beat)` is unique
 and `ux_news_item_once` keeps `(cid, conflict_id, kind)` unique for the
 other kinds; `news.validate` refuses a beat item naming no record, two items
-for one beat and a beat reference on another kind. Stored text is reloaded,
-never regenerated.
+for one beat and a beat reference on another kind. From schema 95 an item
+may be of kind `intrigue`: its `conflict_id` NULL and its `intrigue_id` the
+record it tells of (both tied to the kind by checks, `(cid, intrigue_id)`
+unique, a foreign key to `intrigue`); SQLite treats the NULL conflict ids as
+distinct, so the per-conflict keys never collide on intrigue items, and
+`news.validate` refuses an intrigue item naming a conflict or no loaded
+record, a record on another kind, two items for one record and one beyond
+reach of its record's world. Stored text is reloaded, never regenerated.
 
 **Each position's backer is saved** (schema 74) on its `contract` row:
 `conflict_id` (NULL without a backer), `side`, `on_station_by` and

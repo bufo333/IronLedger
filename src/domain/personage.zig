@@ -2,9 +2,11 @@
 //! ruler, a power's leader, and the heirs, family and officials of the
 //! data table (docs/p5d-conflict-world-design.md §B, P5d.1a, P5d.1d).
 //! Distinct from the contract-scoped `Actor`. This record holds §B's
-//! identity, motive, ambition and provenance, and §B's relations between
-//! personages (P5d.1c), whose liege weight is loyalty; backstory, status,
-//! standing and flags belong to later increments.
+//! identity, motive, ambition, provenance and status (`active` or
+//! `deposed`, P5d.1n.2), §B's relations between personages (P5d.1c), whose
+//! liege weight is loyalty, and the `Intrigue` record of one `intrigue`
+//! happening (§K). Standing with the player is `GameState.personage_standing`
+//! (`sim/personages.zig`); backstory and flags belong to later increments.
 //! No MekHQ counterpart: MekHQ has no persistent political figures
 //! (docs/mekhq-map.md).
 
@@ -53,6 +55,12 @@ pub const Provenance = enum {
     authored,
 };
 
+/// Whether a personage still holds its place (§B `status`; decision N6).
+/// Persisted by tag name. Only a planetary ruler is ever deposed: by an
+/// `aggressor_won` resolution of a `deposes` template or by its liege's
+/// `depose_vassal` intrigue (decisions N1, N7).
+pub const Status = enum { active, deposed };
+
 pub const Personage = struct {
     id: types.PersonageId,
     role: Role,
@@ -72,6 +80,53 @@ pub const Personage = struct {
     key: []const u8,
     /// The data row's family, or "" for none and for every procedural row.
     family_key: []const u8,
+    status: Status = .active,
+    /// The day it was deposed: set exactly when `status` is `deposed`.
+    deposed_day: ?u32 = null,
+};
+
+/// Whether a personage still holds its place (decision N13): a deposed one
+/// keeps its record, role, seat key, title, relations and standing, and
+/// stays a party to every conflict already naming it, but never instigates,
+/// is never a target or an intrigue object and holds no seat. Pure.
+pub fn active(p: *const Personage) bool {
+    return p.status == .active;
+}
+
+/// Whether `p` rules world `planet_key` (§B; decision N13): an active
+/// planetary ruler seated there. The one ruler predicate: the scheme and
+/// threat targets, the standing needs, the who's-who and the loader read
+/// it. Pure.
+pub fn rulesWorld(p: *const Personage, planet_key: []const u8) bool {
+    return active(p) and p.role == .planetary_ruler and std.mem.eql(u8, p.seat_planet_key, planet_key);
+}
+
+/// A candidate's draw weight for a scheme or an intrigue (§C producer, §K):
+/// the template's weight times one plus the instigator's ambition. The one
+/// weight owner. Pure.
+pub fn ambitionWeight(weight: u32, instigator: *const Personage) u64 {
+    return @as(u64, weight) * (1 + @as(u64, instigator.ambition));
+}
+
+/// One `intrigue` happening (docs/p5d-conflict-world-design.md §K "One
+/// event architecture"; decisions N7, N8): the persisted record of an
+/// `intrigues` template applied on a 1st, holding the sentence rendered
+/// then. Stored text is reloaded, never regenerated.
+pub const Intrigue = struct {
+    id: types.IntrigueId,
+    /// The 1st of the month it happened.
+    day: u32,
+    /// The `political_events.zon` `intrigues` row applied.
+    template_key: []const u8,
+    /// Who acted (`{instigator}`) and on whom (`{target}`); distinct.
+    subject: types.PersonageId,
+    object: types.PersonageId,
+    /// The `planets.zon` key the happening is heard from (decision N10):
+    /// the object's seat for `depose_vassal`, the subject's otherwise.
+    world_key: []const u8,
+    /// The sentence as rendered on its day: plain text, never markup (rule
+    /// 41); screens escape it.
+    text: []const u8,
 };
 
 /// The faction key that is a catch-all bucket rather than a polity: it has
@@ -239,6 +294,35 @@ comptime {
         if (chance < 0 or chance > types.full_bp)
             @compileError("data/tables/tuning.zon: politics relation chances must lie in 0..10000 bp");
     }
+    // The governor-removal bound is a loyalty, on the relation-weight scale;
+    // a standing step moves standing within the -100..100 the save schema's
+    // check holds; the monthly intrigue count sizes a fixed array.
+    if (pol.intrigue_depose_loyalty_max < pol.relation_weight_min or pol.intrigue_depose_loyalty_max > pol.relation_weight_max)
+        @compileError("data/tables/tuning.zon: politics.intrigue_depose_loyalty_max must lie on the relation weight scale (§B)");
+    if (pol.personage_standing_step < 1 or pol.personage_standing_step > 100)
+        @compileError("data/tables/tuning.zon: politics.personage_standing_step must lie in 1..100");
+    if (pol.intrigues_per_month < 1 or pol.intrigues_per_month > 16)
+        @compileError("data/tables/tuning.zon: politics.intrigues_per_month must lie in 1..16");
+}
+
+test "an active planetary ruler rules its seat; a deposed one, a ruler of another world and a leader do not" {
+    var p: Personage = .{ .id = @enumFromInt(1), .role = .planetary_ruler, .first_name = "A", .last_name = "B", .faction_key = "LC", .seat_planet_key = "skye", .motives = .initEmpty(), .ambition = 0, .provenance = .procedural, .generator_version = 1, .key = "", .family_key = "" };
+    try std.testing.expect(active(&p));
+    try std.testing.expect(rulesWorld(&p, "skye"));
+    try std.testing.expect(!rulesWorld(&p, "tharkad"));
+    p.status = .deposed;
+    p.deposed_day = 40;
+    try std.testing.expect(!active(&p));
+    try std.testing.expect(!rulesWorld(&p, "skye"));
+    p.status = .active;
+    p.deposed_day = null;
+    p.role = .faction_leader;
+    try std.testing.expect(!rulesWorld(&p, "skye"));
+    // The weight is the row's weight times one plus ambition.
+    p.ambition = 4;
+    try std.testing.expectEqual(@as(u64, 50), ambitionWeight(10, &p));
+    p.ambition = 0;
+    try std.testing.expectEqual(@as(u64, 10), ambitionWeight(10, &p));
 }
 
 test "every hiring world gets a ruler and every hiring faction except the catch-all a leader" {

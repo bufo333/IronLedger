@@ -621,6 +621,9 @@
         .quiet_threat_chance_bp = 2_000, // TUNE: project value (decision Q2), per eligible standing need per 1st
         .beat_gap_days_min = 20, // TUNE: project value (decision B2), days from the strike or the last beat
         .beat_gap_days_max = 40, // TUNE: project value (decision B2)
+        .intrigues_per_month = 2, // TUNE: project value (decision N8), intrigues per 1st of the month
+        .intrigue_depose_loyalty_max = 25, // TUNE: project value (decision N9), loyalty on the 1–100 scale
+        .personage_standing_step = 10, // TUNE: project value (decision N5), standing points per side
         .news_reach_ly = 100, // TUNE: decision D10, light-years, inclusive
     },
 }

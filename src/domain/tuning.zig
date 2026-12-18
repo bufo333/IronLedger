@@ -1028,6 +1028,20 @@ pub const Tuning = struct {
         /// B2). Drawn on `.politics`.
         beat_gap_days_min: u32,
         beat_gap_days_max: u32,
+        /// Most `intrigue` happenings drawn on one 1st of the month, in
+        /// intrigues per month (`intrigue.runMonthly`;
+        /// docs/p5d-conflict-world-design.md §K step 3, decision N8). Drawn
+        /// on `.politics`.
+        intrigues_per_month: u8,
+        /// Highest loyalty, on the 1–100 relation-weight scale, at which a
+        /// faction leader may remove a vassal governor by intrigue
+        /// (`depose_vassal`; decision N9). Separate from
+        /// `secession_loyalty_max`: another rule.
+        intrigue_depose_loyalty_max: u8,
+        /// Standing points a personage gains or loses with the player at an
+        /// offensive conflict's resolution, per side served or failed, on
+        /// the -100..100 standing scale (decision N5).
+        personage_standing_step: u8,
         /// Farthest a political happening is heard, in light-years from
         /// the nearest HQ or company presence, inclusive
         /// (docs/p5d-conflict-world-design.md §K "Reach"; decision D10).

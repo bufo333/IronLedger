@@ -1980,7 +1980,7 @@ test "a fixed-seed run's hires are pinned: the company, the conflict, the arriva
     }
     const Pin = struct { id: u32, company: u32, conflict: u32, world: []const u8, kind: contract_mod.ContractKind, transit: u32, length: u8, pay: types.CBills, bonus: types.CBills, transport: u8, overhead: u8, rights: contract_mod.CommandRights, dist: u32 };
     const pins = [_]Pin{
-        .{ .id = 9, .company = 1, .conflict = 234, .world = "bryant", .kind = .planetary_assault, .transit = 38, .length = 10, .pay = 492_586, .bonus = 0, .transport = 70, .overhead = 25, .rights = .independent, .dist = 126 },
+        .{ .id = 9, .company = 1, .conflict = 234, .world = "bryant", .kind = .planetary_assault, .transit = 38, .length = 7, .pay = 518_512, .bonus = 0, .transport = 30, .overhead = 0, .rights = .liaison, .dist = 126 },
     };
     var n: usize = 0;
     for (gs.contracts.values()) |*c| {

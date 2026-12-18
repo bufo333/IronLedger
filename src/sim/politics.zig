@@ -1,12 +1,15 @@
 //! The political world's progression (docs/p5d-conflict-world-design.md §C,
 //! §E, §K "Progression is independent of the player"; P5d.1e, P5d.1f,
-//! P5d.1g, P5d.1m, P5d.1n.1). `advanceWorld`, the markets-phase owner, moves due conflicts
-//! through discovery, the strike and NPC-only resolution, each one news
-//! when a presence hears it (`news.newsReach`), and on the 1st keeps every
+//! P5d.1g, P5d.1m, P5d.1n.1, P5d.1n.2). `advanceWorld`, the markets-phase
+//! owner, moves due conflicts through discovery, the strike and NPC-only
+//! resolution, each one news when a presence hears it (`news.newsReach`),
+//! a resolution with its personage consequences (deposition, grudge,
+//! standing; `prepareResolution`), and on the 1st keeps every
 //! hiring world's standing garrison or training need (`maintainStanding`),
 //! has `runSchemes` open new offensive conflicts from the
-//! `political_events.zon` opening templates, and has `threatEmerges` open
-//! threats to the needs a contract holds on station; between an offensive
+//! `political_events.zon` opening templates, has `threatEmerges` open
+//! threats to the needs a contract holds on station, and has
+//! `intrigue.runMonthly` draw the month's intrigues; between an offensive
 //! conflict's strike and its resolution its scheduled beats change its
 //! forces, and the held positions they move follow (P5d.1n.1). Also the
 //! one template-sentence formatter, the one position-opposition owner and
@@ -33,6 +36,8 @@ const world_state_dom = @import("../domain/world_state.zig");
 const clock = @import("../domain/clock.zig");
 const logistics = @import("../econ/logistics.zig");
 const personages = @import("personages.zig");
+const personage_relations = @import("personage_relations.zig");
+const intrigue = @import("intrigue.zig");
 const world_state = @import("world_state.zig");
 const news_dom = @import("../domain/news.zig");
 const news = @import("news.zig");
@@ -47,7 +52,6 @@ const Row = political_event.Row;
 
 const world_count = planet.catalog.len;
 const faction_count = faction.table.len;
-const max_people = personages.max_count;
 
 comptime {
     std.debug.assert(world_count <= std.math.maxInt(u16));
@@ -56,8 +60,8 @@ comptime {
 }
 
 // Every build checks what the template table shows the player (rules 33,
-// 58): each name and the literal text of each cause and beat sentence is
-// markup-safe.
+// 58): each name and the literal text of each cause, beat and intrigue
+// sentence is markup-safe.
 comptime {
     @setEvalBranchQuota(1_000_000);
     const file = "data/tables/political_events.zon: ";
@@ -77,6 +81,14 @@ comptime {
             .placeholder => {},
         };
     }
+    for (political_event.table.intrigues) |row| {
+        if (!table.markupSafe(row.name)) @compileError(file ++ "a name is not markup-safe: " ++ row.key);
+        var parts = political_event.CauseParts.init(row.sentence);
+        while (parts.next() catch unreachable) |part| switch (part) {
+            .text => |text| if (!table.markupSafe(text)) @compileError(file ++ "an intrigue sentence is not markup-safe: " ++ row.key),
+            .placeholder => {},
+        };
+    }
 }
 
 // ---------------------------------------------------------------- reading
@@ -84,21 +96,23 @@ comptime {
 /// What `runSchemes` reads of a campaign, resolved once per call so the
 /// candidate scan is indexed: personages by their position in
 /// `gs.personages`, worlds by `planet.catalog` position, factions by
-/// `faction.table` position.
+/// `faction.table` position. The per-personage slices are sized to the
+/// campaign's personages from the caller's operation scratch (rule 78);
+/// `deinit` frees them.
 const Context = struct {
     gs: *const GameState,
     today: u32,
     people: []const personage.Personage,
     /// Per personage: its seat world and its faction.
-    seat: [max_people]?u16,
-    faction_of: [max_people]?u8,
-    /// Per world: its ruler and its faction.
+    seat: []?u16,
+    faction_of: []?u8,
+    /// Per world: its ruler (`personage.rulesWorld`) and its faction.
     ruler: [world_count]?u32,
     world_faction: [world_count]?u8,
     /// Worlds with an unresolved offensive conflict, and personages who
     /// instigated one; standing conflicts bar no scheme.
     contested: [world_count]bool,
-    busy: [max_people]bool,
+    busy: []bool,
     /// Unresolved offensive conflicts.
     unresolved: usize,
     /// `personage.factionsHostile` between every pair.
@@ -109,19 +123,26 @@ const Context = struct {
     /// Factions with an `intelligence_chief` personage (decision E6).
     has_chief: [faction_count]bool,
 
-    fn build(gs: *const GameState) error{CorruptSave}!Context {
+    fn build(alloc: std.mem.Allocator, gs: *const GameState) error{ OutOfMemory, CorruptSave }!Context {
         const people = gs.personages.values();
-        if (people.len > max_people) return error.CorruptSave;
+        if (people.len > std.math.maxInt(u32)) return error.CorruptSave;
+        const seat = try alloc.alloc(?u16, people.len);
+        errdefer alloc.free(seat);
+        const faction_of = try alloc.alloc(?u8, people.len);
+        errdefer alloc.free(faction_of);
+        const busy = try alloc.alloc(bool, people.len);
+        errdefer alloc.free(busy);
+        @memset(busy, false);
         var ctx: Context = .{
             .gs = gs,
             .today = gs.clock.day_index,
             .people = people,
-            .seat = [_]?u16{null} ** max_people,
-            .faction_of = [_]?u8{null} ** max_people,
+            .seat = seat,
+            .faction_of = faction_of,
             .ruler = [_]?u32{null} ** world_count,
             .world_faction = [_]?u8{null} ** world_count,
             .contested = [_]bool{false} ** world_count,
-            .busy = [_]bool{false} ** max_people,
+            .busy = busy,
             .unresolved = 0,
             .hostile = undefined,
             .beat = [_][faction_count]bool{[_]bool{false} ** faction_count} ** faction_count,
@@ -134,7 +155,7 @@ const Context = struct {
         for (people, 0..) |*p, pi| {
             ctx.seat[pi] = worldIndex(p.seat_planet_key);
             ctx.faction_of[pi] = factionIndex(p.faction_key);
-            if (p.role == .planetary_ruler) if (ctx.seat[pi]) |wi| {
+            if (ctx.seat[pi]) |wi| if (personage.rulesWorld(p, planet.catalog[wi].key)) {
                 ctx.ruler[wi] = @intCast(pi);
             };
             if (p.role == .intelligence_chief) if (ctx.faction_of[pi]) |fi| {
@@ -160,6 +181,12 @@ const Context = struct {
             ctx.busy[gs.personages.getIndex(c.instigator) orelse return error.CorruptSave] = true;
         }
         return ctx;
+    }
+
+    fn deinit(self: *const Context, alloc: std.mem.Allocator) void {
+        alloc.free(self.busy);
+        alloc.free(self.faction_of);
+        alloc.free(self.seat);
     }
 };
 
@@ -196,9 +223,10 @@ pub fn instigatorEligible(p: *const personage.Personage, row: *const Row) bool {
 }
 
 /// A candidate's draw weight (§C producer): the template's weight times one
-/// plus the instigator's ambition. The one weight owner.
+/// plus the instigator's ambition (`personage.ambitionWeight`, the one
+/// weight owner).
 pub fn schemeWeight(row: *const Row, instigator: *const personage.Personage) u64 {
-    return @as(u64, row.weight) * (1 + @as(u64, instigator.ambition));
+    return personage.ambitionWeight(row.weight, instigator);
 }
 
 /// `hostile_world`: a hiring world of another faction hostile to the
@@ -272,15 +300,18 @@ fn liegeOf(ctx: *const Context, id: types.PersonageId) ?Liege {
     return null;
 }
 
-/// The personages `id` holds `kind` toward, in relation order: a grudge
-/// from `id`, or a symmetric relation from either end.
+/// The active personages `id` holds `kind` toward, in relation order: a
+/// grudge from `id`, or a symmetric relation from either end. A deposed one
+/// holds no seat to strike or to strike for (decision N13).
 fn relatedTo(alloc: std.mem.Allocator, ctx: *const Context, id: types.PersonageId, kind: personage.RelationKind) error{OutOfMemory}![]u32 {
     var out: std.ArrayListUnmanaged(u32) = .empty;
     errdefer out.deinit(alloc);
     for (ctx.gs.personage_relations.items) |rel| {
         if (rel.kind != kind) continue;
         const other = if (rel.from == id) rel.to else if (kind.symmetric() and rel.to == id) rel.from else continue;
-        try out.append(alloc, @intCast(ctx.gs.personages.getIndex(other) orelse continue));
+        const at = ctx.gs.personages.getIndex(other) orelse continue;
+        if (!personage.active(&ctx.people[at])) continue;
+        try out.append(alloc, @intCast(at));
     }
     return out.toOwnedSlice(alloc);
 }
@@ -336,15 +367,16 @@ const Scope = union(enum) {
 
 /// Every candidate scheme in `scope`, in personage order, then `opening`
 /// template-file order, then catalogue order (§K step 3). A candidate's
-/// instigator meets `instigatorEligible` and instigated no unresolved
-/// offensive conflict; its target world has no unresolved offensive
-/// conflict, passes the template's rule, and the aggressor's faction has a
-/// world to stage from. `alloc` owns the result.
+/// instigator is active (decision N13), meets `instigatorEligible` and
+/// instigated no unresolved offensive conflict; its target world has no
+/// unresolved offensive conflict, passes the template's rule (whose target
+/// personage is active), and the aggressor's faction has a world to stage
+/// from. `alloc` owns the result.
 fn candidates(alloc: std.mem.Allocator, ctx: *const Context, scope: Scope) error{OutOfMemory}![]Candidate {
     var out: std.ArrayListUnmanaged(Candidate) = .empty;
     errdefer out.deinit(alloc);
     for (ctx.people, 0..) |*p, pi| {
-        if (ctx.busy[pi]) continue;
+        if (ctx.busy[pi] or !personage.active(p)) continue;
         for (political_event.table.events, 0..) |*row, ti| {
             if (row.family != .opening or !instigatorEligible(p, row)) continue;
             if (scope == .threat and !political_event.quietThreat(row)) continue;
@@ -442,8 +474,9 @@ pub const Opened = struct {
 /// `OutOfMemory` or `CorruptSave` (a broken reference, or an id counter
 /// that cannot hold the new ids) the campaign is unchanged.
 pub fn runSchemes(gs: *GameState) error{ OutOfMemory, CorruptSave }!Opened {
-    const ctx = try Context.build(gs);
     const scratch = gs.scratch();
+    const ctx = try Context.build(scratch, gs);
+    defer ctx.deinit(scratch);
     const pool = try candidates(scratch, &ctx, .schemes);
     defer scratch.free(pool);
     const live = try scratch.alloc(bool, pool.len);
@@ -510,15 +543,27 @@ fn rollbackSchemes(gs: *GameState, opened: *const Opened) void {
 
 // ---------------------------------------------------------------- threats
 
-/// The ids `threatEmerges` opened, in standing-need order (rule 16).
+/// The ids `threatEmerges` opened, in standing-need order (rule 16), and
+/// what `rollbackThreats` restores.
 pub const Threats = struct {
     ids: [tuning.politics.max_open_conflicts]types.ConflictId = undefined,
     len: usize = 0,
+    /// The `.politics` stream before the draws.
+    prior_politics: std.Random.DefaultPrng = undefined,
 
     pub fn slice(self: *const Threats) []const types.ConflictId {
         return self.ids[0..self.len];
     }
 };
+
+/// Undo a `threatEmerges` (rule 12's rollback guard): the threats it opened
+/// (last first, at the end of `gs.conflicts`), the id counter and
+/// `.politics`.
+fn rollbackThreats(gs: *GameState, threats: *const Threats) void {
+    for (0..threats.len) |_| _ = gs.conflicts.pop().?;
+    gs.next_conflict_id -= @intCast(threats.len);
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = threats.prior_politics;
+}
 
 /// Whether a contract of any outfit holds standing need `id`'s position on
 /// station (`.active`): the one player-state input to threat emergence
@@ -553,8 +598,9 @@ fn heldOnStation(gs: *const GameState, id: types.ConflictId) bool {
 /// threats' ids.
 pub fn threatEmerges(gs: *GameState) error{ OutOfMemory, CorruptSave }!Threats {
     const max = tuning.politics.max_open_conflicts;
-    var ctx = try Context.build(gs);
     const scratch = gs.scratch();
+    var ctx = try Context.build(scratch, gs);
+    defer ctx.deinit(scratch);
     var rng = gs.rng;
     const r = rng.random(.politics);
     if (gs.next_conflict_id == 0) return error.CorruptSave;
@@ -595,7 +641,7 @@ pub fn threatEmerges(gs: *GameState) error{ OutOfMemory, CorruptSave }!Threats {
         c.staging_planet_key = try alloc.dupe(u8, c.staging_planet_key.?);
     }
 
-    var threats: Threats = .{};
+    var threats: Threats = .{ .prior_politics = gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] };
     for (planned[0..n]) |c| {
         gs.conflicts.putAssumeCapacity(c.id, c);
         threats.ids[threats.len] = c.id;
@@ -728,8 +774,23 @@ fn plan(ctx: *const Context, rng: *rng_mod.Rng, cand: Candidate, id: types.Confl
 
 // ---------------------------------------------------------------- progression
 
-/// The public days a due step falls on are the news kinds (§K "Evaluation").
-const DueKind = news_dom.NewsKind;
+/// The public days a due step falls on (§K "Evaluation"): each is the news
+/// kind of the same name; an intrigue is no conflict's step.
+const DueKind = enum {
+    discovery,
+    strike,
+    beat,
+    resolution,
+
+    fn newsKind(self: DueKind) news_dom.NewsKind {
+        return switch (self) {
+            .discovery => .discovery,
+            .strike => .strike,
+            .beat => .beat,
+            .resolution => .resolution,
+        };
+    }
+};
 
 /// The step unresolved offensive conflict `c` (its parts `o`) has due on
 /// `today`, if any: its discovery, strike or resolution on that day, else a
@@ -838,8 +899,11 @@ const PreparedDue = struct {
     prior_next_news_id: u32,
     /// Beat records the steps append to `gs.conflict_beats`.
     beat_count: usize,
+    /// The resolutions' personage consequences (`prepareResolution`).
+    consequences: personages.Consequences,
 
     fn deinit(self: *PreparedDue, gs: *GameState) void {
+        self.consequences.deinit(gs.scratch());
         self.changes.deinit(gs.scratch());
         self.notices.deinit(gs.scratch());
         gs.scratch().free(self.steps);
@@ -858,12 +922,17 @@ fn holdsPositionIn(gs: *const GameState, c: *const contract_mod.Contract, id: ty
 /// (each unresolved offensive conflict with a `dueKindOn` today), the
 /// resolutions and beats among them, the `[threat]` notices a threat's
 /// discovery writes (one per player contract holding its parent's
-/// position), the contract changes a threat's strike or resolution makes
-/// (one per contract of any outfit holding it), and for a beat at most one
-/// change per contract holding a position the beat may move (its
-/// conflict's, and a threat's parent's) and one `[opposition]` notice per
-/// such player contract.
+/// position), the `[standing]` lines a resolution writes (at most
+/// `standing_changes_max`), the contract changes a threat's strike or
+/// resolution makes (one per contract of any outfit holding it), and for a
+/// beat at most one change per contract holding a position the beat may
+/// move (its conflict's, and a threat's parent's) and one `[opposition]`
+/// notice per such player contract.
 const DueTally = struct { steps: usize = 0, resolutions: usize = 0, beats: usize = 0, notices: usize = 0, changes: usize = 0 };
+
+/// The most standing changes one resolution makes (decision N5): each of
+/// its two sides moves its own personage and the other side's.
+const standing_changes_max = 4;
 
 fn dueTally(gs: *const GameState, today: u32) error{CorruptSave}!DueTally {
     var t: DueTally = .{};
@@ -873,6 +942,7 @@ fn dueTally(gs: *const GameState, today: u32) error{CorruptSave}!DueTally {
         const kind = dueKindOn(c, o, today) orelse continue;
         t.steps += 1;
         t.resolutions += @intFromBool(kind == .resolution);
+        if (kind == .resolution) t.notices += standing_changes_max;
         if (kind == .beat) {
             t.beats += 1;
             for (gs.contracts.values()) |*held| {
@@ -965,7 +1035,7 @@ fn prepareBeat(gs: *GameState, ta: std.mem.Allocator, c: *const Conflict, r: std
     var seq: u64 = 1;
     for (gs.conflict_beats.items) |*b| seq += @intFromBool(b.conflict == c.id);
     if (seq > std.math.maxInt(u32)) return error.CorruptSave;
-    const sentence = try templateText(ta, gs, c, row.sentence);
+    const sentence = try templateText(ta, gs, .ofConflict(c), row.sentence);
     const world = (planet.find(c.planet_key) orelse return error.CorruptSave).name;
     const parent: ?*const Conflict = if (c.parent_conflict == .none) null else gs.conflicts.getPtr(c.parent_conflict) orelse return error.CorruptSave;
     for (gs.contracts.values(), 0..) |*held, index| {
@@ -1022,11 +1092,14 @@ pub fn resolutionChanceBp(gs: *GameState, alloc: std.mem.Allocator, c: *const Co
 /// E4): one `.politics` draw below its chance (`resolutionChanceBp`, the
 /// companies on station on each side counted) is the aggressor's win, and
 /// the world moves by `world_state.conflictWorldDelta` (one `[world]`
-/// line). On `next_beat_day` a beat happens (`prepareBeat`; decisions
-/// B2-B5): two `.politics` draws, its forces and schedule change, the held
-/// positions it moves follow it, and its record takes the conflict's next
-/// sequence, records appended in step order. No beat reads player state,
-/// presence or visibility.
+/// line), and its personage consequences follow (`prepareResolution`;
+/// decisions N1-N5, N11): a deposition with its successor's draws, a
+/// grudge's weight draw, and the player's standing with the side
+/// personages, each change one `[standing]` line. On `next_beat_day` a beat
+/// happens (`prepareBeat`; decisions B2-B5): two `.politics` draws, its
+/// forces and schedule change, the held positions it moves follow it, and
+/// its record takes the conflict's next sequence, records appended in step
+/// order. No draw reads player state, presence, visibility or standing.
 /// Each step that a presence hears (`news.newsReach`, at the day's start)
 /// is news (§K "News"; decision G1): one `[politics]` line and one news
 /// item, both carrying the step's sentence, the items taking the next
@@ -1054,6 +1127,8 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
     var text = std.heap.ArenaAllocator.init(gs.scratch());
     defer text.deinit();
     const ta = text.allocator();
+    var consequences: personages.Consequences = .{};
+    errdefer consequences.deinit(gs.scratch());
 
     var rng = gs.rng;
     const r = rng.random(.politics);
@@ -1076,10 +1151,12 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
                 const won = r.uintLessThan(u32, @intCast(types.full_bp)) < try resolutionChanceBp(gs, ta, c, o, today);
                 step.outcome = if (won) .aggressor_won else .defender_held;
                 step.world = try world_state.prepareWorldAdjust(gs, c.planet_key, world_state.conflictWorldDelta(step.outcome), row.name);
-                break :blk if (won)
+                const told = if (won)
                     try std.fmt.allocPrint(ta, "{s} takes {s} from {s}", .{ aggressor, world, defender })
                 else
                     try std.fmt.allocPrint(ta, "{s} holds {s} against {s}", .{ defender, world, aggressor });
+                const clause = try prepareResolution(gs, ta, c, o, row, step.outcome, &rng, &consequences, &notices);
+                break :blk if (clause) |deposed| try std.fmt.allocPrint(ta, "{s}; {s}", .{ told, deposed }) else told;
             },
             .beat => blk: {
                 const prepared = try prepareBeat(gs, ta, c, r, &notices, &changes);
@@ -1093,7 +1170,7 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
             step.log = try gs.prepareLog(.politics, .{}, "[politics] {s}", .{sentence});
             step.news = .{
                 .id = @enumFromInt(@as(u32, @intCast(id))),
-                .kind = step.kind,
+                .kind = step.kind.newsKind(),
                 .conflict = c.id,
                 .reach_from = reach.from,
                 .reach_from_planet_key = try gs.allocator().dupe(u8, reach.from_planet_key),
@@ -1118,7 +1195,104 @@ fn prepareDue(gs: *GameState) error{ OutOfMemory, CorruptSave }!PreparedDue {
         .news_count = news_count,
         .prior_next_news_id = gs.next_news_id,
         .beat_count = tally.beats,
+        .consequences = consequences,
     };
+}
+
+/// The personage consequences of offensive conflict `c`'s resolution
+/// `outcome` (docs/p5d-conflict-world-design.md §C "Resolution"; decisions
+/// N1-N5, N11), prepared into `consequences`, drawing on `rng`'s
+/// `.politics` (a copy), in order:
+/// 1. deposition (N1-N3): on an `aggressor_won` resolution of a `deposes`
+///    template whose defender personage is the world's active ruler
+///    (`personage.rulesWorld`), that ruler is deposed today and a successor
+///    seated (`personages.prepareDeposition`, its draws);
+/// 2. grudge (N4): when the losing side's personage and the winning side's
+///    are both planetary rulers and differ, the loser holds a grudge toward
+///    the winner, one weight draw (`personage_relations.drawWeight`), unless
+///    it holds one already;
+/// 3. standing (N5; `prepareResolutionStanding`): no draw.
+/// Returns the deposition clause of the resolution sentence, "<First Last
+/// (Title)> is deposed, and <First Last> succeeds", in `ta`, or null.
+/// Changes nothing in `gs` but personage, relation, standing and log room.
+fn prepareResolution(gs: *GameState, ta: std.mem.Allocator, c: *const Conflict, o: conflict.Offense, row: *const Row, outcome: conflict.Outcome, rng: *rng_mod.Rng, consequences: *personages.Consequences, notices: *std.ArrayListUnmanaged(state_mod.LogEntry)) error{ OutOfMemory, CorruptSave }!?[]const u8 {
+    const scratch = gs.scratch();
+    const today = gs.clock.day_index;
+    var clause: ?[]const u8 = null;
+    if (outcome == .aggressor_won and row.deposes) {
+        const ruler = gs.personages.getPtr(c.defender.personage) orelse return error.CorruptSave;
+        if (personage.rulesWorld(ruler, c.planet_key)) {
+            // The preparation may grow the personage map: keep the id only.
+            const id = ruler.id;
+            const s = try personages.prepareDeposition(gs, scratch, &consequences.successions, &consequences.relations, rng, id, today);
+            var out: std.ArrayListUnmanaged(u8) = .empty;
+            try appendPersonage(ta, &out, gs, id);
+            try out.print(ta, " is deposed, and {s} {s} succeeds", .{ s.successor.first_name, s.successor.last_name });
+            clause = out.items;
+        }
+    }
+    const winner, const loser = switch (outcome) {
+        .aggressor_won => .{ o.aggressor.personage, c.defender.personage },
+        .defender_held => .{ c.defender.personage, o.aggressor.personage },
+        .stood_down => return error.CorruptSave,
+    };
+    const w = gs.personages.getPtr(winner) orelse return error.CorruptSave;
+    const l = gs.personages.getPtr(loser) orelse return error.CorruptSave;
+    if (w.id != l.id and w.role == .planetary_ruler and l.role == .planetary_ruler and !personage_relations.holds(gs, &consequences.relations, l.id, w.id, .grudge)) {
+        try personage_relations.prepareAdd(gs, scratch, &consequences.relations, .{ .from = l.id, .to = w.id, .kind = .grudge, .weight = personage_relations.drawWeight(rng.random(.politics)) });
+    }
+    try prepareResolutionStanding(gs, c, o, consequences, notices);
+    return clause;
+}
+
+/// The player's standing with conflict `c`'s side personages at its
+/// resolution (decisions N5, N11), whatever the outcome: for each side,
+/// aggressor first, the player's contracts on it (`side` and backed by
+/// `c`; for a threat, on the defender side, also those its parent need
+/// backs, decision Q8) decide: if one is `completed` or still holds its
+/// position, that side's personage gains `personage_standing_step` and the
+/// other side's loses it; else if one is `breached` or `failed`, that side's
+/// personage loses it. Offers and other outfits' contracts count for
+/// nothing. Each change is one `[standing]` line
+/// (`personages.prepareStandingLog`) tagged with the lowest-id contract
+/// that decided it and its company, appended to `notices`. Reads no RNG.
+fn prepareResolutionStanding(gs: *GameState, c: *const Conflict, o: conflict.Offense, consequences: *personages.Consequences, notices: *std.ArrayListUnmanaged(state_mod.LogEntry)) error{ OutOfMemory, CorruptSave }!void {
+    const step: i32 = tuning.politics.personage_standing_step;
+    for ([_]contract_mod.ConflictSide{ .aggressor, .defender }) |side| {
+        var served: ?*const contract_mod.Contract = null;
+        var failed: ?*const contract_mod.Contract = null;
+        for (gs.contracts.values()) |*k| {
+            if (!gs.contractOwnedByPlayer(k) or k.side != side) continue;
+            const backed = k.conflict_id == c.id or (side == .defender and c.parent_conflict != .none and k.conflict_id == c.parent_conflict);
+            if (!backed) continue;
+            if (k.status == .completed or k.holdsPosition()) {
+                if (served == null or @intFromEnum(k.id) < @intFromEnum(served.?.id)) served = k;
+            } else if (k.status == .breached or k.status == .failed) {
+                if (failed == null or @intFromEnum(k.id) < @intFromEnum(failed.?.id)) failed = k;
+            }
+        }
+        const own = sidePersonage(c, o, side);
+        const other = sidePersonage(c, o, side.other());
+        if (served) |k| {
+            try standingLine(gs, consequences, notices, k, own, step);
+            try standingLine(gs, consequences, notices, k, other, -step);
+        } else if (failed) |k| {
+            try standingLine(gs, consequences, notices, k, own, -step);
+        }
+    }
+}
+
+fn sidePersonage(c: *const Conflict, o: conflict.Offense, side: contract_mod.ConflictSide) types.PersonageId {
+    return switch (side) {
+        .aggressor => o.aggressor.personage,
+        .defender => c.defender.personage,
+    };
+}
+
+/// One standing change and its `[standing]` line, tagged with contract `k`.
+fn standingLine(gs: *GameState, consequences: *personages.Consequences, notices: *std.ArrayListUnmanaged(state_mod.LogEntry), k: *const contract_mod.Contract, id: types.PersonageId, delta: i32) error{ OutOfMemory, CorruptSave }!void {
+    const change = try personages.prepareStanding(gs, gs.scratch(), &consequences.standing, id, delta);
+    notices.appendAssumeCapacity(try personages.prepareStandingLog(gs, change, .{ .company = k.assigned_company, .contract = k.id }));
 }
 
 /// Put prepared due transitions on the books, in order. Infallible; each
@@ -1151,16 +1325,19 @@ fn commitDue(gs: *GameState, due: *PreparedDue) void {
             c.orders_day = null;
         }
     }
+    due.consequences.commit(gs);
     gs.next_news_id += due.news_count;
     gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = due.politics;
 }
 
-/// Undo a `commitDue` (rule 12's rollback guard): the threats' and beats'
-/// contract changes (last first), the beats' forces and schedules and their
-/// records, the outcomes, each world's prior state (a row the commit added
-/// is removed again, last first), the news items and their counter, the log
-/// and the `.politics` stream.
+/// Undo a `commitDue` (rule 12's rollback guard): the resolutions'
+/// personage consequences, the threats' and beats' contract changes (last
+/// first), the beats' forces and schedules and their records, the outcomes,
+/// each world's prior state (a row the commit added is removed again, last
+/// first), the news items and their counter, the log and the `.politics`
+/// stream.
 fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
+    due.consequences.rollback(gs);
     const changes = due.changes.items;
     var k = changes.len;
     while (k > 0) {
@@ -1196,17 +1373,19 @@ fn rollbackDue(gs: *GameState, due: *const PreparedDue) void {
 
 /// The markets-phase political step (§K "Progression is independent of the
 /// player"): today's due transitions (`prepareDue`), then on the 1st of
-/// the month the standing needs (`maintainStanding`), `runSchemes` and the
-/// threats to garrisoned and trained worlds (`threatEmerges`). A beat
-/// changes held contracts' opposition, never what makes a standing need
-/// stand down or draw a threat. The merc
-/// companies' hires and movements follow it in the same phase
-/// (`merc_contracts.runDaily`). Progression reads no player state,
-/// presence or visibility but the contracts a standing need backs, which
-/// keep it standing and, on station, may draw a threat to it (decision
-/// Q1); presence decides only which steps are also news
-/// (`news.newsReach`). News never stops time (decision D11).
-/// Failure-atomic: an error leaves the campaign as it was (rules 12, 17).
+/// the month the standing needs (`maintainStanding`), `runSchemes`, the
+/// threats to garrisoned and trained worlds (`threatEmerges`) and the
+/// month's intrigues (`intrigue.runMonthly`). A beat changes held
+/// contracts' opposition, never what makes a standing need stand down or
+/// draw a threat. The merc companies' hires and movements follow it in the
+/// same phase (`merc_contracts.runDaily`). Progression reads no player
+/// state, presence, visibility or standing but the contracts a standing
+/// need backs, which keep it standing and, on station, may draw a threat to
+/// it (decision Q1); presence decides only which steps are also news
+/// (`news.newsReach`), and the player's own contracts only which
+/// personages' standing a resolution moves. News never stops time
+/// (decision D11). Failure-atomic: an error leaves the campaign as it was
+/// (rules 12, 17).
 pub fn advanceWorld(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
     var due = try prepareDue(gs);
     defer due.deinit(gs);
@@ -1222,7 +1401,14 @@ pub fn advanceWorld(gs: *GameState) error{ OutOfMemory, CorruptSave }!void {
         rollbackDue(gs, &due);
         return err;
     };
-    _ = threatEmerges(gs) catch |err| {
+    const threats = threatEmerges(gs) catch |err| {
+        rollbackSchemes(gs, &schemes);
+        rollbackStanding(gs, &standing);
+        rollbackDue(gs, &due);
+        return err;
+    };
+    intrigue.runMonthly(gs) catch |err| {
+        rollbackThreats(gs, &threats);
         rollbackSchemes(gs, &schemes);
         rollbackStanding(gs, &standing);
         rollbackDue(gs, &due);
@@ -1271,7 +1457,8 @@ pub const StandingChange = struct {
 /// 1. every unresolved standing conflict for which `standDownDue` holds
 ///    today stands down (`outcome = .stood_down`), in id order;
 /// 2. the worlds that then hold none and whose faction hires
-///    (`faction.hires`) and that have a planetary ruler are shuffled on
+///    (`faction.hires`) and that have a ruler (`personage.rulesWorld`: a
+///    deposed one holds no seat; decision N13) are shuffled on
 ///    `.politics`; for each in that order a `standing` template the ruler
 ///    is `instigatorEligible` for is drawn by `schemeWeight` and its
 ///    garrison rolled as an offensive conflict's (`opfor.roll` for
@@ -1288,8 +1475,8 @@ pub fn maintainStanding(gs: *GameState) error{ OutOfMemory, CorruptSave }!Standi
     const today = gs.clock.day_index;
     const people = gs.personages.values();
     var ruler = [_]?u32{null} ** world_count;
-    for (people, 0..) |*p, pi| if (p.role == .planetary_ruler) {
-        if (worldIndex(p.seat_planet_key)) |wi| ruler[wi] = @intCast(pi);
+    for (people, 0..) |*p, pi| if (worldIndex(p.seat_planet_key)) |wi| {
+        if (personage.rulesWorld(p, planet.catalog[wi].key)) ruler[wi] = @intCast(pi);
     };
 
     var down: std.ArrayListUnmanaged(usize) = .empty;
@@ -1396,34 +1583,57 @@ pub const CauseError = error{ CorruptSave, OutOfMemory };
 /// `CorruptSave` when the template does not resolve, or as `templateText`.
 pub fn causeText(alloc: std.mem.Allocator, gs: *const GameState, c: *const Conflict) CauseError![]const u8 {
     const row = political_event.find(c.template_key) orelse return error.CorruptSave;
-    return templateText(alloc, gs, c, row.cause);
+    return templateText(alloc, gs, .ofConflict(c), row.cause);
 }
 
-/// A political template sentence about conflict `c`, a cause or a beat's
-/// (rule 28: the one template-sentence formatter): `template` with
-/// `{instigator}` and `{target}` as each personage's name and title
+/// What a template sentence's placeholders stand for: the instigator and
+/// target personages, the world, and the sides' factions where the
+/// happening has sides.
+pub const Binding = struct {
+    instigator: types.PersonageId,
+    target: types.PersonageId,
+    /// A `planets.zon` key.
+    world_key: []const u8,
+    /// `factions.zon` keys; null for a side the happening does not have (a
+    /// standing conflict's aggressor; an intrigue's sides).
+    aggressor_key: ?[]const u8 = null,
+    defender_key: ?[]const u8 = null,
+
+    /// A conflict's binding: its instigator, its defender's personage as
+    /// the target (on a standing conflict the ruler who instigated it), its
+    /// world and its sides.
+    pub fn ofConflict(c: *const Conflict) Binding {
+        return .{
+            .instigator = c.instigator,
+            .target = c.defender.personage,
+            .world_key = c.planet_key,
+            .aggressor_key = if (c.aggressor) |a| a.faction_key else null,
+            .defender_key = c.defender.faction_key,
+        };
+    }
+};
+
+/// A political template sentence, a cause, a beat's or an intrigue's (rule
+/// 28: the one template-sentence formatter): `template` with
+/// `{instigator}` and `{target}` as each bound personage's name and title
 /// ("Katrina Steiner (Archon of the Lyran Commonwealth)"), `{world}` as the
 /// world's name and `{aggressor}` and `{defender}` as the sides' faction
-/// names. The target is the defender's personage; on a standing conflict
-/// that is the ruler who instigated it. Plain text, not escaped and not
-/// stored; `alloc` owns it. `CorruptSave` when the template holds an
-/// unknown placeholder, a personage, its title, the world or a faction does
-/// not resolve, or `{aggressor}` names a standing conflict's missing side.
-pub fn templateText(alloc: std.mem.Allocator, gs: *const GameState, c: *const Conflict, template: []const u8) CauseError![]const u8 {
+/// names. Plain text, not escaped and not stored; `alloc` owns it.
+/// `CorruptSave` when the template holds an unknown placeholder, a
+/// personage, its title, the world or a faction does not resolve, or a side
+/// placeholder names a side the binding does not have.
+pub fn templateText(alloc: std.mem.Allocator, gs: *const GameState, binding: Binding, template: []const u8) CauseError![]const u8 {
     var out: std.ArrayListUnmanaged(u8) = .empty;
     errdefer out.deinit(alloc);
     var parts = political_event.CauseParts.init(template);
     while (parts.next() catch return error.CorruptSave) |part| switch (part) {
         .text => |t| try out.appendSlice(alloc, t),
         .placeholder => |ph| switch (ph) {
-            .instigator => try appendPersonage(alloc, &out, gs, c.instigator),
-            .target => try appendPersonage(alloc, &out, gs, c.defender.personage),
-            .world => try out.appendSlice(alloc, (planet.find(c.planet_key) orelse return error.CorruptSave).name),
-            .aggressor => {
-                const aggressor = c.aggressor orelse return error.CorruptSave;
-                try out.appendSlice(alloc, (faction.find(aggressor.faction_key) orelse return error.CorruptSave).name);
-            },
-            .defender => try out.appendSlice(alloc, (faction.find(c.defender.faction_key) orelse return error.CorruptSave).name),
+            .instigator => try appendPersonage(alloc, &out, gs, binding.instigator),
+            .target => try appendPersonage(alloc, &out, gs, binding.target),
+            .world => try out.appendSlice(alloc, (planet.find(binding.world_key) orelse return error.CorruptSave).name),
+            .aggressor => try out.appendSlice(alloc, (faction.find(binding.aggressor_key orelse return error.CorruptSave) orelse return error.CorruptSave).name),
+            .defender => try out.appendSlice(alloc, (faction.find(binding.defender_key orelse return error.CorruptSave) orelse return error.CorruptSave).name),
         },
     };
     return out.toOwnedSlice(alloc);
@@ -1710,7 +1920,7 @@ pub fn openConflictForTest(gs: *GameState, world_key: []const u8, template_key: 
     var ruler: ?types.PersonageId = null;
     var leader: ?*const personage.Personage = null;
     for (gs.personages.values()) |*p| {
-        if (p.role == .planetary_ruler and std.mem.eql(u8, p.seat_planet_key, target.key)) ruler = p.id;
+        if (personage.rulesWorld(p, target.key)) ruler = p.id;
         if (leader == null and p.role == .faction_leader and personage.factionsHostile(p.faction_key, target.faction) and
             !std.mem.eql(u8, p.faction_key, target.faction) and stagingWorld(p.faction_key, target) != null) leader = p;
     }
@@ -1746,6 +1956,11 @@ const campaign_backup = @import("campaign_backup.zig");
 
 fn createdForTest(gs: *GameState) !void {
     _ = try commands.execute(gs, .{ .create_commander = .{ .name = "T", .origin = .LC, .profession = .line_officer } });
+}
+
+/// A `Context` of `gs` as it stands, its slices in the campaign arena.
+fn contextForTest(gs: *GameState) !Context {
+    return Context.build(gs.allocator(), gs);
 }
 
 /// Step the calendar to the next 1st of the month, running no phase.
@@ -1810,7 +2025,7 @@ test "hostile_world admits a hostile hiring world in reach and refuses one of th
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73001 });
     defer gs.deinit();
     try createdForTest(&gs);
-    const ctx = try Context.build(&gs);
+    const ctx = try contextForTest(&gs);
     const found = borderRulerForTest(&ctx);
     const p = &ctx.people[found.pi];
     const seat = planet.find(p.seat_planet_key).?;
@@ -1839,7 +2054,7 @@ test "recent_victor_world admits a world of a faction that recently beat the ins
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73002 });
     defer gs.deinit();
     try createdForTest(&gs);
-    const before = try Context.build(&gs);
+    const before = try contextForTest(&gs);
     const found = borderRulerForTest(&before);
     try std.testing.expectEqual(@as(?u32, null), recentVictorWorld(&before, found.pi, found.wi));
     // The world's faction held a world against the instigator's faction.
@@ -1849,7 +2064,7 @@ test "recent_victor_world admits a world of a faction that recently beat the ins
     gs.clock.day_index = c.expires_day.?;
     c.outcome = .defender_held;
     try gs.conflicts.put(gs.allocator(), c.id, c);
-    const after = try Context.build(&gs);
+    const after = try contextForTest(&gs);
     try std.testing.expectEqual(after.ruler[found.wi].?, recentVictorWorld(&after, found.pi, found.wi).?);
     // The defeat was the instigator's own attack: a win by the world's
     // faction, not a loss, never admits it the other way round.
@@ -1857,7 +2072,7 @@ test "recent_victor_world admits a world of a faction that recently beat the ins
     try std.testing.expectEqual(@as(?u32, null), recentVictorWorld(&after, victor_pi, before.seat[found.pi].?));
     // Past the lookback the defeat is forgotten.
     gs.clock.day_index = c.expires_day.? + tuning.politics.recent_defeat_lookback_days + 1;
-    const later = try Context.build(&gs);
+    const later = try contextForTest(&gs);
     try std.testing.expectEqual(@as(?u32, null), recentVictorWorld(&later, found.pi, found.wi));
 }
 
@@ -1867,7 +2082,7 @@ test "grudge_seat and rival_seat admit the related personage's seat and refuse e
     try createdForTest(&gs);
     const scratch = std.testing.allocator;
     for ([_]personage.RelationKind{ .grudge, .rival }) |kind| {
-        const ctx = try Context.build(&gs);
+        const ctx = try contextForTest(&gs);
         // The first relation of the kind in the campaign.
         const rel = for (gs.personage_relations.items) |rel| {
             if (rel.kind == kind) break rel;
@@ -1900,7 +2115,7 @@ test "ally_foe_world admits a world hostile to an ally's faction in the ally's r
     var gs = GameState.init(std.testing.allocator, .{ .seed = 73004 });
     defer gs.deinit();
     try createdForTest(&gs);
-    const ctx = try Context.build(&gs);
+    const ctx = try contextForTest(&gs);
     const rel = for (gs.personage_relations.items) |rel| {
         if (rel.kind == .ally) break rel;
     } else unreachable;
@@ -1927,18 +2142,18 @@ test "own_seat admits a ruler's own seat at or below the loyalty bound and refus
         if (rel.kind == .liege) break rel;
     } else unreachable;
     const pi = gs.personages.getIndex(rel.from).?;
-    const seat = (try Context.build(&gs)).seat[pi].?;
+    const seat = (try contextForTest(&gs)).seat[pi].?;
     rel.weight = tuning.politics.secession_loyalty_max;
-    var ctx = try Context.build(&gs);
+    var ctx = try contextForTest(&gs);
     try std.testing.expectEqual(@as(u32, @intCast(pi)), ownSeat(&ctx, pi, liegeOf(&ctx, rel.from), seat).?);
     try std.testing.expectEqual(@as(?u32, null), ownSeat(&ctx, pi, liegeOf(&ctx, rel.from), (@as(usize, seat) + 1) % world_count));
     rel.weight = tuning.politics.secession_loyalty_max + 1;
-    ctx = try Context.build(&gs);
+    ctx = try contextForTest(&gs);
     try std.testing.expectEqual(@as(?u32, null), ownSeat(&ctx, pi, liegeOf(&ctx, rel.from), seat));
     try std.testing.expectEqual(@as(?u32, null), ownSeat(&ctx, pi, null, seat));
     // The sides: the liege attacks and the instigator defends its seat.
     rel.weight = tuning.politics.secession_loyalty_max;
-    ctx = try Context.build(&gs);
+    ctx = try contextForTest(&gs);
     const sides = sidesOf(&ctx, @intCast(pi), rowForTest("secession_revolt"), seat, @intCast(pi)).?;
     try std.testing.expectEqual(rel.to, sides.aggressor.personage);
     try std.testing.expectEqual(rel.from, sides.defender.personage);
@@ -2043,7 +2258,7 @@ test "no second unresolved conflict opens on a world or for an instigator, and n
     try createdForTest(&gs);
     toMonthStartForTest(&gs);
     _ = try runSchemes(&gs);
-    const ctx = try Context.build(&gs);
+    const ctx = try contextForTest(&gs);
     const pool = try candidates(std.testing.allocator, &ctx, .schemes);
     defer std.testing.allocator.free(pool);
     // A standing need bars no scheme; an offensive conflict bars its world
@@ -2254,7 +2469,7 @@ test "a conflict a presence hears is news on its discovery, strike and resolutio
         try std.testing.expectEqual(id, item.conflict);
         try std.testing.expectEqual(news_dom.PresenceKind.hq, item.reach_from);
         try std.testing.expectEqualStrings("skye", item.reach_from_planet_key);
-        try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, &gs.conflicts.get(id).?, gs.conflict_beats.items));
+        try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, .{ .conflict = gs.conflicts.getPtr(id).? }, gs.conflict_beats.items));
         try std.testing.expectEqual(severities[at], news_dom.severity(item.kind));
         // The item's text is the sentence its log line carries.
         const entry = &gs.event_log.items[gs.event_log.items.len - 1];
@@ -2309,9 +2524,9 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     // companies' hires and movements
     // follow the political world in the same phase
     // (`merc_contracts.runDaily`) and read no player presence either.
-    var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    var a = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer a.deinit();
-    var b = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    var b = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer b.deinit();
     try createdForTest(&a);
     try createdForTest(&b);
@@ -2364,7 +2579,10 @@ test "two campaigns on one seed with their HQs on different worlds hold the same
     try std.testing.expect(kinds.defence > 0);
     try std.testing.expect(kinds.escalation > 0);
     try std.testing.expect(a.conflict_beats.items.len > 0);
-    inline for (.{ "personages", "conflicts", "conflict_beats", "world_states" }) |field| {
+    // Intrigues and their relation changes and depositions read no
+    // presence either (decision N10).
+    try std.testing.expect(a.intrigues.count() > 0);
+    inline for (.{ "personages", "personage_relations", "intrigues", "next_intrigue_id", "conflicts", "conflict_beats", "world_states" }) |field| {
         var ha = std.hash.Wyhash.init(0);
         var hb = std.hash.Wyhash.init(0);
         digest.update(&ha, @field(a, field));
@@ -2412,9 +2630,9 @@ fn npcHiresHashForTest(gs: *const GameState) u64 {
 test "a campaign whose player holds an accepted, unfought position in a conflict and its twin that holds none hire the same merc companies, draw the same escalations and keep the same political world and .politics stream" {
     // §K "Progression is independent of the player"; decision D14: the
     // player's acceptance is never an input to a hire or an escalation.
-    var a = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    var a = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer a.deinit();
-    var b = GameState.init(std.testing.allocator, .{ .seed = 73021 });
+    var b = GameState.init(std.testing.allocator, .{ .seed = 73022 });
     defer b.deinit();
     try createdForTest(&a);
     try createdForTest(&b);
@@ -2467,7 +2685,8 @@ test "a campaign whose player holds an accepted, unfought position in a conflict
     try std.testing.expect(held_hires > 0);
     try std.testing.expectEqual(npcHiresHashForTest(&a), npcHiresHashForTest(&b));
     try std.testing.expect(a.conflict_beats.items.len > 0);
-    inline for (.{ "personages", "conflicts", "conflict_beats", "world_states" }) |field| {
+    try std.testing.expect(a.intrigues.count() > 0);
+    inline for (.{ "personages", "personage_relations", "intrigues", "conflicts", "conflict_beats", "world_states" }) |field| {
         var ha = std.hash.Wyhash.init(0);
         var hb = std.hash.Wyhash.init(0);
         digest.update(&ha, @field(a, field));
@@ -2475,6 +2694,16 @@ test "a campaign whose player holds an accepted, unfought position in a conflict
         try std.testing.expectEqual(ha.final(), hb.final());
     }
     try std.testing.expectEqualSlices(u8, &a.rng.encode(.politics), &b.rng.encode(.politics));
+    // Standing differs only by decision N5's change on the held conflict's
+    // side personages, once it resolved: no draw read it.
+    try std.testing.expectEqual(@as(usize, 0), a.personage_standing.count());
+    const k = b.conflicts.get(held.?).?;
+    for (b.personage_standing.keys(), b.personage_standing.values()) |id, value| {
+        try std.testing.expect(k.outcome != null);
+        try std.testing.expect(id == k.defender.personage or id == k.aggressor.?.personage);
+        const step: i32 = tuning.politics.personage_standing_step;
+        try std.testing.expectEqual(if (id == k.defender.personage) step else -step, value);
+    }
 }
 
 test "a day whose only happening is news within reach stops time no more than the same day out of reach" {
@@ -2631,6 +2860,408 @@ test "a conflict on a world with no state row creates one through the world-stat
     try std.testing.expectEqual(delta.security, ws.security);
     try std.testing.expectEqual(delta.civilian_support, ws.civilian_support);
     try std.testing.expectEqualStrings(rowForTest("border_grab").name, ws.last_cause);
+}
+
+// ---- Resolution consequences (decisions N1-N5, N11) ----
+
+/// Set `.politics` so the resolution of conflict `id`, with no company on
+/// station, draws `outcome`. Tests only.
+fn outcomeSeedForTest(gs: *GameState, id: types.ConflictId, outcome: conflict.Outcome) void {
+    const c = gs.conflicts.get(id).?;
+    const chance = conflict.aggressorWinChanceBp(c.strike_force.?, c.local_force, 0, 0);
+    gs.rng.prngs[@intFromEnum(rng_mod.Stream.politics)] = rng_mod.Rng.fresh(politicsSeedForTest(chance, outcome == .aggressor_won), .politics);
+}
+
+/// A founded campaign, its seat HQ on Skye, holding a `border_grab` on
+/// Skye whose aggressor is a Free Worlds League governor and whose defender
+/// is Skye's ruler: two rulers, so its resolution may depose and swear a
+/// grudge. Tests only.
+fn rulerWarForTest(gs: *GameState) !types.ConflictId {
+    try createdForTest(gs);
+    gs.hqs.getPtr(gs.seat()).?.planet_key = "skye";
+    var attacker: ?types.PersonageId = null;
+    var defender: ?types.PersonageId = null;
+    for (gs.personages.values()) |*p| {
+        if (attacker == null and p.role == .planetary_ruler and std.mem.eql(u8, p.faction_key, "FWL")) attacker = p.id;
+        if (personage.rulesWorld(p, "skye")) defender = p.id;
+    }
+    const c = conflictForTest(gs, attacker.?, defender.?, "skye", gs.clock.day_index, 1_000, 1_000);
+    try gs.conflicts.put(gs.allocator(), c.id, c);
+    return c.id;
+}
+
+fn grudgesForTest(gs: *const GameState, from: types.PersonageId, to: types.PersonageId) usize {
+    var n: usize = 0;
+    for (gs.personage_relations.items) |rel| n += @intFromBool(rel.kind == .grudge and rel.from == from and rel.to == to);
+    return n;
+}
+
+fn lastResolutionTextForTest(gs: *const GameState) []const u8 {
+    const items = gs.news_items.values();
+    const item = items[items.len - 1];
+    std.debug.assert(item.kind == .resolution);
+    return item.text;
+}
+
+test "an aggressor win of a deposing template deposes the world's ruler today and seats its successor, and the resolution's line and item carry the clause" {
+    // Decisions N1, N3, N11.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95201 });
+    defer gs.deinit();
+    const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+    outcomeSeedForTest(&gs, id, .aggressor_won);
+    const c = gs.conflicts.get(id).?;
+    const ruler = c.defender.personage;
+    const next = gs.next_personage_id;
+    const relations = gs.personage_relations.items.len;
+    try advanceOnForTest(&gs, c.expires_day.?);
+    try std.testing.expectEqual(@as(?conflict.Outcome, .aggressor_won), gs.conflicts.get(id).?.outcome);
+    const p = gs.personages.get(ruler).?;
+    try std.testing.expectEqual(personage.Status.deposed, p.status);
+    try std.testing.expectEqual(c.expires_day, p.deposed_day);
+    const s = gs.personages.get(@enumFromInt(next)).?;
+    try std.testing.expect(personage.rulesWorld(&s, "skye"));
+    try std.testing.expectEqualStrings("LC", s.faction_key);
+    try std.testing.expectEqual(personage.Provenance.procedural, s.provenance);
+    try std.testing.expectEqual(next + 1, gs.next_personage_id);
+    // Its liege, and nothing else: the aggressor is a leader, so no grudge.
+    try std.testing.expectEqual(relations + 1, gs.personage_relations.items.len);
+    const liege = gs.personage_relations.items[relations];
+    try std.testing.expectEqual(s.id, liege.from);
+    try std.testing.expectEqual(personage.RelationKind.liege, liege.kind);
+    // The clause, exactly, in the line and the item (names plain, rule 41).
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const want = try std.fmt.allocPrint(a, "{s} takes Skye from {s}; {s} {s} ({s}) is deposed, and {s} {s} succeeds", .{
+        faction.find("FWL").?.name, faction.find("LC").?.name, p.first_name, p.last_name, try personage.titleText(a, &p), s.first_name, s.last_name,
+    });
+    try std.testing.expectEqualStrings(want, lastResolutionTextForTest(&gs));
+    try std.testing.expectEqualStrings(want, politicsSentenceForTest(&gs.event_log.items[gs.event_log.items.len - 1]));
+    try validate(&gs);
+    try personages.validate(&gs);
+    try personage_relations.validate(&gs);
+    try intrigue.validate(&gs);
+    try news.validate(&gs);
+}
+
+test "a defender hold, a template that does not depose and a defender that is not the world's ruler depose no one" {
+    const Case = enum { held, raid, not_ruler };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 95202 });
+        defer gs.deinit();
+        const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+        outcomeSeedForTest(&gs, id, if (case == .held) .defender_held else .aggressor_won);
+        const k = gs.conflicts.getPtr(id).?;
+        switch (case) {
+            .held => {},
+            .raid => k.template_key = "supply_raid",
+            .not_ruler => k.defender.personage = for (gs.personages.values()) |*p| {
+                if (p.role == .faction_leader and std.mem.eql(u8, p.faction_key, "LC")) break p.id;
+            } else unreachable,
+        }
+        const next = gs.next_personage_id;
+        try advanceOnForTest(&gs, k.expires_day.?);
+        try std.testing.expectEqual(next, gs.next_personage_id);
+        for (gs.personages.values()) |p| try std.testing.expectEqual(personage.Status.active, p.status);
+        try std.testing.expect(std.mem.indexOf(u8, lastResolutionTextForTest(&gs), "deposed") == null);
+    }
+}
+
+test "the losing ruler swears a grudge against the winning one with a drawn weight, either way, and an existing grudge is kept as it is" {
+    // Decision N4.
+    for ([_]conflict.Outcome{ .aggressor_won, .defender_held }) |outcome| {
+        for ([_]bool{ false, true }) |existing| {
+            errdefer std.debug.print("{s}, existing {}\n", .{ @tagName(outcome), existing });
+            var gs = GameState.init(std.testing.allocator, .{ .seed = 95203 });
+            defer gs.deinit();
+            const id = try rulerWarForTest(&gs);
+            outcomeSeedForTest(&gs, id, outcome);
+            const c = gs.conflicts.get(id).?;
+            const winner, const loser = if (outcome == .aggressor_won) .{ c.aggressor.?.personage, c.defender.personage } else .{ c.defender.personage, c.aggressor.?.personage };
+            for (gs.personage_relations.items, 0..) |rel, i| if (rel.kind == .grudge and rel.from == loser and rel.to == winner) {
+                _ = gs.personage_relations.orderedRemove(i);
+                break;
+            };
+            if (existing) try gs.personage_relations.append(gs.allocator(), .{ .from = loser, .to = winner, .kind = .grudge, .weight = 77 });
+            const loses_back = grudgesForTest(&gs, winner, loser);
+            try advanceOnForTest(&gs, c.expires_day.?);
+            try std.testing.expectEqual(@as(?conflict.Outcome, outcome), gs.conflicts.get(id).?.outcome);
+            try std.testing.expectEqual(@as(usize, 1), grudgesForTest(&gs, loser, winner));
+            try std.testing.expectEqual(loses_back, grudgesForTest(&gs, winner, loser));
+            for (gs.personage_relations.items) |rel| if (rel.kind == .grudge and rel.from == loser and rel.to == winner) {
+                if (existing) try std.testing.expectEqual(@as(u8, 77), rel.weight) else try std.testing.expect(personage.relationWeightValid(rel.weight));
+            };
+            try personage_relations.validate(&gs);
+            try validate(&gs);
+        }
+    }
+}
+
+test "standing moves only by the player's own contracts: served gains its side and costs the other, failed costs its side, and an NPC contract or an offer moves nothing" {
+    // Decisions N5, N11.
+    const Case = enum { served, failed, npc, offer, capped };
+    for (std.enums.values(Case)) |case| {
+        errdefer std.debug.print("case {s}\n", .{@tagName(case)});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 95204 });
+        defer gs.deinit();
+        const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+        outcomeSeedForTest(&gs, id, .defender_held);
+        const c = gs.conflicts.get(id).?;
+        const aggressor = c.aggressor.?.personage;
+        const defender = c.defender.personage;
+        var tag: ?types.ContractId = null;
+        switch (case) {
+            .served, .capped => tag = try heldPositionForTest(&gs, id, .aggressor, .active),
+            .failed => {
+                tag = try heldPositionForTest(&gs, id, .defender, .breached);
+                // A failed contract of a later id leaves the earlier tag.
+                _ = try heldPositionForTest(&gs, id, .defender, .failed);
+            },
+            .npc => _ = try merc_contracts.onStationForTest(&gs, gs.merc_companies.keys()[0], id, .defender),
+            .offer => {
+                var offer = gs.contract_offers.items[0];
+                offer.conflict_id = id;
+                offer.side = .defender;
+                try gs.contract_offers.append(gs.allocator(), offer);
+            },
+        }
+        if (case == .capped) try gs.personage_standing.put(gs.allocator(), aggressor, 95);
+        outcomeSeedForTest(&gs, id, .defender_held);
+        const lines_before = gs.event_log.items.len;
+        try advanceOnForTest(&gs, c.expires_day.?);
+        var lines: std.ArrayListUnmanaged([]const u8) = .empty;
+        defer lines.deinit(std.testing.allocator);
+        for (gs.event_log.items[lines_before..]) |e| if (std.mem.indexOf(u8, e.text, "[standing] ") != null) {
+            try std.testing.expectEqual(tag, e.contract);
+            try lines.append(std.testing.allocator, e.text);
+        };
+        const ap = gs.personages.get(aggressor).?;
+        const dp = gs.personages.get(defender).?;
+        var buf: [128]u8 = undefined;
+        switch (case) {
+            .served, .capped => {
+                const to: i32 = if (case == .capped) 100 else 10;
+                try std.testing.expectEqual(to, personages.standingWith(&gs, aggressor));
+                try std.testing.expectEqual(@as(i32, -10), personages.standingWith(&gs, defender));
+                try std.testing.expectEqual(@as(usize, 2), lines.items.len);
+                try std.testing.expect(std.mem.endsWith(u8, lines.items[0], try std.fmt.bufPrint(&buf, "[standing] {s} {s} +10 → {d}", .{ ap.first_name, ap.last_name, to })));
+                try std.testing.expect(std.mem.endsWith(u8, lines.items[1], try std.fmt.bufPrint(&buf, "[standing] {s} {s} −10 → -10", .{ dp.first_name, dp.last_name })));
+            },
+            .failed => {
+                try std.testing.expectEqual(@as(i32, 0), personages.standingWith(&gs, aggressor));
+                try std.testing.expectEqual(@as(i32, -10), personages.standingWith(&gs, defender));
+                try std.testing.expectEqual(@as(usize, 1), lines.items.len);
+                try std.testing.expect(std.mem.endsWith(u8, lines.items[0], try std.fmt.bufPrint(&buf, "[standing] {s} {s} −10 → -10", .{ dp.first_name, dp.last_name })));
+            },
+            .npc, .offer => {
+                try std.testing.expectEqual(@as(usize, 0), gs.personage_standing.count());
+                try std.testing.expectEqual(@as(usize, 0), lines.items.len);
+            },
+        }
+        try personages.validate(&gs);
+    }
+}
+
+test "a threat's resolution counts its parent need's player garrison on the defender side" {
+    // Decisions N5, Q8.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95205 });
+    defer gs.deinit();
+    const t = try threatenedGarrisonForTest(&gs);
+    const child = gs.conflicts.get(t.child).?;
+    while (gs.clock.day_index < child.expires_day.?) {
+        try @import("tick.zig").clearHolds(&gs);
+        _ = try commands.execute(&gs, .advance_day);
+    }
+    try std.testing.expect(gs.conflicts.get(t.child).?.outcome != null);
+    try std.testing.expectEqual(@as(i32, 10), personages.standingWith(&gs, child.defender.personage));
+    try std.testing.expectEqual(@as(i32, -10), personages.standingWith(&gs, child.aggressor.?.personage));
+    var tagged: usize = 0;
+    for (gs.event_log.items) |e| tagged += @intFromBool(std.mem.indexOf(u8, e.text, "[standing] ") != null and e.contract == t.contract);
+    try std.testing.expectEqual(@as(usize, 2), tagged);
+}
+
+test "a resolution no presence hears still deposes, seats the successor, swears the grudge and moves standing, with no politics line or item" {
+    // Decision G1; rule 71.
+    var heard = GameState.init(std.testing.allocator, .{ .seed = 95206 });
+    defer heard.deinit();
+    var unheard = GameState.init(std.testing.allocator, .{ .seed = 95206 });
+    defer unheard.deinit();
+    var id: types.ConflictId = undefined;
+    for ([_]*GameState{ &heard, &unheard }) |g| {
+        id = try rulerWarForTest(g);
+        // A served contract whose company is home again is no presence.
+        _ = try heldPositionForTest(g, id, .defender, .completed);
+        outcomeSeedForTest(g, id, .aggressor_won);
+    }
+    unheard.hqs.getPtr(unheard.seat()).?.planet_key = "tharkad";
+    try std.testing.expectEqual(@as(?news.Reach, null), try news.newsReach(&unheard, "skye"));
+    const day = heard.conflicts.get(id).?.expires_day.?;
+    for ([_]*GameState{ &heard, &unheard }) |g| try advanceOnForTest(g, day);
+    for ([_]*GameState{ &heard, &unheard }) |g| {
+        try std.testing.expect(anyDeposedForTest(g));
+        try std.testing.expect(personages.standingWith(g, g.conflicts.get(id).?.defender.personage) != 0);
+    }
+    var h = std.hash.Wyhash.init(0);
+    var u = std.hash.Wyhash.init(0);
+    for ([_]*std.hash.Wyhash{ &h, &u }, [_]*GameState{ &heard, &unheard }) |w, g| {
+        digest.update(w, g.personages);
+        digest.update(w, g.personage_relations);
+        digest.update(w, g.personage_standing);
+        digest.update(w, g.next_personage_id);
+    }
+    try std.testing.expectEqual(h.final(), u.final());
+    try std.testing.expectEqualSlices(u8, &heard.rng.encode(.politics), &unheard.rng.encode(.politics));
+    try std.testing.expect(std.mem.indexOf(u8, lastResolutionTextForTest(&heard), " is deposed, and ") != null);
+    try std.testing.expectEqual(@as(usize, 0), unheard.news_items.count());
+    try std.testing.expectEqual(@as(usize, 0), politicsLinesForTest(&unheard));
+}
+
+fn anyDeposedForTest(gs: *const GameState) bool {
+    for (gs.personages.values()) |p| if (p.status == .deposed) return true;
+    return false;
+}
+
+test "after a deposition the schemes and threats target the successor, the deposed ruler instigates nothing, and its standing need's successor need is the successor's" {
+    // Decision N13.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95207 });
+    defer gs.deinit();
+    const id = try skyeConflictForTest(&gs, 1_000, 1_000);
+    outcomeSeedForTest(&gs, id, .aggressor_won);
+    const ruler = gs.conflicts.get(id).?.defender.personage;
+    try advanceOnForTest(&gs, gs.conflicts.get(id).?.expires_day.?);
+    const ctx = try contextForTest(&gs);
+    const skye = worldIndex("skye").?;
+    const successor = ctx.people[ctx.ruler[skye].?].id;
+    try std.testing.expect(successor != ruler);
+    // The deposed ruler may hold every motive: it still instigates nothing.
+    var all = personage.Motives.initEmpty();
+    all.insert(.revenge);
+    all.insert(.expansion);
+    all.insert(.profit);
+    gs.personages.getPtr(ruler).?.motives = all;
+    const deposed_at = gs.personages.getIndex(ruler).?;
+    const pool = try candidates(std.testing.allocator, &ctx, .schemes);
+    defer std.testing.allocator.free(pool);
+    var on_skye: usize = 0;
+    for (pool) |cand| {
+        try std.testing.expect(cand.instigator != deposed_at and cand.target != deposed_at);
+        if (cand.world == skye) {
+            on_skye += 1;
+            try std.testing.expectEqual(successor, ctx.people[cand.target].id);
+        }
+    }
+    try std.testing.expect(on_skye > 0);
+    // Its standing need stands down at its lifetime and the successor's
+    // opens in its place.
+    const need = for (gs.conflicts.values()) |c| {
+        if (c.family == .standing and c.outcome == null and std.mem.eql(u8, c.planet_key, "skye")) break c;
+    } else return error.TestNoNeed;
+    try std.testing.expectEqual(ruler, need.instigator);
+    gs.clock.day_index = need.opened_day + tuning.politics.standing_lifetime_days;
+    var change = try maintainStanding(&gs);
+    defer change.deinit(&gs);
+    try std.testing.expectEqual(conflict.Outcome.stood_down, gs.conflicts.get(need.id).?.outcome.?);
+    const replaced = for (gs.conflicts.values()) |c| {
+        if (c.family == .standing and c.outcome == null and std.mem.eql(u8, c.planet_key, "skye")) break c;
+    } else return error.TestNoNeed;
+    try std.testing.expectEqual(successor, replaced.instigator);
+    try std.testing.expectEqual(successor, replaced.defender.personage);
+}
+
+test "a resolution day that deposes, seats a successor, swears a grudge, moves standing and makes news changes nothing when any allocation fails, on a 15th and on a 1st, and the retry is the unfailed day" {
+    // Rules 12, 17, 69; criterion 13(a).
+    for ([_]u8{ 15, 1 }) |day_of_month| {
+        errdefer std.debug.print("day {d}\n", .{day_of_month});
+        var gs = GameState.init(std.testing.allocator, .{ .seed = 95208 });
+        defer gs.deinit();
+        const id = try rulerWarForTest(&gs);
+        _ = try heldPositionForTest(&gs, id, .aggressor, .active);
+        outcomeSeedForTest(&gs, id, .aggressor_won);
+        gs.clock.day_index = gs.conflicts.get(id).?.expires_day.?;
+        gs.clock.date = .{ .year = 3025, .month = 6, .day = day_of_month };
+        const retried = try advanceWorldRetryHashForTest(&gs);
+        try advanceWorld(&gs);
+        try std.testing.expect(anyDeposedForTest(&gs));
+        try std.testing.expect(gs.personage_standing.count() > 0);
+        try std.testing.expectEqual(digest.stateHash(&gs), retried);
+    }
+}
+
+/// What a fixed-seed run of the political world did to its personages: the
+/// intrigues by effect, the depositions by source, the successors seated,
+/// the grudges resolutions added and the full names the pools have left.
+const PersonageReportForTest = struct {
+    grudges_sworn: usize = 0,
+    pacts: usize = 0,
+    alliances_broken: usize = 0,
+    governors_removed: usize = 0,
+    deposed_by_war: usize = 0,
+    deposed_by_intrigue: usize = 0,
+    successors: usize = 0,
+    resolution_grudges: usize = 0,
+    names_left: usize = 0,
+};
+
+test "a fixed-seed 24-month world deposes by war and by intrigue, seats a successor for each, swears grudges at resolution and draws intrigues of every effect" {
+    // Rule 67: pinned outcomes of one seed, which also report the balance of
+    // decisions N1-N9 for the playtest gate.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95209 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const seated = gs.personages.count();
+    var grudges_before: usize = 0;
+    for (gs.personage_relations.items) |rel| grudges_before += @intFromBool(rel.kind == .grudge);
+    for (0..24) |_| {
+        gs.clock.advance();
+        try advanceWorld(&gs);
+        while (gs.clock.date.day != 1) {
+            gs.clock.advance();
+            try advanceWorld(&gs);
+        }
+    }
+    const want: PersonageReportForTest = .{
+        .grudges_sworn = 10,
+        .pacts = 30,
+        .alliances_broken = 4,
+        .governors_removed = 4,
+        .deposed_by_war = 12,
+        .deposed_by_intrigue = 4,
+        .successors = 16,
+        .resolution_grudges = 31,
+        .names_left = 975,
+    };
+    var got: PersonageReportForTest = .{};
+    for (gs.intrigues.values()) |rec| switch (political_event.findIntrigue(rec.template_key).?.effect) {
+        .swear_grudge => got.grudges_sworn += 1,
+        .form_alliance => got.pacts += 1,
+        .break_alliance => got.alliances_broken += 1,
+        .depose_vassal => got.governors_removed += 1,
+    };
+    for (gs.personages.values()) |p| if (p.deposed_day) |day| {
+        const by_war = for (gs.conflicts.values()) |c| {
+            if (c.outcome == .aggressor_won and c.defender.personage == p.id and c.expires_day == day) break true;
+        } else false;
+        if (by_war) got.deposed_by_war += 1 else got.deposed_by_intrigue += 1;
+    };
+    got.successors = gs.personages.count() - seated;
+    var grudges_after: usize = 0;
+    for (gs.personage_relations.items) |rel| grudges_after += @intFromBool(rel.kind == .grudge);
+    got.resolution_grudges = grudges_after - grudges_before - got.grudges_sworn;
+    var held = std.DynamicBitSetUnmanaged{};
+    defer held.deinit(std.testing.allocator);
+    try held.resize(std.testing.allocator, @import("../gen/personage_gen.zig").name_space, false);
+    for (gs.personages.values()) |p| if (@import("../gen/personage_gen.zig").nameIndex(p.first_name, p.last_name)) |index| held.set(index);
+    got.names_left = held.bit_length - held.count();
+    errdefer std.debug.print("personage report: {any}\n", .{got});
+    try std.testing.expectEqual(want, got);
+    try std.testing.expectEqual(got.deposed_by_war + got.deposed_by_intrigue, got.successors);
+    try std.testing.expectEqual(got.governors_removed, got.deposed_by_intrigue);
+    try validate(&gs);
+    try personages.validate(&gs);
+    try personage_relations.validate(&gs);
+    try intrigue.validate(&gs);
+    try news.validate(&gs);
 }
 
 /// Run `advanceWorld` on copies of `gs` whose arena and scratch fail at
@@ -2914,7 +3545,8 @@ test "the loader admits an escalation station day on another outfit's contract w
 /// The candidates `threatEmerges` would draw among for the world of standing
 /// need `need` today, into `alloc`. Tests only.
 fn threatPoolForTest(alloc: std.mem.Allocator, gs: *const GameState, need: *const Conflict) ![]Candidate {
-    const ctx = try Context.build(gs);
+    const ctx = try Context.build(alloc, gs);
+    defer ctx.deinit(alloc);
     return candidates(alloc, &ctx, .{ .threat = worldIndex(need.planet_key).? });
 }
 
@@ -3775,7 +4407,7 @@ test "a beat changes its side's force by its row's effect, keeps quality, BV and
     try std.testing.expectEqual(conflict.aggressorWinChanceBp(after.strike_force.?, after.local_force, 0, 0), chance);
     const aggressor_up = (row.side == .aggressor) == (row.effect == .reinforce);
     try std.testing.expectEqual(@as(?contract_mod.ConflictSide, if (aggressor_up) .defender else .aggressor), conflict.losingSide(chance));
-    try std.testing.expectEqualStrings(try templateText(a, &gs, &before, row.sentence), b.text);
+    try std.testing.expectEqualStrings(try templateText(a, &gs, .ofConflict(&before), row.sentence), b.text);
     try validate(&gs);
 }
 
@@ -4041,7 +4673,7 @@ test "a beat a presence hears is one [politics] line and one notable beat item n
     try std.testing.expectEqual(news_dom.NewsKind.beat, item.kind);
     try std.testing.expectEqual(@as(?u32, 1), item.beat);
     try std.testing.expectEqual(news_dom.Severity.notable, news_dom.severity(item.kind));
-    try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, &heard.conflicts.get(id).?, hb));
+    try std.testing.expectEqual(@as(?u32, day), news_dom.day(&item, .{ .conflict = heard.conflicts.getPtr(id).? }, hb));
     try std.testing.expectEqualStrings(hb[0].text, item.text);
     try std.testing.expectEqual(@as(usize, 1), politicsLinesForTest(&heard));
     try std.testing.expectEqualStrings(item.text, politicsSentenceForTest(&heard.event_log.items[heard.event_log.items.len - 1]));
@@ -4154,8 +4786,9 @@ test "the loader refuses a malformed beat schedule or record, and a held offensi
 
 test "a beat day that moves forces, held contracts, log, notice, record and news changes nothing when any allocation fails, on a 15th and on a 1st, and the retry is the unfailed day" {
     // Rules 12, 17, 69: the beat is prepared before `commitDue`, and on a
-    // 1st `rollbackDue` takes it back when `maintainStanding`, `runSchemes`
-    // or `threatEmerges` fails after it.
+    // 1st `rollbackDue` takes it back when `maintainStanding`, `runSchemes`,
+    // `threatEmerges` or `intrigue.runMonthly` fails after it. A 1st's
+    // intrigues may be news too; the beat makes one item.
     for ([_]u5{ 15, 1 }) |date_day| {
         errdefer std.debug.print("date day {d}\n", .{date_day});
         var gs = GameState.init(std.testing.allocator, .{ .seed = 94008 });
@@ -4171,7 +4804,9 @@ test "a beat day that moves forces, held contracts, log, notice, record and news
         try advanceWorld(&gs);
         try std.testing.expectEqual(digest.stateHash(&gs), retried);
         try std.testing.expectEqual(@as(usize, 1), gs.conflict_beats.items.len);
-        try std.testing.expectEqual(@as(usize, 1), gs.news_items.count());
+        var beat_items: usize = 0;
+        for (gs.news_items.values()) |n| beat_items += @intFromBool(n.kind == .beat);
+        try std.testing.expectEqual(@as(usize, 1), beat_items);
         try validate(&gs);
     }
 }

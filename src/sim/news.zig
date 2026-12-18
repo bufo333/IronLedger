@@ -2,8 +2,9 @@
 //! (docs/p5d-conflict-world-design.md §K "Reach: who hears about it";
 //! P5d.1g; decision D10), and the load-time check every campaign's news
 //! items keep. `newsReach` is the one reach owner; `politics.prepareDue`
-//! asks it whether a due step also makes news. Reach never feeds
-//! progression: it draws nothing and changes nothing.
+//! asks it whether a due step also makes news, and `intrigue.runMonthly`
+//! whether an intrigue does. Reach never feeds progression: it draws
+//! nothing and changes nothing.
 //! No MekHQ counterpart: MekHQ has no political news (docs/mekhq-map.md).
 
 const std = @import("std");
@@ -73,20 +74,36 @@ fn consider(best: *?Candidate, c: Candidate) void {
     best.* = c;
 }
 
+/// What item `item` tells of in `gs` (`news_dom.Told`): for an `intrigue`
+/// item its loaded intrigue record, for any other its loaded conflict;
+/// null when that does not resolve or the item names the other kind's
+/// reference. Pure.
+pub fn toldOf(gs: *const GameState, item: *const news_dom.NewsItem) ?news_dom.Told {
+    if (item.kind == .intrigue) {
+        if (item.conflict != .none) return null;
+        return .{ .intrigue = gs.intrigues.getPtr(item.intrigue) orelse return null };
+    }
+    if (item.intrigue != .none) return null;
+    return .{ .conflict = gs.conflicts.getPtr(item.conflict) orelse return null };
+}
+
 /// A loaded campaign's news items keep every invariant emission keeps
 /// (rule 47; docs/p5d-conflict-world-design.md §K "Persistence"). Runs
-/// after `politics.validate`. `CorruptSave` for: a counter of 0; an id that
-/// is none, differs from its key, is not above the one before it (items go
-/// in emission order) or is at or past `next_news_id`; a conflict that is
-/// not loaded or is a standing need; a beat reference on an item that is
-/// not a beat, or a beat item naming no beat record of its conflict
-/// (decision B7); an item whose day (the domain's `day`) has no calendar
-/// date (`Clock.dateOf`: it is after today, or the clock counts it back
-/// before the earliest date); a resolution of an unresolved conflict; a
-/// presence world not in the catalogue, or one beyond reach of the
-/// conflict's world (`withinReach`); empty text or text that is not UTF-8;
-/// or two items of one kind for one conflict, beats aside, or two for one
-/// beat. Runs after `politics.validate`, which checks the beat records.
+/// after `politics.validate` and `intrigue.validate`. `CorruptSave` for: a
+/// counter of 0; an id that is none, differs from its key, is not above the
+/// one before it (items go in emission order) or is at or past
+/// `next_news_id`; an item whose reference does not resolve (`toldOf`): an
+/// intrigue item naming a conflict or no loaded record, any other naming an
+/// intrigue record or no loaded conflict (decision N10); a conflict that is
+/// a standing need; a beat reference on an item that is not a beat, or a
+/// beat item naming no beat record of its conflict (decision B7); an item
+/// whose day (the domain's `day`) has no calendar date (`Clock.dateOf`: it
+/// is after today, or the clock counts it back before the earliest date); a
+/// resolution of an unresolved conflict; a presence world not in the
+/// catalogue, or one beyond reach of the happening's world
+/// (`withinReach`); empty text or text that is not UTF-8; or two items of
+/// one kind for one conflict, beats and intrigues aside, two for one beat,
+/// or two for one intrigue record.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     if (gs.next_news_id == 0) return error.CorruptSave;
     var previous: u32 = @intFromEnum(types.NewsId.none);
@@ -94,17 +111,22 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     for (gs.news_items.keys(), items, 0..) |id, *item, i| {
         if (item.id != id or @intFromEnum(id) <= previous or @intFromEnum(id) >= gs.next_news_id) return error.CorruptSave;
         previous = @intFromEnum(id);
-        const c = gs.conflicts.getPtr(item.conflict) orelse return error.CorruptSave;
-        if (c.family == .standing) return error.CorruptSave;
+        const told = toldOf(gs, item) orelse return error.CorruptSave;
+        switch (told) {
+            .conflict => |c| {
+                if (c.family == .standing) return error.CorruptSave;
+                if (item.kind == .resolution and c.outcome == null) return error.CorruptSave;
+            },
+            .intrigue => {},
+        }
         if ((item.kind == .beat) != (item.beat != null)) return error.CorruptSave;
-        const day = news_dom.day(item, c, gs.conflict_beats.items) orelse return error.CorruptSave;
+        const day = news_dom.day(item, told, gs.conflict_beats.items) orelse return error.CorruptSave;
         _ = gs.clock.dateOf(day) catch return error.CorruptSave;
-        if (item.kind == .resolution and c.outcome == null) return error.CorruptSave;
-        const distance = news_dom.reachLy(item, c) orelse return error.CorruptSave;
+        const distance = news_dom.reachLy(item, told) orelse return error.CorruptSave;
         if (!withinReach(distance)) return error.CorruptSave;
         if (item.text.len == 0 or !std.unicode.utf8ValidateSlice(item.text)) return error.CorruptSave;
         for (items[0..i]) |*earlier| {
-            if (earlier.conflict == item.conflict and earlier.kind == item.kind and std.meta.eql(earlier.beat, item.beat)) return error.CorruptSave;
+            if (earlier.conflict == item.conflict and earlier.kind == item.kind and std.meta.eql(earlier.beat, item.beat) and earlier.intrigue == item.intrigue) return error.CorruptSave;
         }
     }
 }
@@ -224,6 +246,50 @@ test "a campaign holding two items of one kind for one conflict is corrupt, as t
     gs.news_items.getPtr(again.id).?.kind = .strike;
     gs.clock.day_index = gs.conflicts.get(id).?.strike_day.?;
     try validate(&gs);
+}
+
+test "an intrigue item names its record and no conflict, one item per record, in reach of its record's world, and a conflict's item names no record" {
+    // Decisions N10, G1; rule 47.
+    const intrigue = @import("intrigue.zig");
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 75004 });
+    defer gs.deinit();
+    const only = try intrigue.onlyRemovalForTest(&gs);
+    gs.hqs.getPtr(gs.seat()).?.planet_key = gs.personages.get(only.vassal).?.seat_planet_key;
+    try intrigue.runMonthly(&gs);
+    try validate(&gs);
+    const item = &gs.news_items.values()[0];
+    const good = item.*;
+    try std.testing.expectEqual(news_dom.NewsKind.intrigue, item.kind);
+    // A conflict on an intrigue item.
+    item.conflict = gs.conflicts.keys()[0];
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    item.* = good;
+    // No record, or one the campaign does not hold.
+    item.intrigue = .none;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    item.intrigue = @enumFromInt(gs.next_intrigue_id);
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    item.* = good;
+    // A conflict's kind naming a record.
+    item.kind = .discovery;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    item.* = good;
+    // Beyond reach of the record's world.
+    const world = planet.find(gs.intrigues.values()[0].world_key).?;
+    item.reach_from_planet_key = for (planet.catalog) |*w| {
+        if (!withinReach(planet.distanceLy(w, world))) break w.key;
+    } else unreachable;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    item.* = good;
+    // Two items for one record.
+    var again = good;
+    again.id = @enumFromInt(gs.next_news_id);
+    try gs.news_items.put(gs.allocator(), again.id, again);
+    gs.next_news_id += 1;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    _ = gs.news_items.pop();
+    try validate(&gs);
+    try std.testing.expectEqual(news_dom.Told{ .intrigue = gs.intrigues.getPtr(good.intrigue).? }, toldOf(&gs, &gs.news_items.values()[0]).?);
 }
 
 test "a campaign whose clock counts its news back before the calendar's first date is corrupt" {

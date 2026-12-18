@@ -387,9 +387,18 @@ pub const GameState = struct {
     /// With a commander, exactly one ruler per hiring world and one leader per
     /// leader-bearing faction; without one, none (`personages.validate`).
     personages: std.AutoArrayHashMapUnmanaged(types.PersonageId, personage_mod.Personage) = .empty,
-    /// Relations between personages, in generation order (§B relations);
+    /// Relations between personages, in generation order, then in the
+    /// order resolutions and intrigues added them (§B relations);
     /// `(from, to, kind)` is each one's identity (`personage_relations.validate`).
     personage_relations: std.ArrayListUnmanaged(personage_mod.Relation) = .empty,
+    /// The player's standing with each personage, −100…100, in the order
+    /// first moved; absent = 0 (docs/p5d-conflict-world-design.md §B
+    /// `standing_with_player`; decision N5; `personages.standingWith`).
+    personage_standing: std.AutoArrayHashMapUnmanaged(types.PersonageId, i32) = .empty,
+    /// Every intrigue that happened, in id order
+    /// (docs/p5d-conflict-world-design.md §K; decisions N7, N8;
+    /// `intrigue.validate`). Keys and text live in the campaign arena.
+    intrigues: std.AutoArrayHashMapUnmanaged(types.IntrigueId, personage_mod.Intrigue) = .empty,
     /// Every conflict opened, resolved ones included, in id order
     /// (docs/p5d-conflict-world-design.md §C; `politics.validate`).
     conflicts: std.AutoArrayHashMapUnmanaged(types.ConflictId, conflict_mod.Conflict) = .empty,
@@ -429,6 +438,7 @@ pub const GameState = struct {
     next_personage_id: u32 = 1,
     next_conflict_id: u32 = 1,
     next_news_id: u32 = 1,
+    next_intrigue_id: u32 = 1,
 
     pub fn init(gpa: std.mem.Allocator, config: Config) GameState {
         return .{
@@ -1614,6 +1624,9 @@ pub const GameState = struct {
         .{ "world_states", .persisted },
         .{ "personages", .persisted },
         .{ "personage_relations", .persisted },
+        .{ "personage_standing", .persisted },
+        .{ "intrigues", .persisted },
+        .{ "next_intrigue_id", .persisted },
         .{ "next_personage_id", .persisted },
         .{ "conflicts", .persisted },
         .{ "next_conflict_id", .persisted },

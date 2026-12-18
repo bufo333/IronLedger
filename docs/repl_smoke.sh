@@ -168,29 +168,30 @@ printf '%s\n' \
   'day 30 force' \
   'day 30 force' \
   'offers' \
-  'accept 89 61' \
+  'candidates 92' \
+  'accept 92 61' \
   'day 28 force' \
   'offers' \
   'day 30 force' \
   'day 30 force' \
   'day 5 force' \
   'day 1 force' \
-  'battle 89' \
-  'battle 89 pursue' \
-  'battle 89 reserve' \
-  'commit 89 4 secure_objective' \
-  'task 89 4 63 reserve' \
-  'battle 89 engage' \
+  'battle 92' \
+  'battle 92 pursue' \
+  'battle 92 reserve' \
+  'commit 92 4 secure_objective' \
+  'task 92 4 63 reserve' \
+  'battle 92 engage' \
   'sell 195' \
-  'battle 89 reserve' \
-  'battle 89 call recon' \
-  'battle 89 call air' \
-  'battle 89 call recon' \
-  'battle 89' \
-  'battle 89 roe hold' \
-  'battle 89 on' \
-  'battle 89 consolidate' \
-  'battle 89 withdraw' \
+  'battle 92 reserve' \
+  'battle 92 call recon' \
+  'battle 92 call air' \
+  'battle 92 call recon' \
+  'battle 92' \
+  'battle 92 roe hold' \
+  'battle 92 on' \
+  'battle 92 consolidate' \
+  'battle 92 withdraw' \
   'conflicts' \
   'save' \
   'quit' >> "$work/input"
@@ -275,7 +276,7 @@ check '#1 sold'
 # `battle`: an order not legal at the pause and any other command under the
 # battle lock are refused; the AAR names each phase and its order.
 check 'an engagement waits on your orders'
-check 'battle 89 engage'
+check 'battle 92 engage'
 check 'refused: that order cannot be given at this point of the battle'
 check 'engage: contact fought — the battle pauses for orders'
 check 'refused: a battle is being fought'
@@ -287,7 +288,7 @@ check 'AAR\]   contact — engage: margin'
 # the contract's committed depot raid; air cover without a fighter (or in
 # weather that grounds one), recon a second time, and a lever before contact
 # are refused; the AAR names each lever.
-check 'battle 89 reserve  *commit the reserve'
+check 'battle 92 reserve  *commit the reserve'
 check 'commit the reserve for the decisive phase — the odds are recomputed'
 check 'call emergency recon for the decisive phase — the odds are recomputed'
 check 'refused: the intervention gate is not met\|refused: the weather has grounded the fighters'
@@ -349,7 +350,7 @@ check 'usage: conflicts'
 # P5d.1f, P5d.1k: every offer says why it exists, which side it serves, when
 # the company must be on station, when it closes and the merc companies known
 # on the other side.
-check '#89 why Petra Larsen (Governor of Imbros III) covets Zebebelgenubi and moves to take it from Ines Jankowski (Governor of Zebebelgenubi).  ·  aggressor side  ·  on station d348 (42 days)  ·  closes d321 (15 days)  ·  against no merc company on the other side'
+check '#92 why Shigeo Nanbara (Magistrate of Dieron) covets Zebebelgenubi and moves to take it from Ines Jankowski (Governor of Zebebelgenubi).  ·  aggressor side  ·  on station d371 (65 days)  ·  closes d344 (38 days)  ·  against no merc company on the other side'
 check 'closes the 1st'
 # P5d.1f: a position past its close day is refused. Daily play retires an
 # offer the day after it closes, so a second campaign in its own private
@@ -393,9 +394,9 @@ sides_db="$work/sides.db"
 printf '%s\n' \
   'start LC quartermaster Erik Kalmar' \
   'newco Alpha' \
-  'found connaught Forward Base' \
+  'found zebebelgenubi Forward Base' \
   'newco Bravo' \
-  'day 363 force' \
+  'day 128 force' \
   'save' \
   'quit' > "$work/sides-setup"
 run_repl "$sides_db" "$work/sides-setup" "$work/sides-setup-output"

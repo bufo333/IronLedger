@@ -2,7 +2,10 @@
 //! (docs/p5d-conflict-world-design.md §B relations, P5d.1c): every ruler's
 //! fealty to its faction's leader, kin (`personage.kinAtCreation`), and
 //! rivals, allies and grudges between rulers in reach; heirs, family and
-//! officials hold kin only. And the load-time check every campaign's
+//! officials hold kin only. Later play relates others (§B "later increments
+//! relate others"; P5d.1n.2): a resolution's grudge and a successor's
+//! fealty, an intrigue's grudge, alliance or broken alliance, each through
+//! one prepared `Changes` batch. And the load-time check every campaign's
 //! relations keep.
 //! No MekHQ counterpart: MekHQ has no persistent political figures
 //! (docs/mekhq-map.md).
@@ -90,8 +93,87 @@ pub fn generate(alloc: std.mem.Allocator, rng: *rng_mod.Rng, rows: []const perso
     return out.toOwnedSlice(alloc);
 }
 
-fn drawWeight(r: std.Random) u8 {
+/// One relation weight on the tuned scale, one draw on `r` (§B; the one
+/// weight draw: creation, a successor's loyalty, a resolution's grudge and
+/// an intrigue's grudge or alliance).
+pub fn drawWeight(r: std.Random) u8 {
     return r.intRangeAtMost(u8, tuning.politics.relation_weight_min, tuning.politics.relation_weight_max);
+}
+
+/// A relation of `kind` between `a` and `b` as it is stored: a symmetric one
+/// with the lower id first, a directed one from `a` to `b`.
+pub fn oriented(kind: RelationKind, a: types.PersonageId, b: types.PersonageId, weight: u8) Relation {
+    if (kind.symmetric() and @intFromEnum(b) < @intFromEnum(a)) return .{ .from = b, .to = a, .kind = kind, .weight = weight };
+    return .{ .from = a, .to = b, .kind = kind, .weight = weight };
+}
+
+/// Relation changes prepared against the campaign as it stands, committed
+/// together (rule 12): relations appended in order, and relations removed.
+/// Its lists live in the scratch allocator the preparation passes;
+/// `deinit` releases them, committed or not.
+pub const Changes = struct {
+    adds: std.ArrayListUnmanaged(Relation) = .empty,
+    /// Indices into `gs.personage_relations` as it stood before the commit,
+    /// ascending, each with the relation there.
+    removes: std.ArrayListUnmanaged(Removed) = .empty,
+
+    pub const Removed = struct { index: usize, relation: Relation };
+
+    pub fn deinit(self: *Changes, alloc: std.mem.Allocator) void {
+        self.adds.deinit(alloc);
+        self.removes.deinit(alloc);
+    }
+};
+
+/// Whether `a` and `b` hold `kind` in the campaign or among `changes`'
+/// additions: a directed kind from `a` to `b`, a symmetric one in either
+/// order. Removals are not consulted: no batch removes and re-adds a pair.
+/// Pure.
+pub fn holds(gs: *const GameState, changes: *const Changes, a: types.PersonageId, b: types.PersonageId, kind: RelationKind) bool {
+    for ([_][]const Relation{ gs.personage_relations.items, changes.adds.items }) |list| for (list) |rel| {
+        if (rel.kind != kind) continue;
+        if (rel.from == a and rel.to == b) return true;
+        if (kind.symmetric() and rel.from == b and rel.to == a) return true;
+    };
+    return false;
+}
+
+/// Prepare one relation's addition: appended to `changes`, room reserved in
+/// `gs.personage_relations` for every addition the batch holds. Changes
+/// nothing else. `OutOfMemory` leaves `changes` without it.
+pub fn prepareAdd(gs: *GameState, alloc: std.mem.Allocator, changes: *Changes, rel: Relation) error{OutOfMemory}!void {
+    try changes.adds.append(alloc, rel);
+    errdefer _ = changes.adds.pop();
+    try gs.personage_relations.ensureUnusedCapacity(gs.allocator(), changes.adds.items.len);
+}
+
+/// Prepare the removal of the relation at `index` of
+/// `gs.personage_relations`. Changes nothing else. `OutOfMemory` leaves
+/// `changes` without it.
+pub fn prepareRemove(gs: *const GameState, alloc: std.mem.Allocator, changes: *Changes, index: usize) error{OutOfMemory}!void {
+    var at: usize = 0;
+    while (at < changes.removes.items.len and changes.removes.items[at].index < index) at += 1;
+    std.debug.assert(at == changes.removes.items.len or changes.removes.items[at].index != index);
+    try changes.removes.insert(alloc, at, .{ .index = index, .relation = gs.personage_relations.items[index] });
+}
+
+/// Put prepared changes on the books: the removals, last first, then the
+/// additions in order. Infallible.
+pub fn commit(gs: *GameState, changes: *const Changes) void {
+    var i = changes.removes.items.len;
+    while (i > 0) {
+        i -= 1;
+        _ = gs.personage_relations.orderedRemove(changes.removes.items[i].index);
+    }
+    gs.personage_relations.appendSliceAssumeCapacity(changes.adds.items);
+}
+
+/// Undo a `commit` (rule 12's rollback guard): the additions, then the
+/// removals back in their places, lowest index first. Infallible: a removal
+/// left its room.
+pub fn rollback(gs: *GameState, changes: *const Changes) void {
+    gs.personage_relations.items.len -= changes.adds.items.len;
+    for (changes.removes.items) |r| gs.personage_relations.insertAssumeCapacity(r.index, r.relation);
 }
 
 fn chanceBp(kind: RelationKind) types.Bp {
@@ -123,10 +205,11 @@ fn pairHolds(relations: []const Relation, a: types.PersonageId, b: types.Persona
 /// personage, or a self-relation; a symmetric relation without `from < to`;
 /// a duplicate `(from, to, kind)`; a weight off the tuned scale; a liege
 /// from anyone but a ruler, to anyone but the leader of the ruler's own
-/// faction, or a second one; a ruler of a leader-bearing faction without a
-/// liege; one pair holding both rival and ally; relations in a campaign
-/// without personages. Which pairs creation draws (kin's surname, reach,
-/// faction rules) is not checked here: later play may relate others.
+/// faction, or a second one; an active ruler of a leader-bearing faction
+/// without a liege (a deposed one may keep its own, decision N13); one pair
+/// holding both rival and ally; relations in a campaign without personages.
+/// Which pairs creation draws (kin's surname, reach, faction rules) is not
+/// checked here: later play relates others.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     const relations = gs.personage_relations.items;
     const people = gs.personages.values();
@@ -134,9 +217,6 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
         if (relations.len > 0) return error.CorruptSave;
         return;
     }
-    // `personages.validate` holds a campaign to a seated set.
-    if (people.len > personages.max_count) return error.CorruptSave;
-    var has_liege = [_]bool{false} ** personages.max_count;
     for (relations, 0..) |rel, i| {
         if (rel.from == rel.to) return error.CorruptSave;
         const from = gs.personages.getIndex(rel.from) orelse return error.CorruptSave;
@@ -154,14 +234,17 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
             const liege = &people[to];
             if (vassal.role != .planetary_ruler or liege.role != .faction_leader) return error.CorruptSave;
             if (!std.mem.eql(u8, vassal.faction_key, liege.faction_key)) return error.CorruptSave;
-            if (has_liege[from]) return error.CorruptSave;
-            has_liege[from] = true;
+            for (relations[0..i]) |earlier| if (earlier.kind == .liege and earlier.from == rel.from) return error.CorruptSave;
         }
     }
-    for (people, has_liege[0..people.len]) |*p, held| {
-        if (p.role != .planetary_ruler) continue;
+    for (people) |*p| {
+        if (p.role != .planetary_ruler or !personage.active(p)) continue;
         const f = faction.find(p.faction_key) orelse return error.CorruptSave;
-        if (personage.factionHasLeader(f) and !held) return error.CorruptSave;
+        if (!personage.factionHasLeader(f)) continue;
+        const held = for (relations) |rel| {
+            if (rel.kind == .liege and rel.from == p.id) break true;
+        } else false;
+        if (!held) return error.CorruptSave;
     }
 }
 
@@ -302,6 +385,77 @@ test "creation relates exactly the pairs the relation rules name" {
         if (rel.kind.symmetric()) try std.testing.expect(@intFromEnum(rel.from) < @intFromEnum(rel.to));
     }
     try validate(&gs);
+}
+
+test "prepared relation changes commit removals then additions, and roll back to the relations as they were" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 71104 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const before = try std.testing.allocator.dupe(Relation, gs.personage_relations.items);
+    defer std.testing.allocator.free(before);
+    // A grudge between two rulers that hold none, and the removal of the
+    // first and the third relation.
+    const people = gs.personages.values();
+    var a: ?types.PersonageId = null;
+    var b: ?types.PersonageId = null;
+    for (people) |*p| for (people) |*q| {
+        if (a != null) break;
+        if (p.id == q.id or p.role != .planetary_ruler or q.role != .planetary_ruler) continue;
+        if (pairHolds(gs.personage_relations.items, p.id, q.id, .grudge)) continue;
+        a = p.id;
+        b = q.id;
+    };
+    var changes: Changes = .{};
+    defer changes.deinit(std.testing.allocator);
+    try std.testing.expect(!holds(&gs, &changes, a.?, b.?, .grudge));
+    try prepareAdd(&gs, std.testing.allocator, &changes, .{ .from = a.?, .to = b.?, .kind = .grudge, .weight = 40 });
+    // The batch's addition is held; a grudge is directed.
+    try std.testing.expect(holds(&gs, &changes, a.?, b.?, .grudge));
+    try std.testing.expect(!holds(&gs, &changes, b.?, a.?, .grudge));
+    try prepareRemove(&gs, std.testing.allocator, &changes, 2);
+    try prepareRemove(&gs, std.testing.allocator, &changes, 0);
+    try std.testing.expectEqual(@as(usize, 0), changes.removes.items[0].index);
+    try std.testing.expectEqualSlices(Relation, before, gs.personage_relations.items);
+
+    commit(&gs, &changes);
+    const after = gs.personage_relations.items;
+    try std.testing.expectEqual(before.len - 1, after.len);
+    try std.testing.expectEqualDeep(before[1], after[0]);
+    try std.testing.expectEqualDeep(before[3], after[1]);
+    try std.testing.expectEqualDeep(Relation{ .from = a.?, .to = b.?, .kind = .grudge, .weight = 40 }, after[after.len - 1]);
+    rollback(&gs, &changes);
+    try std.testing.expectEqualSlices(Relation, before, gs.personage_relations.items);
+
+    // A symmetric relation is stored with the lower id first.
+    const lo: types.PersonageId = @enumFromInt(3);
+    const hi: types.PersonageId = @enumFromInt(9);
+    try std.testing.expectEqualDeep(Relation{ .from = lo, .to = hi, .kind = .ally, .weight = 7 }, oriented(.ally, hi, lo, 7));
+    try std.testing.expectEqualDeep(Relation{ .from = hi, .to = lo, .kind = .grudge, .weight = 7 }, oriented(.grudge, hi, lo, 7));
+}
+
+test "a deposed ruler may keep its liege or have none, while an active ruler of a leader-bearing faction needs one" {
+    // Decision N13.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 71105 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const at = for (gs.personage_relations.items, 0..) |rel, i| {
+        if (rel.kind == .liege) break i;
+    } else return error.TestNoLiege;
+    const vassal = gs.personage_relations.items[at].from;
+    try validate(&gs);
+    gs.personages.getPtr(vassal).?.status = .deposed;
+    gs.personages.getPtr(vassal).?.deposed_day = 0;
+    try validate(&gs);
+    const kept = gs.personage_relations.orderedRemove(at);
+    try validate(&gs);
+    gs.personages.getPtr(vassal).?.status = .active;
+    gs.personages.getPtr(vassal).?.deposed_day = null;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    try gs.personage_relations.insert(gs.allocator(), at, kept);
+    try validate(&gs);
+    // A second liege of one vassal is refused wherever it stands.
+    try gs.personage_relations.append(gs.allocator(), kept);
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
 }
 
 test "relation generation draws only from the politics stream and refuses a failing allocator" {

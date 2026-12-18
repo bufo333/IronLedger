@@ -418,6 +418,26 @@ item; an arrival opposing no player position stays quiet (R11b-D9).
   keeps every existing personage procedural and adds no data row (M1).
   `general`, `noble`, `corporate`, `pirate_lord` and `merc_commander`,
   backstory, `status`, standing and flags remain later work.
+- **Landed in P5d.1n.2.** `status` holds `active` and `deposed` (N6), with
+  the day a personage was deposed; only a planetary ruler is deposed, by a
+  resolution (§C) or its liege's intrigue (§K). A deposed personage keeps
+  its record, role, seat key, title, relations and standing and stays a
+  party to every conflict naming it, but holds no seat: it never
+  instigates, is never targeted or an intrigue object, and the standing
+  needs, schemes and who's-who read the successor (N13;
+  `personage.rulesWorld`, `personage.active`). The successor is a
+  procedural ruler of the world's faction seated the same day under the next
+  `PersonageId`, drawn on `.politics` by `personage_gen.generate` (its name
+  without replacement while the name space lasts), owing fealty to its
+  faction's leader with a drawn loyalty, none for `PER`, and no other
+  relation (N3). `standing_with_player` is `GameState.personage_standing`,
+  one value per personage in −100..100, absent = 0, clamped by
+  `GameState.adjustedStandingValue` and moved only at an offensive
+  conflict's resolution by the player's own contracts (N5); the who's-who
+  rows show it. Persisted at schema v95 (`personage.status`,
+  `personage.deposed_day`, `personage_standing`), with the v94 → v95
+  migration making every v94 personage active with no standing (N12).
+  `dead` and `exiled`, backstory and flags remain later work.
 
 ## §C World conflicts: the cause of every contract (D2)
 
@@ -551,6 +571,26 @@ item; an arrival opposing no player position stays quiet (R11b-D9).
   dangling parent; `politics.validate` refuses the rest. A child is an
   ordinary offensive conflict in every other respect: its own §A timeline,
   news, positions, hires and resolution.
+- **Landed in P5d.1n.2.** Resolution sets its personage consequences
+  (decisions N1–N5, N11; `politics.prepareResolution`), drawing on
+  `.politics` after the outcome: an `aggressor_won` resolution of a
+  template flagged `deposes` (N2: `border_grab`, `industrial_seizure`,
+  `secession_revolt`, `sponsored_unrest`, `dynastic_claim`) deposes its
+  defender personage when it is the world's active ruler and seats the
+  successor (N1, N3); when both side personages are planetary rulers and
+  differ, the loser holds a grudge toward the winner with a drawn weight,
+  an existing one kept as it is (N4); and for each side the player served
+  (a contract of its own on the side, or for a threat its parent need's,
+  `completed` or still holding its position) that side's personage gains
+  `personage_standing_step` (10, `// TUNE`) and the other side's loses it,
+  else for a side it only failed (`breached` or `failed`) its personage
+  loses it, whatever the outcome (N5). A deposition appends "; <First Last
+  (Title)> is deposed, and <First Last> succeeds" to the resolution's
+  sentence (its `[politics]` line and item, under G1); each standing change
+  writes one `.contract` line "[standing] <First Last> +10 → 10" tagged
+  with the lowest-id deciding contract (N11). These feed later scheme
+  preconditions: grudges feed `grudge_seat`; standing is read by nothing
+  else until P5d.1p.
 
 ## §D NPC hires are contracts (P5, D13, D14)
 
@@ -1036,7 +1076,19 @@ rule-51 refusal applies to older stores. The loader fails closed on:
   `beat` news item naming no record of its conflict, two items for one beat,
   or a beat reference on another kind; and a contract holding an offensive
   position whose opposition is not `politics.positionOpposition` today
-  (decision B5).
+  (decision B5);
+- a personage's `status` (schema v95, P5d.1n.2) unknown, a deposed
+  personage that is no ruler or whose `deposed_day` is missing or after
+  today, an active one with a day, a world or faction with no active ruler
+  or leader or two, and a deposition with no source or two (a resolved
+  `aggressor_won` conflict of a `deposes` template whose defender it is on
+  that day, or a `depose_vassal` record whose object it is); a standing
+  entry on a missing personage or outside −100..100; an `intrigue` record
+  with an id at or above `next_intrigue_id`, a day after today or not on a
+  1st, an unknown template, a missing or repeated personage, a world other
+  than its effect's or empty or non-UTF-8 text; an `intrigue` news item
+  naming a conflict or no loaded record, two items for one record, a record
+  on another kind, or one beyond reach of its record's world.
 
 Every field is classified (rule 45) and digest-covered (rule 53). `.politics`
 is a new stream with a permanent salt (rule 57). §L's draws stay on the
@@ -1269,6 +1321,43 @@ personage consequences are P5d.1n.2's (B1):
   neither and still happens and is recorded;
 - the hire beat (B6): §K's "a hire" stays the escalation hire (D14, H3), its
   cause derived (H4) and quiet (H5).
+
+**Landed in P5d.1n.2.** The `intrigue` family, personage-only news and
+resolution's personage consequences (§B, §C; decisions N1–N13), at schema
+v95 with the v94 → v95 migration (N12):
+
+- the family (N7): `political_events.zon`'s `intrigues` list
+  (`political_event.IntrigueRow`: key, name, effect, subject roles,
+  motives, weight, sentence with `{instigator}`, `{target}` and `{world}`
+  only), four project-authored rows of weight 10: `grudge_sworn`
+  (`swear_grudge`), `marriage_pact` (`form_alliance`), `alliance_broken`
+  (`break_alliance`) and `governor_removed` (`depose_vassal`). Each effect
+  is one rule owner in `sim/intrigue.zig`: two active rulers in
+  `relation_reach_ly` whose factions allow the relation, holding none of
+  it yet (and for an alliance no rival either); an allied active pair; a
+  faction leader over an active vassal of loyalty at most
+  `intrigue_depose_loyalty_max` (25, `// TUNE`; N9) that is no side
+  personage or instigator of an unresolved offensive conflict;
+- the cadence (N8): on each 1st, after `threatEmerges`,
+  `intrigue.runMonthly` draws up to `intrigues_per_month` (2, `// TUNE`)
+  on `.politics` from every candidate (active subject by `PersonageId`,
+  then `intrigues` file order, then object by `PersonageId`), weighted by
+  the row's weight times one plus the subject's ambition, each draw
+  removing the candidates sharing either personage; then each drawn
+  intrigue's effect through its owner (a relation added or removed, or a
+  deposition with its successor);
+- the record: `GameState.intrigues`, one `personage.Intrigue` per happening
+  in id order (`next_intrigue_id`; day, template key, subject, object,
+  world, rendered text), persisted in `intrigue` and reloaded, never
+  regenerated; `queries.personageHistoryRows` shows a personage's at any
+  distance on the who's-who rows;
+- personage-only news (N10): G1 unchanged. An intrigue a presence hears
+  (`news.newsReach` on the object's seat for `depose_vassal`, the subject's
+  otherwise) logs one `[politics]` line and makes one `notable` item of
+  kind `intrigue` naming its record (`NewsItem.intrigue`) and no conflict;
+  out of reach neither, the intrigue still happening and recorded.
+  `queries.newsRows` rows carry their `NewsId`, an optional conflict and an
+  optional personage (the subject).
 
 ## §L NPC companies are outfits (P1–P7)
 
@@ -1544,7 +1633,7 @@ document "R11" where it describes the hire behaviour means the two together.
 | **P5d.1l** defender reaction and late hiring (landed) | Discovery alerts, and defender and escalation hires as NPC company contracts per D13/D14, each with a cause (H1–H5; schema v92) | 1k | hire only if it can arrive; escalation independent of the player |
 | **P5d.1m** quiet-contract threats (landed) | Garrison/cadre (D3) threats as travelling child conflicts whose NPC companies come on a contract; stop on discovery (Q1–Q10; schema v93) | 1k | stop the day of discovery; opposition joins on arrival |
 | **P5d.1n.1** scheduled beats (landed) | `political_events.zon` `beat` family; each offensive conflict's beat schedule from its strike; beats change the forces and the held positions follow; persisted beat records and beat news (B1–B8; schema v94) | 1c, 1g | beat order by (day, id); stored text survives a template edit |
-| **P5d.1n.2** intrigue | `intrigue` family on each 1st by `PersonageId`; personage refs and personage-only news; resolution's personage consequences (deposition, grudges, standing) | 1n.1, 1c, 1g | defined by its own plan |
+| **P5d.1n.2** intrigue — landed | `intrigue` family on each 1st by `PersonageId`; personage refs and personage-only news; resolution's personage consequences (deposition, grudges, standing) | 1n.1, 1c, 1g | landed: decisions N1–N13 at schema v95; owner tests for status, succession, standing and each intrigue effect; resolution and intrigue reach twins; position-independence twins; failure-atomicity sweeps of a resolution day and a 1st; v94 → v95 migration fixture, failure and refusal tests |
 | **P5d.1o** competition | NPC bids fill positions (`PositionFilled`, causes incl. `arrival`); a fill is an R11 contract | 1f, R11b | close-day priority; tie order; refusal consumes nothing |
 | **P5d.1p** political decisions | In-reach, stake-bearing happenings raise personage-owned inbox decisions with deadline and default | 1g, 1n | stake/no-stake; P5a.7 day-before stop; default on ordinary advance |
 | **P5d.4k** co-located recruiting (landed) | A rival whose base HQ is on, or whose company is present at, the player's world recruits a discontented person through the existing retention rules; the departure names the rival (P5d.4's added rule; CR1–CR5) | R6b.2, 1m | asymmetric two-world test (rule 71); departure log names the company |
@@ -1590,7 +1679,7 @@ removed.
 | Direction 3 — garrison/cadre exception | §E | 1f (`stability` postings); 1m (landed: a threat emerges while the position is held on station, Q1–Q10) |
 | Direction 4 — no post-acceptance counter-hire | §A, §D "Rival overlay" | 1k (counter-hire deleted) |
 | Direction 5 — characters and political conflict, canon kept apart | §B, §H, §I | 1a, 1b, 1c, 1d |
-| Direction 6 — progression without the player; news within 100 ly; news vs decisions | §K | 1e (progression); 1g (reach and news); 1n.1 (scheduled beats); 1n.2 (intrigue); 1p (decisions) |
+| Direction 6 — progression without the player; news within 100 ly; news vs decisions | §K | 1e (progression); 1g (reach and news); 1n.1 (scheduled beats); 1n.2 (intrigue, personage-only news, resolution consequences; landed); 1p (decisions) |
 | Direction 7 — NPC travel with cost; causal timing | §A, §D | 1h (location); R11 (hires as contracts under the player's travel and transport terms); 1l (defender and late hires) |
 | Direction 8 — documentation first; small increments | this document | the increment table |
 | Direction 9 — NPC companies run as companies | §L | 4a–4c; 1h (base); R1–R13 (on the player's systems) |
@@ -2660,6 +2749,69 @@ whose design depends on a different choice is re-planned.
     compatibility value (rule 51); conflicts opened after the migration
     draw their schedules. *Alternative:* a deterministic compatibility
     schedule for unresolved v93 wars.
+- **N1 to N13 — intrigue. John's choices (the P5d.1n.2 plan's
+  recommendations):**
+  - *N1 — what deposes a ruler at resolution.* An `aggressor_won`
+    resolution of an `opening` template flagged `deposes` deposes the
+    conflict's defender personage when it is the active planetary ruler of
+    the conflict's world. Leaders and court rows are never deposed.
+    *Alternatives:* every `aggressor_won` resolution; none (intrigue only).
+  - *N2 — the deposing stock rows.* `border_grab`, `industrial_seizure`,
+    `secession_revolt`, `sponsored_unrest` and `dynastic_claim`; the raids
+    do not; a standing row never (build check). Under `secession_revolt`
+    an aggressor win deposes the rebel ruler. *Alternative:* another subset.
+  - *N3 — the successor.* A procedural ruler of the world's faction seated
+    the same day, drawn on `.politics` by the existing generator, its name
+    without replacement while the name space lasts, owing fealty to its
+    faction's leader with a drawn loyalty (none for `PER`), and no other
+    relation. *Alternatives:* a vacant seat; a kin or court member.
+  - *N4 — grudges at resolution.* When both side personages are planetary
+    rulers and differ, the loser holds a grudge toward the winner with a
+    drawn weight; an existing grudge of that pair and direction is kept as
+    it is. *Alternatives:* any roles; an existing grudge deepens.
+  - *N5 — standing.* `standing_with_player`, one value per personage,
+    −100..100, absent = 0, moved only at an offensive conflict's resolution
+    by the player's own contracts: a side served (`completed` or still
+    holding) gains `personage_standing_step` (10, `// TUNE`) and costs the
+    other side's personage as much; a side only failed (`breached`,
+    `failed`) loses it; outcome-independent; nothing for offers or NPC
+    contracts; read by nothing else yet. *Alternatives:* scaled by outcome;
+    political standing within the faction.
+  - *N6 — statuses.* `active` and `deposed`, with the deposition day;
+    `dead` and `exiled` arrive with the increment that produces them.
+  - *N7 — the `intrigue` family.* An `intrigues` list with four effects,
+    `swear_grudge`, `form_alliance`, `break_alliance` and `depose_vassal`,
+    and four rows of weight 10 (`// TUNE`): `grudge_sworn`,
+    `marriage_pact`, `alliance_broken` and `governor_removed`. "An heir
+    named" is excluded: it needs procedural court members.
+    *Alternatives:* news-only intrigue; other effects, keys or wording.
+  - *N8 — cadence.* On each 1st, after `threatEmerges`, up to
+    `intrigues_per_month` (2, `// TUNE`) weighted draws from every
+    candidate in subject, row and object order, each removing the
+    candidates sharing either personage. *Alternative:* one chance draw
+    per active personage.
+  - *N9 — the governor-removal bound.* `intrigue_depose_loyalty_max = 25`
+    (`// TUNE`), separate from `secession_loyalty_max`.
+  - *N10 — intrigue news.* G1 unchanged: an intrigue a presence hears (on
+    the object's seat for `depose_vassal`, the subject's otherwise) logs
+    one `[politics]` line and makes one `notable` item of kind `intrigue`
+    naming its record and no conflict. *Alternative:* `routine` items.
+  - *N11 — reporting resolution consequences.* A deposition appends its
+    clause to the resolution's sentence; a grudge adds no text; each
+    standing change writes one `[standing]` line tagged with the lowest-id
+    deciding player contract. *Alternatives:* a separate news item per
+    deposition; no standing line.
+  - *N12 — migrated campaigns.* Every v94 personage migrates `active` with
+    no deposition day; no standing, no intrigue records and
+    `next_intrigue_id` 1; every v94 news item kept; resolved v94 conflicts
+    get no retroactive consequences.
+  - *N13 — what a deposed personage still is.* It keeps its record, role,
+    seat key, title, relations and standing, stays a party to every
+    conflict and standing need already naming it, never instigates a
+    scheme, threat or intrigue, is never a target or an intrigue object,
+    and holds no seat for the who's-who, the standing needs or the
+    schemes. *Alternatives:* its standing need stands down at once; its
+    relations are stripped.
 
 ## Implementation choices (planner-owned; not decisions for John)
 

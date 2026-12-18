@@ -3,11 +3,12 @@
 // src/domain/political_event.zig `Table`. This table holds the `opening`
 // family, the scheme templates offensive conflicts open from, and the
 // `standing` family, the stability templates a ruler's standing garrison or
-// training need opens from, and in `beats` the `beat` family.
+// training need opens from, in `beats` the `beat` family, and in
+// `intrigues` the `intrigue` family.
 //
-// Source: every row is project-authored. The keys, names, cause and beat
-// sentences, effects and sides, role and motive lists, targets, strike and
-// position kinds and weights are
+// Source: every row is project-authored. The keys, names, cause, beat and
+// intrigue sentences, effects and sides, role and motive lists, targets,
+// strike and position kinds, deposing flags and weights are
 // project content and game-design placeholders, not sourcebook or setting
 // facts; the playtest gate sets the weights.
 //
@@ -31,15 +32,19 @@
 //   cause            one sentence; {instigator} {target} {world} {aggressor}
 //                    {defender} are the only placeholders, and a standing
 //                    row has no {aggressor}
+//   deposes          optional, default false: an aggressor win deposes the
+//                    defender personage when it is the world's active ruler,
+//                    and a successor is seated (decisions N1, N2)
 //
 // The build refuses a duplicate or malformed key, a family other than
 // opening or standing, an empty role, motive or position-kind list, an
 // opening row with no strike kind or a strike kind with no opfor.zon row, a
-// standing row with a strike kind, a position kind other than garrison or
-// cadre duty, a target other than own_seat or an {aggressor} placeholder,
-// min_industry on a rule other than hostile_world, a zero weight, an empty
-// or markup-bearing name or cause, an unknown placeholder, and an own_seat
-// row on the aggressor side or any other row on the defender side.
+// standing row with a strike kind or deposes set, a position kind other
+// than garrison or cadre duty, a target other than own_seat or an
+// {aggressor} placeholder, min_industry on a rule other than hostile_world,
+// a zero weight, an empty or markup-bearing name or cause, an unknown
+// placeholder, and an own_seat row on the aggressor side or any other row on
+// the defender side.
 //
 // beats: the `beat` family (decisions B3, B4): what may happen to an
 // offensive conflict on a beat day while its fighting runs.
@@ -57,20 +62,43 @@
 // malformed key, an empty or markup-bearing name or sentence, an unknown
 // placeholder, a zero weight, and a table without a reinforce and an attrit
 // row for each side.
+//
+// intrigues: the `intrigue` family (decisions N7, N8): the non-violent
+// happenings a 1st of the month may draw between personages.
+//
+//   key            stable key a save stores (intrigue.template_key); never
+//                  renamed, and never a key of `events` or `beats`
+//   name           short display label (markup-safe)
+//   effect         swear_grudge: the subject ruler holds a grudge against the
+//                  object ruler; form_alliance: two rulers become allies;
+//                  break_alliance: two allies stop being allies;
+//                  depose_vassal: a leader deposes a vassal governor of low
+//                  loyalty and a successor is seated
+//   subject_roles  the subject holds one of these: faction_leader for
+//                  depose_vassal, planetary_ruler for every other effect
+//   motives        and at least one of these motives
+//   weight         relative draw weight, before the subject's ambition
+//   sentence       one sentence; {instigator} (the subject), {target} (the
+//                  object) and {world} are the only placeholders
+//
+// The build refuses an intrigue key that repeats one of any list, a
+// malformed key, an empty role or motive list, a role its effect cannot use,
+// a zero weight, an empty or markup-bearing name or sentence, and an unknown,
+// {aggressor} or {defender} placeholder.
 .{
     .events = .{
-        .{ .key = "border_grab", .name = "Border grab", .family = .opening, .instigator_roles = .{ .faction_leader, .planetary_ruler }, .motives = .{ .expansion, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 10, .cause = "{instigator} covets {world} and moves to take it from {target}." },
-        .{ .key = "industrial_seizure", .name = "Industrial seizure", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{.profit}, .pirate = false, .target = .hostile_world, .min_industry = 4, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 6, .cause = "{instigator} wants the factories of {world} and moves to seize them from {target}." },
+        .{ .key = "border_grab", .name = "Border grab", .family = .opening, .instigator_roles = .{ .faction_leader, .planetary_ruler }, .motives = .{ .expansion, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 10, .cause = "{instigator} covets {world} and moves to take it from {target}.", .deposes = true },
+        .{ .key = "industrial_seizure", .name = "Industrial seizure", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{.profit}, .pirate = false, .target = .hostile_world, .min_industry = 4, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 6, .cause = "{instigator} wants the factories of {world} and moves to seize them from {target}.", .deposes = true },
         .{ .key = "supply_raid", .name = "Supply raid", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{ .survival, .profit }, .pirate = false, .target = .hostile_world, .min_industry = 2, .instigator_side = .aggressor, .strike_kind = .extraction_raid, .position_kinds = .{.extraction_raid}, .weight = 8, .cause = "{instigator} is short of stores and plans to strip the depots of {world}, held by {target}." },
         .{ .key = "probing_raid", .name = "Probing raid", .family = .opening, .instigator_roles = .{ .faction_leader, .heir, .intelligence_chief }, .motives = .{ .expansion, .survival }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .recon_raid, .position_kinds = .{.recon_raid}, .weight = 8, .cause = "{instigator} orders a probe of {world} to test how well {target} holds it." },
         .{ .key = "punitive_raid", .name = "Punitive raid", .family = .opening, .instigator_roles = .{ .faction_leader, .planetary_ruler }, .motives = .{ .revenge, .honor }, .pirate = false, .target = .recent_victor_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .objective_raid, .position_kinds = .{.objective_raid}, .weight = 10, .cause = "{instigator} means to punish {target} for a recent defeat, starting with {world}." },
         .{ .key = "grudge_strike", .name = "Grudge strike", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{ .revenge, .honor, .ambition }, .pirate = false, .target = .grudge_seat, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .objective_raid, .position_kinds = .{.objective_raid}, .weight = 10, .cause = "{instigator} bears a grudge against {target} and strikes at {world}." },
         .{ .key = "rival_feud", .name = "Rival feud", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{ .ambition, .expansion }, .pirate = false, .target = .rival_seat, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .diversionary_raid, .position_kinds = .{.diversionary_raid}, .weight = 6, .cause = "{instigator} moves against a rival, {target}, on {world}." },
-        .{ .key = "secession_revolt", .name = "Secession revolt", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{.secession}, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 5, .cause = "{instigator} declares {world} free of the {aggressor}, which sends troops to restore its rule." },
-        .{ .key = "sponsored_unrest", .name = "Sponsored unrest", .family = .opening, .instigator_roles = .{ .planetary_ruler, .faction_leader, .intelligence_chief }, .motives = .{ .reform, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .guerrilla_warfare, .position_kinds = .{.guerrilla_warfare}, .weight = 6, .cause = "{instigator} funds unrest on {world} to weaken {target}." },
+        .{ .key = "secession_revolt", .name = "Secession revolt", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{.secession}, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = .planetary_assault, .position_kinds = .{.planetary_assault}, .weight = 5, .cause = "{instigator} declares {world} free of the {aggressor}, which sends troops to restore its rule.", .deposes = true },
+        .{ .key = "sponsored_unrest", .name = "Sponsored unrest", .family = .opening, .instigator_roles = .{ .planetary_ruler, .faction_leader, .intelligence_chief }, .motives = .{ .reform, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .guerrilla_warfare, .position_kinds = .{.guerrilla_warfare}, .weight = 6, .cause = "{instigator} funds unrest on {world} to weaken {target}.", .deposes = true },
         .{ .key = "pirate_predation", .name = "Pirate predation", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{.profit}, .pirate = true, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .objective_raid, .position_kinds = .{.objective_raid}, .weight = 10, .cause = "{instigator} sends raiders to plunder {world}." },
         .{ .key = "allied_reprisal", .name = "Allied reprisal", .family = .opening, .instigator_roles = .{.planetary_ruler}, .motives = .{ .honor, .dynastic_security }, .pirate = false, .target = .ally_foe_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .diversionary_raid, .position_kinds = .{.diversionary_raid}, .weight = 5, .cause = "{instigator} strikes at {world} for an ally the {defender} threatens." },
-        .{ .key = "dynastic_claim", .name = "Dynastic claim", .family = .opening, .instigator_roles = .{ .heir, .family, .faction_leader }, .motives = .{ .dynastic_security, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{ .planetary_assault, .guerrilla_warfare }, .weight = 4, .cause = "{instigator} presses a dynastic claim to {world} against {target}." },
+        .{ .key = "dynastic_claim", .name = "Dynastic claim", .family = .opening, .instigator_roles = .{ .heir, .family, .faction_leader }, .motives = .{ .dynastic_security, .ambition }, .pirate = false, .target = .hostile_world, .min_industry = 0, .instigator_side = .aggressor, .strike_kind = .planetary_assault, .position_kinds = .{ .planetary_assault, .guerrilla_warfare }, .weight = 4, .cause = "{instigator} presses a dynastic claim to {world} against {target}.", .deposes = true },
         .{ .key = "border_watch", .name = "Border watch", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .survival, .dynastic_security, .expansion }, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{.garrison_duty}, .weight = 10, .cause = "{instigator} wants hired guns on {world} to deter any strike against the {defender}." },
         .{ .key = "militia_training", .name = "Militia training", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .reform, .ambition, .profit }, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{.cadre_duty}, .weight = 10, .cause = "{instigator} hires instructors to make a fighting force of the militia of {world}." },
         .{ .key = "household_guard", .name = "Household guard", .family = .standing, .instigator_roles = .{.planetary_ruler}, .motives = .{ .honor, .revenge, .secession }, .pirate = false, .target = .own_seat, .min_industry = 0, .instigator_side = .defender, .strike_kind = null, .position_kinds = .{ .garrison_duty, .cadre_duty }, .weight = 10, .cause = "{instigator} trusts no one and hires a company to guard {world}." },
@@ -83,5 +111,11 @@
         .{ .key = "garrison_losses", .name = "Garrison losses", .effect = .attrit, .side = .defender, .weight = 10, .sentence = "The garrison of {world} loses a lance holding the line against the {aggressor}." },
         .{ .key = "garrison_turncoats", .name = "Turncoats", .effect = .defect, .side = .defender, .weight = 10, .sentence = "A lance of the {defender} garrison on {world} goes over to the {aggressor}." },
         .{ .key = "aggressor_deserters", .name = "Deserters", .effect = .defect, .side = .aggressor, .weight = 10, .sentence = "A lance of the {aggressor} force on {world} deserts to the {defender}." },
+    },
+    .intrigues = .{
+        .{ .key = "grudge_sworn", .name = "Grudge sworn", .effect = .swear_grudge, .subject_roles = .{.planetary_ruler}, .motives = .{ .revenge, .honor, .ambition }, .weight = 10, .sentence = "{instigator} swears a grudge against {target}." },
+        .{ .key = "marriage_pact", .name = "Marriage pact", .effect = .form_alliance, .subject_roles = .{.planetary_ruler}, .motives = .{ .dynastic_security, .ambition }, .weight = 10, .sentence = "{instigator} seals a marriage pact with {target}." },
+        .{ .key = "alliance_broken", .name = "Alliance broken", .effect = .break_alliance, .subject_roles = .{.planetary_ruler}, .motives = .{ .ambition, .expansion, .survival }, .weight = 10, .sentence = "{instigator} breaks the alliance with {target}." },
+        .{ .key = "governor_removed", .name = "Governor removed", .effect = .depose_vassal, .subject_roles = .{.faction_leader}, .motives = .{ .dynastic_security, .reform, .survival }, .weight = 10, .sentence = "{instigator} removes {target} from the rule of {world}." },
     },
 }

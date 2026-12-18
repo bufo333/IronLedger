@@ -1888,7 +1888,7 @@ test "non artillery engagement reference preserves every gameplay field and stre
         // The report holds the company and rival met and the opposing
         // line's ROE: none and standard on either path.
         try std.testing.expectEqual(types.MercCompanyId.none, gs.battle_reports.kept.items[0].opposing_company);
-        try std.testing.expectEqual(if (real_pool) @as(u64, 2679792967380724508) else @as(u64, 14917511367173690766), digest.nonArtilleryReferenceHash(&gs));
+        try std.testing.expectEqual(if (real_pool) @as(u64, 12082025527055278117) else @as(u64, 6189719236529327772), digest.nonArtilleryReferenceHash(&gs));
     }
 }
 
@@ -5873,7 +5873,7 @@ test "faction and PER pool engagements keep the outcome-only enemy draw: pinned 
     // Each report also holds the company and rival met, the opposing
     // line's ROE and each rolled phase's enemy ROE term: none, standard and
     // 0 here.
-    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 7266331675201984459 }, .{ .enemy = "PER", .pinned = 7115252440053633640 } };
+    const cases = [_]Case{ .{ .enemy = "DC", .pinned = 11496912417982808140 }, .{ .enemy = "PER", .pinned = 3973303308335527269 } };
     for (cases) |case| {
         var gs = GameState.init(std.testing.allocator, .{ .seed = 3031 });
         defer gs.deinit();
@@ -9672,7 +9672,7 @@ test "a fixed-seed world reaches a struck conflict with merc companies on statio
     // H1, H2, H5, X1–X5: company against company is reached in play.
     const testing = std.testing;
     const politics = @import("politics.zig");
-    var gs = GameState.init(testing.allocator, .{ .seed = 5702 });
+    var gs = GameState.init(testing.allocator, .{ .seed = 5704 });
     defer gs.deinit();
     try npcCampaignForTest(&gs);
     var arena = std.heap.ArenaAllocator.init(testing.allocator);

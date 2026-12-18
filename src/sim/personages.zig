@@ -2,8 +2,10 @@
 //! §B, P5d.1a, P5d.1d): one planetary ruler per hiring world and one leader
 //! per leader-bearing faction, each the `personages.zon` row whose era
 //! window holds the start year or else a procedural draw, plus every other
-//! in-window data row; and the load-time check that a campaign holds
-//! exactly such a set.
+//! in-window data row. In play (P5d.1n.2): a ruler's deposition and its
+//! procedural successor (decisions N1, N3, N13), and the player's standing
+//! with each personage (decision N5). And the load-time check that a
+//! campaign holds exactly such a set.
 //! No MekHQ counterpart: MekHQ has no persistent political figures
 //! (docs/mekhq-map.md).
 
@@ -19,7 +21,8 @@ const names = @import("../gen/person_gen.zig").names;
 const personage_relations = @import("personage_relations.zig");
 const table = @import("table.zig");
 const rng_mod = @import("rng.zig");
-const GameState = @import("state.zig").GameState;
+const state_mod = @import("state.zig");
+const GameState = state_mod.GameState;
 
 /// Rulers seeded: one per world `personage.worldHasRuler` accepts.
 pub const ruler_count: usize = blk: {
@@ -275,27 +278,41 @@ fn matchesData(p: *const personage.Personage, row: *const personage_data.Row) bo
         std.mem.eql(u8, p.family_key, row.family_key);
 }
 
-/// A loaded campaign's personages are a seated set and nothing else
+/// A loaded campaign's personages are a seated set and its deposed rulers
 /// (rule 47; docs/p5d-conflict-world-design.md §J "dangling refs"):
 /// every key and seat resolves, a ruler sits on a hiring world of its own
 /// faction, a leader on its leader-bearing faction's capital, no world or
-/// faction has two, every character value is in range, and a campaign with
-/// a commander covers every world and faction while one without holds
-/// none. A procedural row has no key or family, `generator_version`
-/// `personage_gen.version`, and a ruler or leader role; a keyed row names a
-/// `personages.zon` row no other personage names, matches it
-/// (`matchesData`), and has `generator_version` 0. Which data rows a
-/// campaign holds is not checked: the start year is not saved.
-/// `CorruptSave` otherwise.
+/// faction has two active ones, every character value is in range, and a
+/// campaign with a commander covers every world and faction with an active
+/// one while one without holds none. A procedural row has no key or family,
+/// `generator_version` `personage_gen.version`, and a ruler or leader role;
+/// a keyed row names a `personages.zon` row no other personage names,
+/// matches it (`matchesData`), and has `generator_version` 0. A deposed
+/// personage is a planetary ruler with a deposition day not after today; an
+/// active one has none (decisions N6, N13). Ids ascend in map order
+/// (successors take the next id). Every standing entry names a loaded
+/// personage and lies in −100…100 (decision N5). Which data rows a campaign
+/// holds is not checked: the start year is not saved. Where each deposition
+/// came from is `intrigue.validate`'s. `CorruptSave` otherwise.
 pub fn validate(gs: *const GameState) error{CorruptSave}!void {
     if (gs.commander == null and gs.personages.count() > 0) return error.CorruptSave;
     var ruled = [_]bool{false} ** planet.catalog.len;
     var led = [_]bool{false} ** faction.table.len;
     var keyed = [_]bool{false} ** personage_data.table.rows.len;
+    var previous: u32 = 0;
     var it = gs.personages.iterator();
     while (it.next()) |entry| {
         const p = entry.value_ptr;
         if (p.id != entry.key_ptr.* or p.id == .none) return error.CorruptSave;
+        if (@intFromEnum(p.id) <= previous) return error.CorruptSave;
+        previous = @intFromEnum(p.id);
+        switch (p.status) {
+            .active => if (p.deposed_day != null) return error.CorruptSave,
+            .deposed => {
+                const day = p.deposed_day orelse return error.CorruptSave;
+                if (p.role != .planetary_ruler or day > gs.clock.day_index) return error.CorruptSave;
+            },
+        }
         if (p.first_name.len == 0 or p.last_name.len == 0) return error.CorruptSave;
         if (!table.markupSafe(p.first_name) or !table.markupSafe(p.last_name)) return error.CorruptSave;
         if (!personage.motivesValid(p.motives) or p.ambition > tuning.politics.ambition_max) return error.CorruptSave;
@@ -314,8 +331,10 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
                 const at = worldIndex(p.seat_planet_key) orelse return error.CorruptSave;
                 const world = &planet.catalog[at];
                 if (!personage.worldHasRuler(world) or !std.mem.eql(u8, p.faction_key, world.faction)) return error.CorruptSave;
-                if (ruled[at]) return error.CorruptSave;
-                ruled[at] = true;
+                if (personage.active(p)) {
+                    if (ruled[at]) return error.CorruptSave;
+                    ruled[at] = true;
+                }
             },
             .faction_leader => {
                 const at = factionIndex(p.faction_key) orelse return error.CorruptSave;
@@ -329,9 +348,252 @@ pub fn validate(gs: *const GameState) error{CorruptSave}!void {
             .heir, .family, .intelligence_chief => {},
         }
     }
+    for (gs.personage_standing.keys(), gs.personage_standing.values()) |id, value| {
+        if (!gs.personages.contains(id) or value < -standing_bound or value > standing_bound) return error.CorruptSave;
+    }
     if (gs.commander == null) return;
     for (planet.catalog, ruled) |*world, has| if (personage.worldHasRuler(world) and !has) return error.CorruptSave;
     for (faction.table, led) |*f, has| if (personage.factionHasLeader(f) and !has) return error.CorruptSave;
+}
+
+// ---------------------------------------------------------------- deposition
+
+/// One deposition, prepared (decisions N1, N3, N7): the ruler deposed, the
+/// day, and the procedural successor seated on its world under the next
+/// `PersonageId`. The successor's liege is in the batch's relation changes.
+pub const Succession = struct {
+    deposed: types.PersonageId,
+    day: u32,
+    successor: personage.Personage,
+};
+
+/// Depositions prepared against the campaign as it stands, in order,
+/// committed together. Its list lives in the scratch allocator the
+/// preparation passes; `deinit` releases it, committed or not.
+pub const Successions = struct {
+    items: std.ArrayListUnmanaged(Succession) = .empty,
+
+    pub fn deinit(self: *Successions, alloc: std.mem.Allocator) void {
+        self.items.deinit(alloc);
+    }
+
+    /// Whether `id` is deposed in this batch.
+    pub fn holds(self: *const Successions, id: types.PersonageId) bool {
+        for (self.items.items) |s| if (s.deposed == id) return true;
+        return false;
+    }
+};
+
+/// Prepare ruler `deposed`'s deposition on `day` and seat its successor
+/// (decisions N1, N3, N7; docs/p5d-conflict-world-design.md §B, §C): a
+/// procedural planetary ruler of its world's faction on its world, taking
+/// `next_personage_id` plus the depositions already in `successions`,
+/// drawn on `rng`'s `.politics` by `personage_gen.generate` (the current
+/// generator version): its name rank among the full names no personage
+/// holds, the depositions already in the batch included, while any is left,
+/// else among every name (names may then repeat); its motives and ambition.
+/// Then, when the faction has a leader (none for the catch-all bucket, as
+/// at creation), one draw of the successor's loyalty on the relation weight
+/// scale (`personage_relations.drawWeight`), its liege relation added to
+/// `relations`. No kin, rival, ally or grudge is drawn. Reserves room in
+/// `gs.personages` for the batch; changes nothing else in `gs`.
+/// `CorruptSave` when `deposed` is not an active planetary ruler, is
+/// already in the batch, its world does not resolve, or the id counter
+/// cannot hold the new id.
+pub fn prepareDeposition(gs: *GameState, alloc: std.mem.Allocator, successions: *Successions, relations: *personage_relations.Changes, rng: *rng_mod.Rng, deposed: types.PersonageId, day: u32) error{ OutOfMemory, CorruptSave }!*const Succession {
+    const p = gs.personages.getPtr(deposed) orelse return error.CorruptSave;
+    if (p.role != .planetary_ruler or !personage.active(p) or successions.holds(deposed)) return error.CorruptSave;
+    const world = planet.find(p.seat_planet_key) orelse return error.CorruptSave;
+    const pending = successions.items.items.len;
+    if (gs.next_personage_id == 0 or @as(u64, gs.next_personage_id) + pending >= std.math.maxInt(u32)) return error.CorruptSave;
+    const id: types.PersonageId = @enumFromInt(gs.next_personage_id + @as(u32, @intCast(pending)));
+
+    // Every full name held, the batch's successors included, ascending and
+    // distinct, with room for the one drawn.
+    const buf = try alloc.alloc(u32, gs.personages.count() + pending + 1);
+    defer alloc.free(buf);
+    var held: usize = 0;
+    for (gs.personages.values()) |*q| if (personage_gen.nameIndex(q.first_name, q.last_name)) |index| {
+        buf[held] = index;
+        held += 1;
+    };
+    for (successions.items.items) |*s| if (personage_gen.nameIndex(s.successor.first_name, s.successor.last_name)) |index| {
+        buf[held] = index;
+        held += 1;
+    };
+    std.mem.sort(u32, buf[0..held], {}, std.sort.asc(u32));
+    var distinct: usize = 0;
+    for (buf[0..held]) |index| {
+        if (distinct > 0 and buf[distinct - 1] == index) continue;
+        buf[distinct] = index;
+        distinct += 1;
+    }
+    var drawn = if (distinct < personage_gen.name_space) personage_gen.NameDraw.initHeld(buf, distinct) else personage_gen.NameDraw.init(buf);
+    const successor = procedural(rng, &drawn, id, .planetary_ruler, world.faction, world.key);
+
+    try successions.items.append(alloc, .{ .deposed = deposed, .day = day, .successor = successor });
+    errdefer _ = successions.items.pop();
+    try gs.personages.ensureUnusedCapacity(gs.allocator(), successions.items.items.len);
+    if (leaderOf(gs, world.faction)) |leader| {
+        try personage_relations.prepareAdd(gs, alloc, relations, .{ .from = id, .to = leader, .kind = .liege, .weight = personage_relations.drawWeight(rng.random(.politics)) });
+    }
+    return &successions.items.items[successions.items.items.len - 1];
+}
+
+/// The active leader of faction `faction_key`, or null when it has none.
+fn leaderOf(gs: *const GameState, faction_key: []const u8) ?types.PersonageId {
+    for (gs.personages.values()) |*q| {
+        if (q.role == .faction_leader and personage.active(q) and std.mem.eql(u8, q.faction_key, faction_key)) return q.id;
+    }
+    return null;
+}
+
+/// Put prepared depositions on the books, in order: each ruler deposed on
+/// its day, each successor seated, then `next_personage_id` past them.
+/// Infallible; the relation changes commit separately.
+pub fn commitSuccessions(gs: *GameState, successions: *const Successions) void {
+    for (successions.items.items) |s| {
+        const p = gs.personages.getPtr(s.deposed).?;
+        p.status = .deposed;
+        p.deposed_day = s.day;
+        std.debug.assert(@intFromEnum(s.successor.id) == gs.next_personage_id);
+        gs.personages.putAssumeCapacity(s.successor.id, s.successor);
+        gs.next_personage_id += 1;
+    }
+}
+
+/// Undo a `commitSuccessions` (rule 12's rollback guard): the successors
+/// (last first), the counter, and each deposed ruler active again.
+pub fn rollbackSuccessions(gs: *GameState, successions: *const Successions) void {
+    var i = successions.items.items.len;
+    while (i > 0) {
+        i -= 1;
+        const s = successions.items.items[i];
+        _ = gs.personages.pop().?;
+        gs.next_personage_id -= 1;
+        const p = gs.personages.getPtr(s.deposed).?;
+        p.status = .active;
+        p.deposed_day = null;
+    }
+}
+
+/// The personage changes one political step prepares (a day's resolutions,
+/// a month's intrigues), committed and undone together (rule 14): the
+/// depositions and successors, the relation changes, and the standing
+/// changes. Its lists live in the scratch allocator the preparation
+/// passes; `deinit` releases them, committed or not.
+pub const Consequences = struct {
+    successions: Successions = .{},
+    relations: personage_relations.Changes = .{},
+    standing: StandingChanges = .{},
+
+    pub fn deinit(self: *Consequences, alloc: std.mem.Allocator) void {
+        self.standing.deinit(alloc);
+        self.relations.deinit(alloc);
+        self.successions.deinit(alloc);
+    }
+
+    /// Put every prepared change on the books: depositions and successors,
+    /// then relations, then standing. Infallible.
+    pub fn commit(self: *const Consequences, gs: *GameState) void {
+        commitSuccessions(gs, &self.successions);
+        personage_relations.commit(gs, &self.relations);
+        commitStanding(gs, &self.standing);
+    }
+
+    /// Undo a `commit` (rule 12's rollback guard), in reverse.
+    pub fn rollback(self: *const Consequences, gs: *GameState) void {
+        rollbackStanding(gs, &self.standing);
+        personage_relations.rollback(gs, &self.relations);
+        rollbackSuccessions(gs, &self.successions);
+    }
+};
+
+// ---------------------------------------------------------------- standing
+
+/// The bound of the standing scale either side of 0, as
+/// `GameState.adjustedStandingValue` clamps it and the save schema checks it.
+const standing_bound: i32 = 100;
+
+/// The player's standing with personage `id` (§B `standing_with_player`;
+/// decision N5): its entry, or 0 when it has none. Pure.
+pub fn standingWith(gs: *const GameState, id: types.PersonageId) i32 {
+    return gs.personage_standing.get(id) orelse 0;
+}
+
+/// One standing change, prepared: the personage, the nominal delta, the
+/// value before and after (clamped), and whether its entry is new.
+pub const StandingChange = struct {
+    personage: types.PersonageId,
+    delta: i32,
+    from: i32,
+    to: i32,
+    new_entry: bool,
+};
+
+/// Standing changes prepared against the campaign as it stands, in order,
+/// committed together; a personage changed twice in one batch moves from
+/// its first change's value. Its list lives in the scratch allocator the
+/// preparation passes; `deinit` releases it, committed or not.
+pub const StandingChanges = struct {
+    items: std.ArrayListUnmanaged(StandingChange) = .empty,
+
+    pub fn deinit(self: *StandingChanges, alloc: std.mem.Allocator) void {
+        self.items.deinit(alloc);
+    }
+};
+
+/// Prepare moving the player's standing with `id` by `delta` (decision
+/// N5): from its value after the batch's earlier changes, clamped by the
+/// one standing clamp (`GameState.adjustedStandingValue`). Appends the
+/// change and reserves `personage_standing` room for the batch's new
+/// entries; changes nothing else. `CorruptSave` for a personage the
+/// campaign does not hold.
+pub fn prepareStanding(gs: *GameState, alloc: std.mem.Allocator, changes: *StandingChanges, id: types.PersonageId, delta: i32) error{ OutOfMemory, CorruptSave }!StandingChange {
+    if (!gs.personages.contains(id)) return error.CorruptSave;
+    var from = standingWith(gs, id);
+    var new_entry = !gs.personage_standing.contains(id);
+    for (changes.items.items) |c| {
+        if (c.personage != id) continue;
+        from = c.to;
+        new_entry = false;
+    }
+    const change: StandingChange = .{ .personage = id, .delta = delta, .from = from, .to = GameState.adjustedStandingValue(from, delta), .new_entry = new_entry };
+    try changes.items.append(alloc, change);
+    errdefer _ = changes.items.pop();
+    var needed: usize = 0;
+    for (changes.items.items) |c| needed += @intFromBool(c.new_entry);
+    try gs.personage_standing.ensureUnusedCapacity(gs.allocator(), needed);
+    return change;
+}
+
+/// Put prepared standing changes on the books, in order. Infallible.
+pub fn commitStanding(gs: *GameState, changes: *const StandingChanges) void {
+    for (changes.items.items) |c| gs.personage_standing.putAssumeCapacity(c.personage, c.to);
+}
+
+/// Undo a `commitStanding` (rule 12's rollback guard), last first: a new
+/// entry is removed (it was the last added), any other set back.
+pub fn rollbackStanding(gs: *GameState, changes: *const StandingChanges) void {
+    var i = changes.items.items.len;
+    while (i > 0) {
+        i -= 1;
+        const c = changes.items.items[i];
+        if (c.new_entry) {
+            const removed = gs.personage_standing.pop().?;
+            std.debug.assert(removed.key == c.personage);
+        } else gs.personage_standing.getPtr(c.personage).?.* = c.from;
+    }
+}
+
+/// The `[standing]` line of one change (decision N11; rule 28: the one
+/// personage-standing line), tagged with `ctx`: "[standing] <First Last>
+/// +10 → 10", the nominal delta signed with "+" or "−" as the faction
+/// standing lines are. Formats and reserves the entry; changes nothing
+/// else. `CorruptSave` for a personage the campaign does not hold.
+pub fn prepareStandingLog(gs: *GameState, change: StandingChange, ctx: state_mod.LogCtx) error{ OutOfMemory, CorruptSave }!state_mod.LogEntry {
+    const p = gs.personages.get(change.personage) orelse return error.CorruptSave;
+    return gs.prepareLog(.contract, ctx, "[standing] {s} {s} {s}{d} → {d}", .{ p.first_name, p.last_name, if (change.delta < 0) "−" else "+", @abs(change.delta), change.to });
 }
 
 fn dataIndex(key: []const u8) ?usize {
@@ -597,7 +859,7 @@ test "drawing relations after the personages leaves every personage row as drawn
     var h = std.hash.Wyhash.init(0);
     digest.update(&h, gs.personages);
     digest.update(&h, gs.next_personage_id);
-    try std.testing.expectEqual(@as(u64, 15180135651749192151), h.final());
+    try std.testing.expectEqual(@as(u64, 13841594616214134361), h.final());
 }
 
 test "a create_commander whose personage reservation fails leaves the campaign unchanged and can be retried" {
@@ -635,6 +897,180 @@ test "a create_commander whose personage reservation fails leaves the campaign u
     try std.testing.expect(gs.personage_relations.items.len > 0);
     try validate(gs);
     try personage_relations.validate(gs);
+}
+
+/// The first active planetary ruler of a leader-bearing faction, and of
+/// the catch-all faction.
+fn rulersForTest(gs: *const GameState) struct { vassal: types.PersonageId, catch_all: types.PersonageId } {
+    var vassal: ?types.PersonageId = null;
+    var catch_all: ?types.PersonageId = null;
+    for (gs.personages.values()) |*p| {
+        if (p.role != .planetary_ruler) continue;
+        if (std.mem.eql(u8, p.faction_key, personage.catch_all_faction_key)) {
+            if (catch_all == null) catch_all = p.id;
+        } else if (vassal == null and personage.factionHasLeader(faction.find(p.faction_key).?)) vassal = p.id;
+    }
+    return .{ .vassal = vassal.?, .catch_all = catch_all.? };
+}
+
+test "a deposition seats a procedural successor of the world's faction under the next id, owing fealty to its leader, and rolls back whole" {
+    // Decisions N1, N3, N13.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70108 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const r = rulersForTest(&gs);
+    const deposed = gs.personages.get(r.vassal).?;
+    const before = digest.stateHash(&gs);
+    const next = gs.next_personage_id;
+    var rng = gs.rng;
+    var c: Consequences = .{};
+    defer c.deinit(std.testing.allocator);
+    const s = (try prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, r.vassal, 40)).*;
+    // Preparation changes nothing in the campaign.
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    try std.testing.expectEqual(@as(u32, next), @intFromEnum(s.successor.id));
+    try std.testing.expectEqual(personage.Role.planetary_ruler, s.successor.role);
+    try std.testing.expectEqualStrings(deposed.seat_planet_key, s.successor.seat_planet_key);
+    try std.testing.expectEqualStrings(deposed.faction_key, s.successor.faction_key);
+    try std.testing.expectEqual(personage.Provenance.procedural, s.successor.provenance);
+    try std.testing.expectEqual(personage_gen.version, s.successor.generator_version);
+    try std.testing.expect(personage.motivesValid(s.successor.motives));
+    // No personage holds the successor's full name.
+    for (gs.personages.values()) |p| try std.testing.expect(!(std.mem.eql(u8, p.first_name, s.successor.first_name) and std.mem.eql(u8, p.last_name, s.successor.last_name)));
+    // One liege relation to its faction's leader, and no other relation.
+    try std.testing.expectEqual(@as(usize, 1), c.relations.adds.items.len);
+    const liege = c.relations.adds.items[0];
+    try std.testing.expectEqual(s.successor.id, liege.from);
+    try std.testing.expectEqual(personage.RelationKind.liege, liege.kind);
+    try std.testing.expectEqual(personage.Role.faction_leader, gs.personages.get(liege.to).?.role);
+    try std.testing.expectEqualStrings(deposed.faction_key, gs.personages.get(liege.to).?.faction_key);
+    try std.testing.expect(personage.relationWeightValid(liege.weight));
+    // Deposing it twice in one batch, or a leader, is corrupt.
+    try std.testing.expectError(error.CorruptSave, prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, r.vassal, 40));
+    try std.testing.expectError(error.CorruptSave, prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, liege.to, 40));
+
+    gs.clock.day_index = 40;
+    c.commit(&gs);
+    const p = gs.personages.get(r.vassal).?;
+    try std.testing.expectEqual(personage.Status.deposed, p.status);
+    try std.testing.expectEqual(@as(?u32, 40), p.deposed_day);
+    try std.testing.expect(!personage.rulesWorld(&p, p.seat_planet_key));
+    try std.testing.expect(personage.rulesWorld(gs.personages.getPtr(s.successor.id).?, p.seat_planet_key));
+    try std.testing.expectEqual(next + 1, gs.next_personage_id);
+    try validate(&gs);
+    try personage_relations.validate(&gs);
+    c.rollback(&gs);
+    gs.clock.day_index = 0;
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+}
+
+test "a catch-all world's successor owes no fealty, and a second deposition in one batch takes the next id and another name" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70109 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const r = rulersForTest(&gs);
+    var rng = gs.rng;
+    var c: Consequences = .{};
+    defer c.deinit(std.testing.allocator);
+    const first = (try prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, r.catch_all, 0)).*;
+    try std.testing.expectEqual(@as(usize, 0), c.relations.adds.items.len);
+    const second = (try prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, r.vassal, 0)).*;
+    try std.testing.expectEqual(@intFromEnum(first.successor.id) + 1, @intFromEnum(second.successor.id));
+    try std.testing.expect(!(std.mem.eql(u8, first.successor.first_name, second.successor.first_name) and std.mem.eql(u8, first.successor.last_name, second.successor.last_name)));
+    c.commit(&gs);
+    try validate(&gs);
+    try personage_relations.validate(&gs);
+}
+
+test "a counter that cannot hold a successor's id refuses the deposition" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70110 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const r = rulersForTest(&gs);
+    var rng = gs.rng;
+    var c: Consequences = .{};
+    defer c.deinit(std.testing.allocator);
+    gs.next_personage_id = std.math.maxInt(u32);
+    try std.testing.expectError(error.CorruptSave, prepareDeposition(&gs, std.testing.allocator, &c.successions, &c.relations, &rng, r.vassal, 0));
+    try std.testing.expectEqual(@as(usize, 0), c.successions.items.items.len);
+}
+
+test "standing moves from its batch's last value, clamps at 100 either side, and rolls back a new entry and an old one" {
+    // Decision N5: absent is 0, the clamp is `GameState.adjustedStandingValue`.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70111 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    const ids = gs.personages.keys();
+    try std.testing.expectEqual(@as(i32, 0), standingWith(&gs, ids[0]));
+    try gs.personage_standing.put(gs.allocator(), ids[1], 95);
+    const before = digest.stateHash(&gs);
+    var c: StandingChanges = .{};
+    defer c.deinit(std.testing.allocator);
+    const a = try prepareStanding(&gs, std.testing.allocator, &c, ids[0], -10);
+    try std.testing.expectEqual(StandingChange{ .personage = ids[0], .delta = -10, .from = 0, .to = -10, .new_entry = true }, a);
+    const b = try prepareStanding(&gs, std.testing.allocator, &c, ids[1], 10);
+    try std.testing.expectEqual(@as(i32, 100), b.to);
+    try std.testing.expect(!b.new_entry);
+    const again = try prepareStanding(&gs, std.testing.allocator, &c, ids[0], -100);
+    try std.testing.expectEqual(@as(i32, -10), again.from);
+    try std.testing.expectEqual(@as(i32, -100), again.to);
+    try std.testing.expect(!again.new_entry);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    commitStanding(&gs, &c);
+    try std.testing.expectEqual(@as(i32, -100), standingWith(&gs, ids[0]));
+    try std.testing.expectEqual(@as(i32, 100), standingWith(&gs, ids[1]));
+    try validate(&gs);
+    rollbackStanding(&gs, &c);
+    try std.testing.expectEqual(before, digest.stateHash(&gs));
+    try std.testing.expectError(error.CorruptSave, prepareStanding(&gs, std.testing.allocator, &c, .none, 10));
+    // The line names the personage and the nominal delta.
+    var buf: [64]u8 = undefined;
+    const p = gs.personages.get(ids[1]).?;
+    const entry = try prepareStandingLog(&gs, b, .{});
+    try std.testing.expect(std.mem.endsWith(u8, entry.text, try std.fmt.bufPrint(&buf, "[standing] {s} {s} +10 → 100", .{ p.first_name, p.last_name })));
+    const minus = try prepareStandingLog(&gs, a, .{});
+    try std.testing.expect(std.mem.endsWith(u8, minus.text, "−10 → -10"));
+}
+
+test "the loader refuses a deposed personage that is no ruler, has no day or one after today, an active one with a day, a second active ruler of a world, and a standing entry out of range or on no personage" {
+    // Rule 47; decisions N5, N6, N13.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 70112 });
+    defer gs.deinit();
+    try createdForTest(&gs);
+    gs.clock.day_index = 10;
+    const r = rulersForTest(&gs);
+    const p = gs.personages.getPtr(r.vassal).?;
+    try validate(&gs);
+    p.deposed_day = 3;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    p.status = .deposed;
+    try std.testing.expectError(error.CorruptSave, validate(&gs)); // its world has no active ruler
+    p.deposed_day = 11;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    p.deposed_day = null;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    p.status = .active;
+    // A deposed leader.
+    const leader = for (gs.personages.values()) |*q| {
+        if (q.role == .faction_leader) break q;
+    } else unreachable;
+    leader.status = .deposed;
+    leader.deposed_day = 3;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    leader.status = .active;
+    leader.deposed_day = null;
+    try validate(&gs);
+    // Standing on no personage, or past either bound.
+    try gs.personage_standing.put(gs.allocator(), r.vassal, 100);
+    try validate(&gs);
+    gs.personage_standing.getPtr(r.vassal).?.* = 101;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    gs.personage_standing.getPtr(r.vassal).?.* = -101;
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
+    gs.personage_standing.getPtr(r.vassal).?.* = -100;
+    try validate(&gs);
+    try gs.personage_standing.put(gs.allocator(), @enumFromInt(gs.next_personage_id), 5);
+    try std.testing.expectError(error.CorruptSave, validate(&gs));
 }
 
 test "a create_commander whose personage counter cannot hold the seeded ids refuses without change" {

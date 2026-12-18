@@ -612,6 +612,20 @@ faces the forces as they now stand, with a line in the log saying why.
 Within reach each is news like the rest; `conflicts` shows a war's latest
 one at any distance.
 
+Personages are not fixed for the whole campaign (P5d.1n.2). A governor
+whose world is seized or claimed may be deposed, and a new governor of the
+world's house takes the seat; the losing governor of a war between two
+governors swears a grudge against the winner. On the 1st of each month a
+couple of quieter happenings may follow — a grudge sworn, a marriage pact,
+an alliance broken, a governor removed by their own liege — and within reach
+each is news like the rest, about the people involved rather than a war.
+Your own contracts change how a war's personages regard you: serve a side
+to its end and its figure warms to you while the other side's cools; fail
+a side and its figure cools. `who <world>` shows the ruling governor and
+any deposed former governors, each with your standing and their history,
+and `who <contract id>` and the Contracts screen's `w` sheet show the same
+for the people behind a contract.
+
 ## Every contract comes from a war or a standing need (P5d.1f)
 
 Every offer on every board is posted by a war or by a governor's standing

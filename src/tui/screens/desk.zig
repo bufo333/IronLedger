@@ -266,7 +266,7 @@ test "the newswire shows one line per news row in order, and its empty state whe
     try std.testing.expectEqual(@as(usize, 1), none.len);
     try std.testing.expectEqualStrings("{d}no news within reach{/}", none[0]);
     var rows = [_]q.NewsRow{
-        .{ .id = @enumFromInt(9), .conflict = @enumFromInt(2), .text = "newer" },
+        .{ .id = @enumFromInt(9), .conflict = null, .personage = @enumFromInt(5), .text = "newer" },
         .{ .id = @enumFromInt(4), .conflict = @enumFromInt(1), .text = "older" },
     };
     var view = empty;

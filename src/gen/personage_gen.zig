@@ -53,6 +53,15 @@ pub const NameDraw = struct {
         return .{ .taken = buf };
     }
 
+    /// A draw that continues past `held` names already taken:
+    /// `buf[0..held]` holds their indices (`nameIndex`), ascending and
+    /// distinct, and `held` is below `name_space`.
+    pub fn initHeld(buf: []u32, held: usize) NameDraw {
+        std.debug.assert(held < name_space and held <= buf.len);
+        if (held > 1) for (buf[1..held], buf[0 .. held - 1]) |later, earlier| std.debug.assert(later > earlier);
+        return .{ .taken = buf, .len = held };
+    }
+
     /// Draw one unused index: a rank among the unused indices, then the
     /// index at that rank. Requires room in the buffer and an unused name.
     fn next(self: *NameDraw, r: std.Random) u32 {
@@ -67,6 +76,18 @@ pub const NameDraw = struct {
         return index;
     }
 };
+
+/// The index in the first × last space of a full name the pools can draw,
+/// as `NameDraw` holds it; null for a name they cannot (a data row's).
+pub fn nameIndex(first: []const u8, last: []const u8) ?u32 {
+    const f = for (names.first, 0..) |entry, i| {
+        if (std.mem.eql(u8, entry, first)) break i;
+    } else return null;
+    const l = for (names.last, 0..) |entry, i| {
+        if (std.mem.eql(u8, entry, last)) break i;
+    } else return null;
+    return @intCast(f * names.last.len + l);
+}
 
 pub const Generated = struct {
     /// Static names-table memory.
@@ -122,6 +143,25 @@ test "a full draw of the name space hands out every name exactly once" {
     }
     for (seen) |s| try std.testing.expect(s);
     for (buf[1..], buf[0 .. buf.len - 1]) |later, earlier| try std.testing.expect(later > earlier);
+}
+
+test "a draw continuing past held names never hands one out again, and a name's index is its place in the space" {
+    var rng = rng_mod.Rng.init(6);
+    // Hold every name but the last three.
+    var buf: [name_space]u32 = undefined;
+    for (buf[0 .. name_space - 3], 0..) |*slot, i| slot.* = @intCast(i);
+    var drawn = NameDraw.initHeld(&buf, name_space - 3);
+    var seen = [_]bool{false} ** 3;
+    for (0..3) |_| {
+        const g = generate(&rng, .politics, &drawn);
+        const index = nameIndex(g.first, g.last).?;
+        try std.testing.expect(index >= name_space - 3);
+        try std.testing.expect(!seen[index - (name_space - 3)]);
+        seen[index - (name_space - 3)] = true;
+    }
+    try std.testing.expectEqual(@as(?u32, 0), nameIndex(names.first[0], names.last[0]));
+    try std.testing.expectEqual(@as(?u32, @intCast(names.last.len + 2)), nameIndex(names.first[1], names.last[2]));
+    try std.testing.expectEqual(@as(?u32, null), nameIndex("Katrina", "nosuchname"));
 }
 
 test "a name pool with an empty or repeated entry cannot name personages" {

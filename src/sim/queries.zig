@@ -12260,6 +12260,8 @@ test "market propagates OutOfMemory while listing the artillery offer" {
 // ------------------------------------------------------------------ who's who
 
 const personage_dom = @import("../domain/personage.zig");
+const personages_sim = @import("personages.zig");
+const faction_dom = @import("../domain/faction.zig");
 
 /// Which personages `who` lists: every leader, one faction's, or one world's.
 pub const WhoFilter = union(enum) {
@@ -12290,19 +12292,22 @@ pub fn parseWho(key: ?[]const u8, extra: ?[]const u8) error{BadArguments}!WhoReq
     return error.BadArguments;
 }
 
-/// The one test of "this personage rules that world" (`.planet`, contracts).
-fn rulesWorld(p: *const personage_dom.Personage, planet_key: []const u8) bool {
-    return p.role == .planetary_ruler and std.mem.eql(u8, p.seat_planet_key, planet_key);
-}
-
 /// The one test of "this personage leads that faction" (`.leaders`, contracts).
 fn leadsFaction(p: *const personage_dom.Personage, faction_key: []const u8) bool {
-    return p.role == .faction_leader and std.mem.eql(u8, p.faction_key, faction_key);
+    return p.role == .faction_leader and personage_dom.active(p) and std.mem.eql(u8, p.faction_key, faction_key);
+}
+
+/// Whether `p` once ruled world `planet_key` and was deposed (decision
+/// N13): the former rulers a world's who's-who lists after its ruler.
+fn formerRulerOf(p: *const personage_dom.Personage, planet_key: []const u8) bool {
+    return p.role == .planetary_ruler and p.status == .deposed and std.mem.eql(u8, p.seat_planet_key, planet_key);
 }
 
 /// One `who` row: the personage it shows, and its line — title, name,
-/// faction, ambition and motives. Names are escaped. No row says where a
-/// personage comes from (docs/p5d-conflict-world-design.md §F).
+/// faction, ambition, motives and the player's standing with it, and for
+/// a deposed personage the date it was deposed. Names are escaped. No row
+/// says where a personage comes from (docs/p5d-conflict-world-design.md
+/// §F).
 pub const PersonageRow = struct {
     id: types.PersonageId,
     text: []const u8,
@@ -12320,30 +12325,36 @@ fn courtOf(p: *const personage_dom.Personage, faction_key: []const u8) bool {
 
 /// The personages a filter selects, as display rows (rules 29–32): leaders
 /// in `factions.zon` order; a faction's leader, then its heirs, family and
-/// officials, then its rulers; a world's one ruler. Within a group rows
-/// follow personage id order, which for the heirs, family and officials is
-/// `personages.zon` order.
+/// officials, then its ruling governors; a world's ruler
+/// (`personage.rulesWorld`), then its former rulers, deposed (decision
+/// N13). Within a group rows follow personage id order, which for the
+/// heirs, family and officials is `personages.zon` order.
 pub fn personageRows(alloc: Alloc, gs: *GameState, filter: WhoFilter) ![]PersonageRow {
     var rows: std.ArrayListUnmanaged(PersonageRow) = .empty;
     switch (filter) {
         .leaders => for (@import("../domain/faction.zig").table) |f| {
             for (gs.personages.values()) |*p| if (leadsFaction(p, f.key)) {
-                try rows.append(alloc, try personageRow(alloc, p));
+                try rows.append(alloc, try personageRow(alloc, gs, p));
             };
         },
         .faction => |key| {
             for (gs.personages.values()) |*p| if (leadsFaction(p, key)) {
-                try rows.append(alloc, try personageRow(alloc, p));
+                try rows.append(alloc, try personageRow(alloc, gs, p));
             };
             for (gs.personages.values()) |*p| if (courtOf(p, key)) {
-                try rows.append(alloc, try personageRow(alloc, p));
+                try rows.append(alloc, try personageRow(alloc, gs, p));
             };
-            for (gs.personages.values()) |*p| if (p.role == .planetary_ruler and std.mem.eql(u8, p.faction_key, key)) {
-                try rows.append(alloc, try personageRow(alloc, p));
+            for (gs.personages.values()) |*p| if (personage_dom.rulesWorld(p, p.seat_planet_key) and std.mem.eql(u8, p.faction_key, key)) {
+                try rows.append(alloc, try personageRow(alloc, gs, p));
             };
         },
-        .planet => |key| for (gs.personages.values()) |*p| if (rulesWorld(p, key)) {
-            try rows.append(alloc, try personageRow(alloc, p));
+        .planet => |key| {
+            for (gs.personages.values()) |*p| if (personage_dom.rulesWorld(p, key)) {
+                try rows.append(alloc, try personageRow(alloc, gs, p));
+            };
+            for (gs.personages.values()) |*p| if (formerRulerOf(p, key)) {
+                try rows.append(alloc, try personageRow(alloc, gs, p));
+            };
         },
     }
     return rows.toOwnedSlice(alloc);
@@ -12352,12 +12363,15 @@ pub fn personageRows(alloc: Alloc, gs: *GameState, filter: WhoFilter) ![]Persona
 /// Which seat behind a contract a `ContractWhoRow` shows.
 pub const ContractWhoPart = enum {
     world,
+    /// A former ruler of the contract's world, deposed (decision N13).
+    former,
     employer,
     enemy,
 
     fn label(self: ContractWhoPart) []const u8 {
         return switch (self) {
             .world => "world   ",
+            .former => "former  ",
             .employer => "employer",
             .enemy => "enemy   ",
         };
@@ -12367,63 +12381,85 @@ pub const ContractWhoPart = enum {
 /// One seat behind a contract: the personage holding it (null when the
 /// seat has none) and its line — the part's label, then the `who` row, or
 /// a dim line naming what is missing — and the holder's relations
-/// (`personageRelationRows`), empty for an absent seat.
+/// (`personageRelationRows`) and history (`personageHistoryRows`), both
+/// empty for an absent seat.
 pub const ContractWhoRow = struct {
     part: ContractWhoPart,
     id: ?types.PersonageId,
     text: []const u8,
     relations: []const RelationRow,
+    history: []const PersonageHistoryRow,
 };
 
 /// Who stands behind a contract (offer, active or closed; rules 29–32):
-/// its world's governor, its employer's leader and its enemy's leader, in
-/// that order. A seat the personage map does not fill reads as absent.
-/// Offers and contracts share one id space. `UnknownContract` when neither
-/// a contract nor a board offer has the id.
+/// its world's governor (`personage.rulesWorld`), then each former ruler
+/// of the world in id order, then its employer's leader and its enemy's
+/// leader. A seat the personage map does not fill reads as absent. Offers
+/// and contracts share one id space. `UnknownContract` when neither a
+/// contract nor a board offer has the id.
 pub fn contractWhosWho(alloc: Alloc, gs: *GameState, cid: types.ContractId) ![]ContractWhoRow {
     const c: *const contract_mod.Contract = gs.playerContract(cid) orelse findOfferPtr(gs, cid) orelse return error.UnknownContract;
     const faction = @import("../domain/faction.zig");
-    const rows = try alloc.alloc(ContractWhoRow, 3);
-    for (rows, [_]ContractWhoPart{ .world, .employer, .enemy }) |*row, part| {
+    var rows: std.ArrayListUnmanaged(ContractWhoRow) = .empty;
+    for ([_]ContractWhoPart{ .world, .employer, .enemy }) |part| {
         const key = switch (part) {
             .world => c.planet_key,
             .employer => c.employer_key,
             .enemy => c.enemy_key,
+            .former => unreachable,
         };
         const holder: ?*const personage_dom.Personage = for (gs.personages.values()) |*p| {
-            if (if (part == .world) rulesWorld(p, key) else leadsFaction(p, key)) break p;
+            if (if (part == .world) personage_dom.rulesWorld(p, key) else leadsFaction(p, key)) break p;
         } else null;
         if (holder) |p| {
-            const line = try personageRow(alloc, p);
-            row.* = .{
-                .part = part,
-                .id = p.id,
-                .text = try std.fmt.allocPrint(alloc, "{s}  {s}", .{ part.label(), line.text }),
-                .relations = try personageRelationRows(alloc, gs, p.id),
-            };
+            try rows.append(alloc, try contractWhoRow(alloc, gs, part, p));
         } else {
             const name = if (part == .world)
                 (if (planet_mod.find(key)) |w| w.name else key)
             else
                 (if (faction.find(key)) |f| f.name else key);
-            row.* = .{ .part = part, .id = null, .relations = &.{}, .text = try std.fmt.allocPrint(alloc, "{s}  {{d}}{s} has no {s}{{/}}", .{
+            try rows.append(alloc, .{ .part = part, .id = null, .relations = &.{}, .history = &.{}, .text = try std.fmt.allocPrint(alloc, "{s}  {{d}}{s} has no {s}{{/}}", .{
                 part.label(),
                 try table.plain(alloc, name),
                 if (part == .world) "governor" else "leader",
-            }) };
+            }) });
         }
+        if (part == .world) for (gs.personages.values()) |*p| if (formerRulerOf(p, key)) {
+            try rows.append(alloc, try contractWhoRow(alloc, gs, .former, p));
+        };
     }
-    return rows;
+    return rows.toOwnedSlice(alloc);
 }
 
-fn personageRow(alloc: Alloc, p: *const personage_dom.Personage) !PersonageRow {
+/// A present seat's row: the part's label, then the `who` line, with the
+/// holder's relations and history.
+fn contractWhoRow(alloc: Alloc, gs: *GameState, part: ContractWhoPart, p: *const personage_dom.Personage) !ContractWhoRow {
+    const line = try personageRow(alloc, gs, p);
+    return .{
+        .part = part,
+        .id = p.id,
+        .text = try std.fmt.allocPrint(alloc, "{s}  {s}", .{ part.label(), line.text }),
+        .relations = try personageRelationRows(alloc, gs, p.id),
+        .history = try personageHistoryRows(alloc, gs, p.id),
+    };
+}
+
+fn personageRow(alloc: Alloc, gs: *GameState, p: *const personage_dom.Personage) !PersonageRow {
     var motives: std.ArrayListUnmanaged(u8) = .empty;
     var it = p.motives.iterator();
     while (it.next()) |m| {
         if (motives.items.len > 0) try motives.appendSlice(alloc, ", ");
         try motives.appendSlice(alloc, @tagName(m));
     }
-    const text = try std.fmt.allocPrint(alloc, "#{d}  {s}  {s} {s}  {s}  ambition {d}  motives {s}", .{
+    const deposed: []const u8 = switch (p.status) {
+        .active => "",
+        .deposed => blk: {
+            const date = gs.clock.dateOf(p.deposed_day orelse return error.CorruptSave) catch return error.CorruptSave;
+            var date_buf: [10]u8 = undefined;
+            break :blk try std.fmt.allocPrint(alloc, "  {{d}}deposed {s}{{/}}", .{date.text(&date_buf)});
+        },
+    };
+    const text = try std.fmt.allocPrint(alloc, "#{d}  {s}  {s} {s}  {s}  ambition {d}  motives {s}  standing {d}{s}", .{
         @intFromEnum(p.id),
         try table.plain(alloc, try personage_dom.titleText(alloc, p)),
         try table.plain(alloc, p.first_name),
@@ -12431,8 +12467,70 @@ fn personageRow(alloc: Alloc, p: *const personage_dom.Personage) !PersonageRow {
         p.faction_key,
         p.ambition,
         motives.items,
+        personages_sim.standingWith(gs, p.id),
+        deposed,
     });
     return .{ .id = p.id, .text = text };
+}
+
+/// What a `PersonageHistoryRow` tells of: an intrigue record, or the
+/// conflict whose resolution deposed the personage.
+pub const PersonageHistorySource = union(enum) {
+    intrigue: types.IntrigueId,
+    conflict: types.ConflictId,
+};
+
+/// One happening in a personage's history, under its `who` row: what it
+/// tells of and its line, the date and the stored or derived sentence,
+/// escaped.
+pub const PersonageHistoryRow = struct {
+    source: PersonageHistorySource,
+    text: []const u8,
+};
+
+/// One personage's history (docs/p5d-conflict-world-design.md §K "queryable
+/// through ... personage records", §F; rules 29–32): every intrigue record
+/// naming it as subject or object, its stored sentence shown, and, for a
+/// ruler deposed by a resolution, that conflict ("deposed when <aggressor>
+/// took <world>"), newest first (a resolution before the same day's
+/// intrigues, records by id). Empty when it has none. `CorruptSave` when a
+/// day has no calendar date or a conflict, faction or world does not
+/// resolve.
+pub fn personageHistoryRows(alloc: Alloc, gs: *GameState, id: types.PersonageId) ![]PersonageHistoryRow {
+    const Entry = struct { day: u32, order: u64, row: PersonageHistoryRow };
+    var entries: std.ArrayListUnmanaged(Entry) = .empty;
+    for (gs.intrigues.values()) |*rec| {
+        if (rec.subject != id and rec.object != id) continue;
+        try entries.append(alloc, .{ .day = rec.day, .order = @as(u64, @intFromEnum(rec.id)) + 1, .row = .{
+            .source = .{ .intrigue = rec.id },
+            .text = try historyLine(alloc, gs, rec.day, try table.plain(alloc, rec.text)),
+        } });
+    }
+    if (gs.personages.getPtr(id)) |p| if (p.deposed_day) |day| for (gs.conflicts.values()) |*c| {
+        if (c.outcome != .aggressor_won or c.defender.personage != id or c.expires_day != day) continue;
+        const row = political_event_dom.find(c.template_key) orelse return error.CorruptSave;
+        if (!row.deposes) continue;
+        const aggressor = faction_dom.find((c.aggressor orelse return error.CorruptSave).faction_key) orelse return error.CorruptSave;
+        const world = planet_mod.find(c.planet_key) orelse return error.CorruptSave;
+        const sentence = try std.fmt.allocPrint(alloc, "deposed when the {s} took {s}", .{ try table.plain(alloc, aggressor.name), try table.plain(alloc, world.name) });
+        try entries.append(alloc, .{ .day = day, .order = 0, .row = .{ .source = .{ .conflict = c.id }, .text = try historyLine(alloc, gs, day, sentence) } });
+    };
+    std.mem.sort(Entry, entries.items, {}, struct {
+        fn newer(_: void, a: Entry, b: Entry) bool {
+            return if (a.day != b.day) a.day > b.day else a.order > b.order;
+        }
+    }.newer);
+    const rows = try alloc.alloc(PersonageHistoryRow, entries.items.len);
+    for (entries.items, rows) |e, *row| row.* = e.row;
+    return rows;
+}
+
+/// One history line: indented under the personage's row, the date dim,
+/// then `escaped`, which the caller has escaped.
+fn historyLine(alloc: Alloc, gs: *GameState, day: u32, escaped: []const u8) ![]const u8 {
+    const date = gs.clock.dateOf(day) catch return error.CorruptSave;
+    var date_buf: [10]u8 = undefined;
+    return std.fmt.allocPrint(alloc, "{s}{{d}}{s}{{/}}  {s}", .{ relation_indent, date.text(&date_buf), escaped });
 }
 
 /// What one `RelationRow` shows, in the order `personageRelationRows`
@@ -12708,7 +12806,7 @@ test "no who's who row says where a personage comes from, and data and procedura
                 if (motives.items.len > 0) try motives.appendSlice(al, ", ");
                 try motives.appendSlice(al, @tagName(m));
             }
-            return std.fmt.allocPrint(al, "#{d}  {s}  {s} {s}  {s}  ambition {d}  motives {s}", .{ @intFromEnum(p.id), try personage_dom.titleText(al, p), p.first_name, p.last_name, p.faction_key, p.ambition, motives.items });
+            return std.fmt.allocPrint(al, "#{d}  {s}  {s} {s}  {s}  ambition {d}  motives {s}  standing 0", .{ @intFromEnum(p.id), try personage_dom.titleText(al, p), p.first_name, p.last_name, p.faction_key, p.ambition, motives.items });
         }
     };
     var shapes: usize = 0;
@@ -12743,6 +12841,7 @@ test "a contract's who's who is its world's governor, its employer's leader and 
             for (g.personages.values()) |*p| switch (part) {
                 .world => if (p.role == .planetary_ruler and std.mem.eql(u8, p.seat_planet_key, key)) return p.id,
                 .employer, .enemy => if (p.role == .faction_leader and std.mem.eql(u8, p.faction_key, key)) return p.id,
+                .former => unreachable,
             };
             return null;
         }
@@ -12758,16 +12857,19 @@ test "a contract's who's who is its world's governor, its employer's leader and 
             try std.testing.expectEqual(part, row.part);
             try std.testing.expectEqual(Expect.holder(&gs, part, key), row.id);
             if (row.id) |pid| {
-                const line = try personageRow(a, gs.personages.getPtr(pid).?);
+                const line = try personageRow(a, &gs, gs.personages.getPtr(pid).?);
                 try std.testing.expect(std.mem.endsWith(u8, row.text, line.text));
                 try std.testing.expect(std.mem.indexOf(u8, row.text, gs.personages.get(pid).?.last_name) != null);
-                // A present seat carries its holder's relation rows.
+                // A present seat carries its holder's relation rows, and its
+                // history, none yet.
                 const expected = try personageRelationRows(a, &gs, pid);
                 try std.testing.expectEqual(expected.len, row.relations.len);
                 for (expected, row.relations) |want, got| try std.testing.expectEqualStrings(want.text, got.text);
+                try std.testing.expectEqual(@as(usize, 0), row.history.len);
             } else {
                 try std.testing.expect(std.mem.indexOf(u8, row.text, " has no ") != null);
                 try std.testing.expectEqual(@as(usize, 0), row.relations.len);
+                try std.testing.expectEqual(@as(usize, 0), row.history.len);
             }
         }
         if (std.mem.eql(u8, c.enemy_key, personage_dom.catch_all_faction_key)) try std.testing.expect(rows[2].id == null);
@@ -12863,6 +12965,122 @@ test "a personage's relation rows name its liege, a leader's fealty, both ends o
     try std.testing.expectEqual(@as(usize, 1), none.len);
     try std.testing.expectEqual(RelationRowKind.none, none[0].kind);
     try std.testing.expect(std.mem.indexOf(u8, none[0].text, "no relations") != null);
+}
+
+/// A campaign at its first 1st whose one intrigue removes a governor
+/// (`intrigue.onlyRemovalForTest`), run with the seat HQ on the governor's
+/// world, so the removal is heard. Tests only.
+fn deposedWorldForTest(gs: *GameState) !struct { removed: types.PersonageId, record: types.IntrigueId } {
+    const intrigue = @import("intrigue.zig");
+    const only = try intrigue.onlyRemovalForTest(gs);
+    gs.hqs.getPtr(gs.seat()).?.planet_key = gs.personages.get(only.vassal).?.seat_planet_key;
+    try intrigue.runMonthly(gs);
+    return .{ .removed = only.vassal, .record = gs.intrigues.keys()[0] };
+}
+
+test "a world's who's who shows its successor as governor and its deposed ruler as former, dated, each with its history, newest first, stored text shown" {
+    // Decisions N3, N13; §K "queryable through ... personage records".
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95101 });
+    defer gs.deinit();
+    const d = try deposedWorldForTest(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const removed = gs.personages.get(d.removed).?;
+    const world = removed.seat_planet_key;
+    const rows = try personageRows(a, &gs, .{ .planet = world });
+    try std.testing.expectEqual(@as(usize, 2), rows.len);
+    const successor = gs.personages.get(rows[0].id).?;
+    try std.testing.expect(personage_dom.rulesWorld(&successor, world));
+    try std.testing.expectEqual(d.removed, rows[1].id);
+    var buf: [10]u8 = undefined;
+    const date = (try gs.clock.dateOf(removed.deposed_day.?)).text(&buf);
+    try std.testing.expect(std.mem.endsWith(u8, rows[1].text, try std.fmt.allocPrint(a, "standing 0  {{d}}deposed {s}{{/}}", .{date})));
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, "deposed") == null);
+    // The faction lists the governor that rules, not the deposed one.
+    for (try personageRows(a, &gs, .{ .faction = removed.faction_key })) |r| try std.testing.expect(r.id != d.removed);
+
+    // History: the removal on both personages, then nothing on the successor.
+    const record = gs.intrigues.get(d.record).?;
+    for ([_]types.PersonageId{ d.removed, record.subject }) |id| {
+        const history = try personageHistoryRows(a, &gs, id);
+        try std.testing.expectEqual(@as(usize, 1), history.len);
+        try std.testing.expectEqual(PersonageHistorySource{ .intrigue = d.record }, history[0].source);
+        try std.testing.expect(std.mem.indexOf(u8, history[0].text, record.text) != null);
+        try std.testing.expect(std.mem.indexOf(u8, history[0].text, date) != null);
+    }
+    try std.testing.expectEqual(@as(usize, 0), (try personageHistoryRows(a, &gs, successor.id)).len);
+    // Stored text is shown although the template renders otherwise, escaped.
+    gs.intrigues.getPtr(d.record).?.text = "{c}Stored words.";
+    try std.testing.expect(std.mem.indexOf(u8, (try personageHistoryRows(a, &gs, d.removed))[0].text, "{{c}Stored words.") != null);
+
+    // A deposition by a resolution: a newer row naming the conflict.
+    const conflict_id = try politics.openConflictForTest(&gs, world, "border_grab");
+    const c = gs.conflicts.getPtr(conflict_id).?;
+    c.defender.personage = d.removed;
+    c.outcome = .aggressor_won;
+    gs.clock.day_index = c.expires_day.?;
+    gs.personages.getPtr(d.removed).?.deposed_day = c.expires_day.?;
+    const both = try personageHistoryRows(a, &gs, d.removed);
+    try std.testing.expectEqual(@as(usize, 2), both.len);
+    try std.testing.expectEqual(PersonageHistorySource{ .conflict = conflict_id }, both[0].source);
+    try std.testing.expect(std.mem.indexOf(u8, both[0].text, "deposed when the ") != null);
+    try std.testing.expectEqual(PersonageHistorySource{ .intrigue = d.record }, both[1].source);
+    try std.testing.expectError(error.OutOfMemory, personageHistoryRows(std.testing.failing_allocator, &gs, d.removed));
+}
+
+test "a contract's who's who lists its world's former rulers after the governor, each with relations and history" {
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95102 });
+    defer gs.deinit();
+    const d = try deposedWorldForTest(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var held = gs.contract_offers.items[0];
+    held.id = @enumFromInt(gs.next_contract_id);
+    gs.next_contract_id += 1;
+    held.planet_key = gs.personages.get(d.removed).?.seat_planet_key;
+    try gs.contracts.put(gs.allocator(), held.id, held);
+    const rows = try contractWhosWho(a, &gs, held.id);
+    try std.testing.expectEqual(@as(usize, 4), rows.len);
+    try std.testing.expectEqual(ContractWhoPart.world, rows[0].part);
+    try std.testing.expectEqual(ContractWhoPart.former, rows[1].part);
+    try std.testing.expectEqual(d.removed, rows[1].id.?);
+    try std.testing.expect(std.mem.startsWith(u8, rows[1].text, "former  "));
+    try std.testing.expectEqual(@as(usize, 1), rows[1].history.len);
+    try std.testing.expect(rows[1].relations.len > 0);
+    try std.testing.expectEqual(ContractWhoPart.employer, rows[2].part);
+    try std.testing.expectEqual(ContractWhoPart.enemy, rows[3].part);
+}
+
+test "an intrigue news row names no conflict and its subject, dated by its record, and a conflict row names its conflict and no personage" {
+    // Rule 32: each row carries its typed identity.
+    var gs = GameState.init(std.testing.allocator, .{ .seed = 95103 });
+    defer gs.deinit();
+    const d = try deposedWorldForTest(&gs);
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const record = gs.intrigues.get(d.record).?;
+    const rows = try newsRows(a, &gs, newswire_rows);
+    try std.testing.expectEqual(@as(usize, 1), rows.len);
+    try std.testing.expectEqual(@as(?types.ConflictId, null), rows[0].conflict);
+    try std.testing.expectEqual(@as(?types.PersonageId, record.subject), rows[0].personage);
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, "{a}·{/}") != null);
+    var buf: [10]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, (try gs.clock.dateOf(record.day)).text(&buf)) != null);
+    try std.testing.expect(std.mem.indexOf(u8, rows[0].text, record.text) != null);
+    // The Desk shows it too.
+    const view = try desk(a, &gs, desk_log_rows);
+    try std.testing.expectEqualStrings(rows[0].text, view.news[0].text);
+    // A conflict's item names its conflict.
+    _ = try @import("news.zig").heardForTest(&gs, "skye");
+    const both = try newsRows(a, &gs, newswire_rows);
+    try std.testing.expect(both[0].conflict != null);
+    try std.testing.expectEqual(@as(?types.PersonageId, null), both[0].personage);
+    // An intrigue item whose record is gone is corrupt.
+    _ = gs.intrigues.orderedRemove(d.record);
+    try std.testing.expectError(error.CorruptSave, newsRows(a, &gs, newswire_rows));
 }
 
 // ------------------------------------------------------------------ conflicts
@@ -13060,12 +13278,15 @@ test "a conflict row escapes the names it shows, and a campaign with nothing pos
 // ------------------------------------------------------------------ news
 
 const news_dom = @import("../domain/news.zig");
+const news_sim = @import("news.zig");
 
-/// One `news` row: the item it shows, the conflict it tells of, and its
-/// line.
+/// One `news` row: the item it shows, the conflict it tells of (null for a
+/// personage-only intrigue item), the personage an intrigue item tells of
+/// (its subject; null on every other kind), and its line.
 pub const NewsRow = struct {
     id: types.NewsId,
-    conflict: types.ConflictId,
+    conflict: ?types.ConflictId,
+    personage: ?types.PersonageId = null,
     text: []const u8,
 };
 
@@ -13075,9 +13296,10 @@ pub const NewsRow = struct {
 /// mark (amber notable, red major; rule 43), its text escaped (rule 41),
 /// and how far it travelled to the world
 /// it was heard on, and whether an HQ or a company heard it there. Reach was
-/// decided when the item broke (`news.newsReach`); this only formats.
-/// `CorruptSave` when an item's conflict or a world does not resolve;
-/// allocation errors propagate.
+/// decided when the item broke (`news.newsReach`); this only formats. An
+/// intrigue item is dated and placed by its record. `CorruptSave` when an
+/// item's conflict or record or a world does not resolve; allocation
+/// errors propagate.
 pub fn newsRows(alloc: Alloc, gs: *GameState, limit: usize) ![]NewsRow {
     const items = gs.news_items.values();
     var rows: std.ArrayListUnmanaged(NewsRow) = .empty;
@@ -13085,11 +13307,11 @@ pub fn newsRows(alloc: Alloc, gs: *GameState, limit: usize) ![]NewsRow {
     while (i > 0 and rows.items.len < limit) {
         i -= 1;
         const n = &items[i];
-        const c = gs.conflicts.getPtr(n.conflict) orelse return error.CorruptSave;
-        const day = news_dom.day(n, c, gs.conflict_beats.items) orelse return error.CorruptSave;
+        const told = news_sim.toldOf(gs, n) orelse return error.CorruptSave;
+        const day = news_dom.day(n, told, gs.conflict_beats.items) orelse return error.CorruptSave;
         const date = gs.clock.dateOf(day) catch return error.CorruptSave;
         var date_buf: [10]u8 = undefined;
-        const distance = news_dom.reachLy(n, c) orelse return error.CorruptSave;
+        const distance = news_dom.reachLy(n, told) orelse return error.CorruptSave;
         const from = planet_mod.find(n.reach_from_planet_key) orelse return error.CorruptSave;
         const mark: []const u8 = switch (news_dom.severity(n.kind)) {
             .routine => "{d}·{/}",
@@ -13100,7 +13322,11 @@ pub fn newsRows(alloc: Alloc, gs: *GameState, limit: usize) ![]NewsRow {
             .hq => "HQ",
             .company => "company",
         };
-        try rows.append(alloc, .{ .id = n.id, .conflict = n.conflict, .text = try std.fmt.allocPrint(alloc, "{{d}}{s}{{/}} {s} {s}  {{d}}{d} ly from {s} ({s}){{/}}", .{
+        const conflict: ?types.ConflictId, const subject: ?types.PersonageId = switch (told) {
+            .conflict => |c| .{ c.id, null },
+            .intrigue => |r| .{ null, r.subject },
+        };
+        try rows.append(alloc, .{ .id = n.id, .conflict = conflict, .personage = subject, .text = try std.fmt.allocPrint(alloc, "{{d}}{s}{{/}} {s} {s}  {{d}}{d} ly from {s} ({s}){{/}}", .{
             date.text(&date_buf),
             mark,
             try table.plain(alloc, n.text),

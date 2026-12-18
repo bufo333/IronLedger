@@ -435,9 +435,23 @@ A package has one primary invariant or subsystem outcome.
   measured time, and runs both smokes when rule 72 triggers them; the full gate (rule 72) runs on the accepted commit before
   integration and in CI; `docs/test-costs.tsv` records each test's measured
   cost class.
-- [ ] P5d.1n.2 intrigue: the intrigue event family on each 1st by
-  personage; personage-only news; the personage consequences of resolution
-  (deposition, grudges, standing). Needs P5d.1n.1.
+- [x] P5d.1n.2 intrigue: an `aggressor_won` resolution of a `deposes`
+  template deposes its defender when it is the world's active ruler, and a
+  procedural successor of the world's faction is seated under the next
+  `PersonageId` owing fealty to its leader (`personages.prepareDeposition`);
+  the losing ruler swears a grudge against the winning one; the player's own
+  contracts on the sides move the side personages' standing
+  (`personage_standing_step` 10), one `[standing]` line each; the
+  resolution sentence names the deposition. On each 1st, after
+  `threatEmerges`, `intrigue.runMonthly` draws up to `intrigues_per_month`
+  (2) intrigues from the `political_events.zon` `intrigues` list by
+  personage (`swear_grudge`, `form_alliance`, `break_alliance`,
+  `depose_vassal`, loyalty at most `intrigue_depose_loyalty_max` 25), each a
+  persisted `intrigue` record holding its rendered sentence and, under G1,
+  a `notable` personage-only `intrigue` news item; deposed personages never
+  instigate, are never targeted and hold no seat; the who's-who shows
+  former rulers, standing and history; schema v95 with a chained v71–v94 →
+  v95 migration.
 - [ ] P5d.1o competition: NPC bids fill positions (`PositionFilled`, causes
   including arrival); a fill is an NPC company's contract. Needs P5d.1f and
   R11b.

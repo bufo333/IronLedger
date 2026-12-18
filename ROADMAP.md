@@ -2067,7 +2067,15 @@ matter until something does.
     held position it moves follows with one `[opposition]` line to each
     player contract; each beat is a persisted record holding its sentence,
     and news under G1; schema v94.
-  - P5d.1n.2 intrigue.
+  - P5d.1n.2 intrigue (delivered): a deposing template's aggressor win
+    deposes the world's governor and seats a procedural successor, the
+    losing governor swears a grudge against the winner, and the player's
+    own contracts move the side personages' standing; on each 1st up to two
+    intrigues (a grudge sworn, a marriage pact, an alliance broken, a
+    governor removed by its liege) from the `political_events.zon`
+    `intrigues` list, each a persisted record holding its sentence and,
+    under G1, personage-only news; the who's-who shows former governors,
+    standing and history; schema v95.
   - P5d.1o competition: NPC bids fill positions.
   - P5d.1p political decisions in the inbox.
 - P5d.2 NPC merc-company identity: unique company names across the campaign;

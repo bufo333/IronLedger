@@ -1,9 +1,9 @@
 -- IRON LEDGER — SQLite save store schema (design document)
 --
--- Matches schema_version 94, the current store and campaign format. Schema
+-- Matches schema_version 95, the current store and campaign format. Schema
 -- 71 is the oldest supported format: a v71, v72, v73, v74, v75, v76, v77,
--- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91, v92
--- or v93 store reaches 94 on open through each migration in turn, all in
+-- v78, v79, v80, v81, v82, v83, v84, v85, v86, v87, v88, v89, v90, v91, v92,
+-- v93 or v94 store reaches 95 on open through each migration in turn, all in
 -- one transaction (Store.migrate: v71 → v72 rebuilds `personage`, v72 → v73
 -- adds `conflict`, v73 → v74 rebuilds `conflict` and `contract`, v74 → v75
 -- adds `news_item`, v75 → v76 rebuilds `merc_company` and adds
@@ -28,10 +28,14 @@
 -- `contract` want its company by its conflict's `expires_day`, v92 → v93
 -- rebuilds `conflict` with `parent_conflict`, every row's NULL, v93 → v94
 -- rebuilds `conflict` with `next_beat_day` and `news_item` with `beat`,
--- every row's NULL, and adds `conflict_beat`, empty; see each at its
--- table). Older and newer formats are refused before persistent mutation
--- under docs/engineering-contract.md rule 51; only empty stores initialize
--- schema 94.
+-- every row's NULL, and adds `conflict_beat`, empty, v94 → v95 rebuilds
+-- `personage` with `status` and `deposed_day`, every row active and never
+-- deposed, and `news_item` with a nullable `conflict_id` and
+-- `intrigue_id`, every row's NULL, and adds `personage_standing` and
+-- `intrigue`, empty, and next_intrigue_id = 1; see each at its table).
+-- Older and newer formats are refused before persistent mutation under
+-- docs/engineering-contract.md rule 51; only empty stores initialize
+-- schema 95.
 -- The executable DDL and dormant historical migration declarations live in
 -- src/persist/store.zig; this file is the readable reference for
 -- what each table and column means. Column order here is the runtime order.
@@ -132,6 +136,9 @@ CREATE TABLE campaign (
 -- the v72 → v73 migration sets it to 1 for every campaign.
 -- v75 requires next_news_id, nonzero and greater than every news item id;
 -- the v74 → v75 migration sets it to 1 for every campaign.
+-- v95 requires next_intrigue_id, nonzero and greater than every intrigue
+-- id and every news item's intrigue reference; the v94 → v95 migration sets
+-- it to 1 for every campaign.
 CREATE TABLE meta (
     cid             INTEGER NOT NULL,
     key             TEXT    NOT NULL,
@@ -1580,8 +1587,15 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_hq_cid ON merc_company_hq(cid);
 -- or for PER, a commander's campaign missing any of them, personages
 -- without a commander, a key naming no data row or a keyed row differing
 -- from it, a duplicate key, a procedural heir, family member or official,
--- and a generator version that does not match the provenance. meta
--- next_personage_id exceeds every id.
+-- and a generator version that does not match the provenance. From v95 a
+-- ruler may be deposed (decisions N1, N3, N6, N13): it keeps its row, and
+-- a procedural successor of its world's faction takes the next id on its
+-- world; the coverage counts active rulers only. The loader refuses a
+-- deposed personage that is no ruler or whose day is after today, an
+-- active one with a day, and (intrigue.validate) a deposition with no
+-- source or two: a resolved aggressor_won conflict of a deposing template
+-- whose defender it is on that day, or a depose_vassal intrigue record
+-- naming it on that day. meta next_personage_id exceeds every id.
 --
 -- Migration v71 → v72: v71 has no key or family_key column, and its role
 -- and provenance CHECKs admit only rulers, leaders and 'procedural' with
@@ -1589,6 +1603,9 @@ CREATE INDEX IF NOT EXISTS ix_merc_company_hq_cid ON merc_company_hq(cid);
 -- column as stored plus key = '' and family_key = '' into a new table that
 -- then replaces personage (create, copy, drop, rename — so personage_relation's
 -- foreign keys keep naming personage), and no data row is added.
+-- Migration v94 → v95 (`migrateV94ToV95`): the table is rebuilt the same
+-- way, every ord and id kept and both indexes recreated; no v94 personage
+-- was deposed, so every row gains status 'active' and deposed_day NULL.
 CREATE TABLE personage (
     cid              INTEGER NOT NULL,
     ord              INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- insertion order
@@ -1604,13 +1621,70 @@ CREATE TABLE personage (
     generator_version INTEGER NOT NULL CHECK (typeof(generator_version)='integer' AND generator_version IN (0,1)), -- personage_gen.version; 0 for a data row
     key              TEXT    NOT NULL CHECK (typeof(key)='text'),        -- -> personages.zon row; '' for procedural
     family_key       TEXT    NOT NULL CHECK (typeof(family_key)='text'), -- the data row's family; '' for none
+    status           TEXT    NOT NULL CHECK (typeof(status)='text' AND status IN ('active','deposed')), -- v95: personage.Status
+    deposed_day      INTEGER CHECK (deposed_day IS NULL OR (typeof(deposed_day)='integer' AND deposed_day BETWEEN 0 AND 4294967295)), -- v95: the day it was deposed
     CHECK ((provenance = 'procedural' AND key = '' AND family_key = '' AND generator_version = 1 AND role IN ('planetary_ruler','faction_leader')) OR (provenance IN ('canon','authored') AND key <> '' AND generator_version = 0)),
+    CHECK ((status = 'deposed') = (deposed_day IS NOT NULL)), -- v95: a day exactly on a deposed personage
+    CHECK (status = 'active' OR role = 'planetary_ruler'),    -- v95: only a ruler is deposed
     PRIMARY KEY (cid, id),
     UNIQUE (cid, ord),
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_personage_cid ON personage(cid);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_personage_key ON personage(cid, key) WHERE key <> '';
+
+-- personage_standing: the player's standing with each personage
+-- (docs/p5d-conflict-world-design.md §B standing_with_player; decision N5;
+-- v95), in the order first moved; absent = 0. Moved only at an offensive
+-- conflict's resolution by the player's own contracts on its sides. The
+-- loader (personages.validate) also refuses an entry on a personage the
+-- campaign does not hold.
+--
+-- Migration v94 → v95: no v94 campaign held standing with a personage; the
+-- table is created empty.
+CREATE TABLE personage_standing (
+    cid           INTEGER NOT NULL,
+    ord           INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- order first moved
+    personage_id  INTEGER NOT NULL CHECK (typeof(personage_id)='integer' AND personage_id BETWEEN 1 AND 4294967295), -- PersonageId
+    value         INTEGER NOT NULL CHECK (typeof(value)='integer' AND value BETWEEN -100 AND 100),
+    PRIMARY KEY (cid, personage_id),
+    UNIQUE (cid, ord),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, personage_id) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_personage_standing_cid ON personage_standing(cid);
+
+-- intrigue: every intrigue that happened (docs/p5d-conflict-world-design.md
+-- §K; decisions N7, N8, N10; v95), in id order, all kept: the intrigues row
+-- of data/tables/political_events.zon applied on a 1st, its subject (the
+-- {instigator}) and object (the {target}), the world it is heard from (the
+-- object's seat for depose_vassal, the subject's otherwise) and its
+-- sentence, rendered once and reloaded, never regenerated. The loader
+-- (intrigue.validate) also refuses an id at or above meta
+-- next_intrigue_id, a day after today or not on a 1st, an unknown
+-- template, a world other than its effect's, text that is not UTF-8, and a
+-- depose_vassal record whose object is not deposed on its day.
+--
+-- Migration v94 → v95: no v94 campaign held an intrigue; the table is
+-- created empty and every campaign gets next_intrigue_id = 1.
+CREATE TABLE intrigue (
+    cid           INTEGER NOT NULL,
+    ord           INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- id order
+    id            INTEGER NOT NULL CHECK (typeof(id)='integer' AND id BETWEEN 1 AND 4294967295), -- IntrigueId
+    day           INTEGER NOT NULL CHECK (typeof(day)='integer' AND day BETWEEN 0 AND 4294967295),
+    template_key  TEXT    NOT NULL CHECK (typeof(template_key)='text' AND length(template_key) > 0), -- -> political_events.zon intrigues row
+    subject       INTEGER NOT NULL CHECK (typeof(subject)='integer' AND subject BETWEEN 1 AND 4294967295), -- PersonageId
+    object        INTEGER NOT NULL CHECK (typeof(object)='integer' AND object BETWEEN 1 AND 4294967295),   -- PersonageId
+    world_key     TEXT    NOT NULL CHECK (typeof(world_key)='text' AND length(world_key) > 0), -- -> planets catalog
+    text          TEXT    NOT NULL CHECK (typeof(text)='text' AND length(text) > 0), -- plain text, rendered once
+    CHECK (subject <> object),
+    PRIMARY KEY (cid, id),
+    UNIQUE (cid, ord),
+    FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, subject) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, object) REFERENCES personage(cid, id) DEFERRABLE INITIALLY DEFERRED
+);
+CREATE INDEX IF NOT EXISTS ix_intrigue_cid ON intrigue(cid);
 
 -- personage_relation: relations between personages
 -- (docs/p5d-conflict-world-design.md §B relations, v71). kin, rival and ally
@@ -1757,14 +1831,17 @@ CREATE INDEX IF NOT EXISTS ix_conflict_beat_cid ON conflict_beat(cid);
 
 -- news_item: the political news the outfit heard (docs/p5d-conflict-world-design.md
 -- §K "News"; v75), in id (emission) order, all kept. One per discovery,
--- strike, beat (v94) and resolution of an offensive conflict within
--- news_reach_ly of an HQ or a company on the day it broke; a standing need
--- makes none. The day (a beat's from its record), distance and severity are
--- derived, never stored. The loader (news.validate) also refuses a standing
--- conflict, a beat item naming no beat record of its conflict or a beat
--- reference on another kind, a day after today, a resolution of an
--- unresolved conflict, an unknown presence world or one beyond reach of the
--- conflict's world, text that is not UTF-8, and an id at or above meta
+-- strike, beat (v94) and resolution of an offensive conflict, and per
+-- intrigue (v95; a personage-only item naming its intrigue record and no
+-- conflict), within news_reach_ly of an HQ or a company on the day it
+-- broke; a standing need makes none. The day (a beat's and an intrigue's
+-- from its record), distance and severity are derived, never stored. The
+-- loader (news.validate) also refuses a standing conflict, a beat item
+-- naming no beat record of its conflict or a beat reference on another
+-- kind, an intrigue item naming a conflict or no loaded record or a record
+-- on another kind, a day after today, a resolution of an unresolved
+-- conflict, an unknown presence world or one beyond reach of the
+-- happening's world, text that is not UTF-8, and an id at or above meta
 -- next_news_id.
 --
 -- Migration v74 → v75: v74 has no news_item table and no next_news_id. A
@@ -1776,23 +1853,32 @@ CREATE INDEX IF NOT EXISTS ix_conflict_beat_cid ON conflict_beat(cid);
 -- the index recreated) to admit kind 'beat' and its beat reference. No v93
 -- item tells of a beat: every row gains beat NULL and keeps every other
 -- column as stored.
+-- Migration v94 → v95 (`migrateV94ToV95`): the table is rebuilt the same
+-- way to admit kind 'intrigue', a NULL conflict on it and its intrigue
+-- reference. No v94 item tells of an intrigue: every row gains
+-- intrigue_id NULL and keeps every other column as stored.
 CREATE TABLE news_item (
     cid                   INTEGER NOT NULL,
     ord                   INTEGER NOT NULL CHECK (typeof(ord)='integer' AND ord >= 0), -- id order
     id                    INTEGER NOT NULL CHECK (typeof(id)='integer' AND id BETWEEN 1 AND 4294967295), -- NewsId
-    kind                  TEXT    NOT NULL CHECK (typeof(kind)='text' AND kind IN ('discovery','strike','beat','resolution')), -- news_item.NewsKind
-    conflict_id           INTEGER NOT NULL CHECK (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295), -- -> conflict.id
+    kind                  TEXT    NOT NULL CHECK (typeof(kind)='text' AND kind IN ('discovery','strike','beat','resolution','intrigue')), -- news_item.NewsKind
+    conflict_id           INTEGER CHECK (conflict_id IS NULL OR (typeof(conflict_id)='integer' AND conflict_id BETWEEN 1 AND 4294967295)), -- -> conflict.id; NULL exactly on an intrigue item (v95)
     reach_from            TEXT    NOT NULL CHECK (typeof(reach_from)='text' AND reach_from IN ('hq','company')), -- the presence that heard it
     reach_from_planet_key TEXT    NOT NULL CHECK (typeof(reach_from_planet_key)='text' AND length(reach_from_planet_key) > 0), -- -> planets catalog: that presence's world
     text                  TEXT    NOT NULL CHECK (typeof(text)='text' AND length(text) > 0), -- plain text, rendered once
     beat                  INTEGER CHECK (beat IS NULL OR (typeof(beat)='integer' AND beat BETWEEN 1 AND 4294967295)), -- v94: a beat item's conflict_beat.seq; NULL on every other kind
+    intrigue_id           INTEGER CHECK (intrigue_id IS NULL OR (typeof(intrigue_id)='integer' AND intrigue_id BETWEEN 1 AND 4294967295)), -- v95: an intrigue item's record; NULL on every other kind
     CHECK ((kind = 'beat') = (beat IS NOT NULL)),
+    CHECK ((kind = 'intrigue') = (conflict_id IS NULL)),     -- v95
+    CHECK ((kind = 'intrigue') = (intrigue_id IS NOT NULL)), -- v95
     PRIMARY KEY (cid, id),
     UNIQUE (cid, ord),
-    UNIQUE (cid, conflict_id, beat), -- one item per beat; ux_news_item_once keeps one per (conflict, kind) for every other kind
+    UNIQUE (cid, conflict_id, beat), -- one item per beat; ux_news_item_once keeps one per (conflict, kind) for every other kind; NULL conflict ids are distinct
+    UNIQUE (cid, intrigue_id),       -- v95: one item per intrigue record
     FOREIGN KEY (cid) REFERENCES campaign(id) DEFERRABLE INITIALLY DEFERRED,
     FOREIGN KEY (cid, conflict_id) REFERENCES conflict(cid, id) DEFERRABLE INITIALLY DEFERRED,
-    FOREIGN KEY (cid, conflict_id, beat) REFERENCES conflict_beat(cid, conflict_id, seq) DEFERRABLE INITIALLY DEFERRED
+    FOREIGN KEY (cid, conflict_id, beat) REFERENCES conflict_beat(cid, conflict_id, seq) DEFERRABLE INITIALLY DEFERRED,
+    FOREIGN KEY (cid, intrigue_id) REFERENCES intrigue(cid, id) DEFERRABLE INITIALLY DEFERRED
 );
 CREATE INDEX IF NOT EXISTS ix_news_item_cid ON news_item(cid);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_news_item_once ON news_item(cid, conflict_id, kind) WHERE beat IS NULL;

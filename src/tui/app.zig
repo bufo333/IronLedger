@@ -3696,6 +3696,7 @@ pub const App = struct {
                     for (seats) |seat| {
                         try rows.appendSlice(al, try screen_mod.wrap(al, seat.text, self.modalTextWidth(w)));
                         for (seat.relations) |rel| try rows.appendSlice(al, try screen_mod.wrap(al, rel.text, self.modalTextWidth(w)));
+                        for (seat.history) |h| try rows.appendSlice(al, try screen_mod.wrap(al, h.text, self.modalTextWidth(w)));
                     }
                 } else |err| switch (err) {
                     error.UnknownContract => try rows.append(al, "{d}that contract is no longer on record{/}"),

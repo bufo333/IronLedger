@@ -129,6 +129,10 @@ pub const ConflictId = enum(u32) { none = 0, _ };
 /// typed so a news reference cannot be passed where a conflict or event
 /// index is expected (rule 56).
 pub const NewsId = enum(u32) { none = 0, _ };
+/// One persisted intrigue record (docs/p5d-conflict-world-design.md §K
+/// "One event architecture"); typed so an intrigue reference cannot be
+/// passed where a news or conflict index is expected (rule 56).
+pub const IntrigueId = enum(u32) { none = 0, _ };
 pub const ArtilleryFormationId = enum(u32) { none = 0, _ };
 pub const ArtilleryOfferId = enum(u32) { none = 0, _ };
 

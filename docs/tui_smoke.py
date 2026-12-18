@@ -138,15 +138,22 @@ def advance_days(n, timeout=60.0):
     text drawn since the command. The client reads no key and draws nothing
     while it advances, so a quiet pause is not the end of one: it is done
     when the status line every finished advance writes (`day N · <date>`)
-    names a day later than the wide header's (`day N  ·  outfit`) before."""
+    names a day later than the wide header's (`day N  ·  outfit`) before.
+    An END TURN? confirmation (an urgent checklist item, such as a decision
+    that defaults tomorrow) is answered once with y, ending the turn anyway."""
     before = int(re.findall(r"day (\d+)  ·  outfit", plain())[-1])
     mark = len(out)
     send(":"); send(f"day {n}\r")
     end = time.time() + timeout
+    confirmed = False
     while True:
         since = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark:]).decode("utf-8", "replace")
         if any(int(d) > before for d in re.findall(r"day (\d+) · (?!year )", since)):
             return since
+        if not confirmed and "END TURN?" in since:
+            confirmed = True
+            send("y")
+            continue
         if time.time() >= end:
             raise AssertionError(f"day {n} from day {before} did not finish within {timeout:g}s: " + plain()[-3000:])
         drain(0.2)
@@ -630,15 +637,30 @@ if has_ops:
     send("\x1b", 0.5)                 # close intervention picker
     send("\x1b", 0.5)                 # close operations modal
     # Advance with force until the committed battle comes due and holds the
-    # turn (within the longest engagement gap), then fight it.
+    # turn (within the longest engagement gap), then fight it. A decision the
+    # first fight raised and left in the inbox holds the turn: the Desk
+    # inbox's first decision is opened and answered, and the day retried.
+    # Each try drains until the advance has drawn its end (the battle, the
+    # refusal or the status line), not for a fixed time.
     due = False
-    for _ in range(8):
+    for _ in range(12):
         mark_day = len(out)
-        send(":"); send("day 3 force\r", 2.0)
-        if "BATTLE ·" in re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark_day:]).decode("utf-8", "replace"):
+        send(":"); send("day 3 force\r")
+        end_day = time.time() + 30.0
+        while True:
+            frame = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark_day:]).decode("utf-8", "replace")
+            if "BATTLE ·" in frame or "a battle decision is waiting" in frame or re.search(r"day \d+ · (?!year )", frame) or time.time() >= end_day:
+                break
+            drain(0.2)
+        drain(1.0)
+        frame = re.sub(rb"\x1b\[[0-9;?]*[A-Za-z]", b"", out[mark_day:]).decode("utf-8", "replace")
+        if "BATTLE ·" in frame:
             due = True
             break
         send("\x1b", 0.5)
+        if "a battle decision is waiting" in frame:
+            send("1"); send("\t", 0.6)   # the INBOX pane, cursor on the first decision
+            send("\r", 1.0); send("1", 1.0)
     assert due, plain()[-3000:]
     fight_battle(False, levers=True)
     send("\x1b", 0.5)                 # close any decision modal that auto-opened

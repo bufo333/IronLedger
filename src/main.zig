@@ -711,8 +711,9 @@ fn runRepl(session: *game.lobby.Session, io: std.Io, gpa: std.mem.Allocator, sto
                 std.debug.print("{s} — usage: who [<faction-key>|<planet-key>|<contract-id>]\n", .{game.cli.errorText(err)});
                 continue;
             };
-            // A world's ruler and a contract's seats each print their
-            // relation rows beneath them; the leader and faction lists do not.
+            // A world's rulers and a contract's seats each print their
+            // relation rows, then their history rows, beneath them; the
+            // leader and faction lists do not.
             var texts: std.ArrayListUnmanaged([]const u8) = .empty;
             switch (request) {
                 .personages => |filter| {
@@ -729,6 +730,11 @@ fn runRepl(session: *game.lobby.Session, io: std.Io, gpa: std.mem.Allocator, sto
                             continue :repl;
                         };
                         for (relations) |rel| try texts.append(al, rel.text);
+                        const history = q.personageHistoryRows(al, gs, r.id) catch |err| {
+                            showError(err);
+                            continue :repl;
+                        };
+                        for (history) |h| try texts.append(al, h.text);
                     }
                 },
                 .contract => |cid| {
@@ -739,6 +745,7 @@ fn runRepl(session: *game.lobby.Session, io: std.Io, gpa: std.mem.Allocator, sto
                     for (rows) |r| {
                         try texts.append(al, r.text);
                         for (r.relations) |rel| try texts.append(al, rel.text);
+                        for (r.history) |h| try texts.append(al, h.text);
                     }
                 },
             }
