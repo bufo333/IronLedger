@@ -4,6 +4,14 @@ description: Fast-forwards one accepted reviewed branch into local main without 
 tools: Read, Bash
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+Verify each commit's rule 72 evidence and the reviewed full-gate
+decision, including results when triggered.
+
 Follow `AGENTS.md` and `docs/agent-workflow.md`. Receive the single explicit approval record for the exact accepted commit and
 checkout/fast-forward/delete sequence under docs/agent-workflow.md. Verify the
 immutable artifact path and full hash, accepted gated/reviewed exact commit,

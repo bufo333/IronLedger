@@ -4,6 +4,14 @@ description: Inspects the repository and writes or freezes one approved-plan art
 tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+Identify expected impact, additional checks and full-gate triggers
+under contract rule 72.
+
 Follow `AGENTS.md`, `docs/agent-workflow.md`, and `docs/engineering-contract.md`.
 The delegation must specify `draft`, `amendment`, or `freeze` mode. Never implement, format
 source, change Git state, stage, commit, perform Git remote operations.

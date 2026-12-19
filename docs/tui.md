@@ -975,11 +975,11 @@ not rules:
 
 ## Smoke tests
 
-`python3 docs/tui_smoke.py zig-out/bin/game /tmp/smoke.db` drives the
+`python3 docs/tui_smoke.py zig-out/bin/game` drives the
 binary through a pty (create player → wizard → begin → every screen → end
 turn → `:day 3` → save & return), asserts on landmarks, and runs a second
 pass at 80 × 24 with `--ascii`. The REPL has its own:
-`docs/repl_smoke.sh zig-out/bin/game /tmp/repl.db`. The commit gate
-(`docs/scoped-gate.py`) runs both after any change under `src/tui/`,
-`cli.zig`, `queries.zig` or `src/main.zig`, or a build-wide change; the full
-gate always runs both.
+`docs/repl_smoke.sh zig-out/bin/game`. Both use private temporary stores.
+The commit gate selects smokes by impact under
+[rule 72](engineering-contract.md#72-the-gate-is-complete). The full gate
+always runs both.

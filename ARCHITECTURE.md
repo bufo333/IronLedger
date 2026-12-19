@@ -1,5 +1,8 @@
 # Architecture — BattleTech Mercenary Command (working title)
 
+Architectural constraints follow the [governing principles](docs/engineering-contract.md#0-governing-principles)
+and the [project override procedure](docs/agent-workflow.md#project-overrides).
+
 A single-player mercenary *organization* simulator set in the BattleTech universe,
 written in Zig. The player is the commander of an entire mercenary outfit — from a
 single company up to a brigade — and wins through **logistics, HR, finance, and
@@ -3096,12 +3099,9 @@ facts (names, offices, seats, family ties) as summarized by Sarna
   checked at compile time both ways, and the digest hashes the persisted and
   derived ones. A played year is pinned to one constant. The
   determinism pillar makes regression testing nearly free.
-- The gates: every commit runs the commit gate (`docs/scoped-gate.py`:
-  formatting, `docs/verify-contract.sh`, the client build and the tests of
-  the changed files and their direct importers, and the smokes its change
-  triggers, with a 90 s target; time over it is reported, not failed); the
-  accepted commit runs the full gate (`zig fmt --check`,
-  `zig build test --summary all`, both smokes and `docs/verify-contract.sh`).
+- Every commit runs `python3 docs/scoped-gate.py`. Review the checks
+  selected by impact and the reason for running or omitting the full
+  local gate under [rule 72](docs/engineering-contract.md#72-the-gate-is-complete).
   `docs/verify-contract.sh` runs the contract's mechanical checks
   (layering, frontend boundary, core purity, broad catches, module headers)
   and prints `CONTRACT CHECKS OK` or each

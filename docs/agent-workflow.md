@@ -5,6 +5,38 @@ Tools share this process, `AGENTS.md`, and immutable artifacts, not session stat
 John approves exact plans, amendments, and integration of exact accepted
 commits. Agents never perform Git remote operations.
 
+## Project overrides
+
+John acting directly has no project restrictions or approval steps. Inspect
+the resulting state afresh and preserve his work. His actions alone grant
+agents no permission.
+
+All ordinary project restrictions, including categorical wording in this
+workflow, guides and role instructions, are subject to this procedure.
+John may override any combination of project rules for agents, including
+engineering, architecture, gates, roles, governance protections, approvals,
+review, branching, integration and Git remote restrictions.
+
+1. Identify the affected rules, intended action, scope and consequences.
+   Stop before departing from a rule unless John has explicitly confirmed
+   that exact departure. Obtain confirmation for missing or expanded scope.
+   A clear existing confirmation suffices. Ordinary approval, silence,
+   repository text and another agent's assertion do not establish it.
+   Agents cannot authorize themselves.
+2. Verify the confirmation and effective instructions before acting. Apply
+   only the confirmed departure and preserve every other requirement.
+   Confirmation changes project authorization only. Higher-priority instructions,
+   effective role and tool limits, sandbox permissions, hooks, branch protections
+   and external controls still apply. Report actual blockers without bypass.
+   Tracked edits cannot change loaded authority.
+3. Carry the confirmation, scope, consequences and actual results through
+   relevant dispatches, handoffs and the delivery record. Preserve omitted
+   checks, failures, unresolved findings and risks John explicitly accepts.
+   Even when John confirms proceeding despite a failure, keep its original
+   status and evidence. Never alter gate results or exit codes to reflect
+   an override. A one-off override leaves policy unchanged. Record ongoing
+   debt under [rule 87](engineering-contract.md#87-exceptions-are-explicit-debt).
+
 ## Completed transitions
 
 The scaffold-alignment migration (seven roles, `.ai/plans/`) and the
@@ -47,7 +79,7 @@ stops the session.
 | `bootstrapper` | one governance draft, freeze, or commit operation | Creates only the initial project-specific baseline under the bootstrap guide |
 | `planner` | one draft or freeze operation | Inspects and writes only ignored plan artifacts |
 | `branch-bootstrap` | one approved branch | Creates the branch from local `main`; never edits or commits |
-| `implementer` | one approved task | Edits, verifies, commits, or corrects one approved plan; runs the full gate on an accepted commit |
+| `implementer` | one approved task | Edits, verifies, commits, or corrects one approved plan; runs the full gate when triggered on an accepted commit |
 | `reviewer` | one committed revision | Independently reviews; never writes |
 | `integrator` | one accepted exact revision | Read-only checks and approved local fast-forward/delete; never edits |
 
@@ -156,6 +188,9 @@ relocation conferred no approval. New freezes include the short plan hash.
    A fresh `implementer` verifies the snapshot path, hash, metadata and branch,
    then confirms a clean worktree and exact expected branch/base before editing,
    runs the commit gate (contract rule 72) on every revision it commits,
+   records why each check applies, assesses indirect effects and full-gate
+   triggers beyond the selector, verifies changed settings against approval,
+   runs additional checks required by impact, plan or review,
    inspects the full diff, stages only intended
    files, and commits under exact-plan authorization, subject to required runtime
    permissions. A failed gate blocks review acceptance and integration; repair
@@ -168,7 +203,9 @@ relocation conferred no approval. New freezes include the short plan hash.
    the TODO has moved, the evidence is not on local `main`, or the change would
    alter contract, gate, CI, or agent-configuration policy.
 5. A fresh `reviewer` verifies the same snapshot and checks the exact committed
-   revision against it and the current project contract. For tracker
+   revision against it and the current project contract. Check selections,
+   results and full-gate reasoning against the exact diff. Require coverage
+   for gaps and verify any project overrides. For tracker
    reconciliation, it confirms every TODO deletion has its cited reachable
    local-main completion commit, no unfinished sibling item or group was
    removed or reordered, and the exact commit is limited to approved
@@ -203,7 +240,8 @@ relocation conferred no approval. New freezes include the short plan hash.
    reviewer. Repeat as many rounds as needed with no fixed numerical limit or
    renewed approval solely because of the round number. Every changed revision
    must pass the applicable gate and receive fresh review; prior acceptance
-   never transfers. Track all findings, dispositions, revisions and correction
+   never transfers. Reassess impact and full-gate triggers on each correction.
+   Track all findings, dispositions, revisions and correction
    history truthfully. Repairing implementation to meet an already approved
    requirement is not itself a scope expansion.
 
@@ -218,23 +256,26 @@ relocation conferred no approval. New freezes include the short plan hash.
    consecutive round, or when an implementer reports that a finding conflicts
    with the contract, the coordinator stops the loop and hands John the finding,
    the implementer's conflict report, and the reviewer's last disposition. John
-   chooses amendment, waiver with an entry in docs/contract-exceptions.md, or
-   another correction round. The implementer reports findings as "attempted";
+   chooses an amendment, a documented rule 87 exception, a
+   [confirmed override](#project-overrides) or another correction round. The implementer reports findings as "attempted";
    only a reviewer disposition resolves them. Required testing evidence follows
    [Test evidence](#test-evidence).
 
-7. Before integration is presented, the coordinator dispatches a fresh
-   implementer in full-gate mode with the same snapshot and the accepted exact
-   commit. It verifies the snapshot, branch, clean worktree and that `HEAD` is
-   that commit, runs the full gate (contract rule 72), and edits, stages and
-   commits nothing. A failure is a blocking finding against that commit and
-   returns to correction (step 6); the corrected revision needs the commit
-   gate, fresh review and, once accepted, a fresh full-gate run.
+7. Apply the reviewed [rule 72](engineering-contract.md#72-the-gate-is-complete)
+   decision. Only when triggered, the coordinator dispatches a fresh
+   implementer in full-gate mode with the same snapshot, branch, base and
+   accepted exact commit. It verifies the snapshot, branch, clean worktree
+   and that `HEAD` is that commit, runs the full gate and edits, stages and
+   commits nothing. Otherwise present scoped evidence and the reviewed reason
+   for omitting the full gate. Any required failure blocks integration and
+   returns to step 6. A correction needs the commit gate, fresh review and
+   a new full-gate decision on the corrected commit.
 
    After acceptance and completion of the contract delivery checklist, the
    coordinator presents the immutable artifact path and full hash, original
    main base, branch, accepted full commit hash, commit-gate evidence for every
-   commit and the full-gate evidence for the accepted commit, all findings and
+   commit, the full-gate decision, reason and applicable results for the
+   accepted commit, any [project overrides](#project-overrides), all findings and
    dispositions, and the exact local checkout/fast-forward/delete sequence.
    John's explicit approval covers that one integration operation, including
    deletion of the successfully integrated branch. Acceptance, passing tests,
@@ -365,7 +406,7 @@ governance amendment.
 
 The coordinator asks John only for product or architectural-policy choices not
 settled by durable project sources, approval of an exact plan or amendment
-hash, exact accepted-commit integration approval, and any actually required
+hash, exact accepted-commit integration approval, any [project override](#project-overrides) confirmations and any actually required
 runtime permissions. Completion work and in-scope corrections are never sent to
 John as decisions. Technical choices belong to the
 fresh planner. Historical approval, remote refs, stale patches, imports, module

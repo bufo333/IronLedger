@@ -6,8 +6,9 @@ the paths the change touches, runs that whole scope, and reports its measured
 wall time against a 90-second target. Time over the target is reported and
 never fails the gate, stops a child or skips a test. The full gate (rule 72:
 `zig build test --summary all`, both smokes, formatting and the contract
-script) runs on the accepted commit, in CI and on demand; tests outside a
-commit's scope run there.
+script) runs in CI and locally on request, for releases or for concrete
+suite-wide risk that cannot be bounded. Review indirect effects and the
+reported decision before integration.
 
 Changed paths: B = `git merge-base HEAD main` (local `main`); the paths of
 `git diff --name-only --no-renames B` (committed, staged and unstaged) plus
@@ -16,12 +17,15 @@ exists is deleted.
 
 Classification of a changed path:
 
-  Global        build.zig, build.zig.zon, docs/scoped-gate.py, a deleted path
+  Selector      docs/scoped-gate.py runs --self-test once.
+  Agent TOML    Parse changed .codex/*.toml and nested TOML (Python 3.11+).
+                Verify intended settings against the approved change in review.
+                Both agent TOML and the selector also seed any Zig readers.
+  Global        build.zig, build.zig.zon, a deleted path
                 under src/ or data/, and any other path under src/ or data/
-                not mapped below. Selects no named test (no changed source
-                file names a scope; the full gate runs them): both roots are
-                built with only their discovery tests, so each root's
-                anonymous and discovery tests run. Runs both smokes.
+                not mapped below. Requires explicit impact assessment.
+                Adds both roots' anonymous and discovery tests and both
+                smokes. No named selection alone can establish coverage.
   Barrel        src/root.zig (game) and src/main.zig (client). Seed: itself,
                 with no importer: it runs only its own tests, its root's
                 anonymous and discovery tests, and builds no other root.
@@ -55,7 +59,7 @@ each seed file (distance 0) and, for a Source seed only, in each file whose
 source holds an @import resolving to the seed's path (distance 1). There is
 no further hop. `@import("game")` is not an import edge, and src/root.zig and
 src/main.zig are barrels, never counted as importers. A test of any other
-file is not in scope; the full gate on the accepted commit and CI run it.
+file runs in the full gate unless selected for another reason.
 A root whose scope is empty gets no filter and no test artifact: it is
 neither built nor run (a game-only change builds no client test artifact;
 the install still compiles zig-out/bin/game). Each file in scope gets one
@@ -67,10 +71,11 @@ line. The estimate sums each test's class ceiling (50 ms, 250 ms or 1 s); a
 test with no recorded class, or the `slow` class, counts 1 s, so the
 estimate is a lower bound when slow tests are selected.
 
-Smokes: both run, concurrently, after the build when a changed path is under
-src/tui/, is src/sim/cli.zig, src/sim/queries.zig or src/main.zig, or is
-Global; a changed smoke script runs that smoke. Their stores live in a fresh
-temporary directory removed on exit.
+Smokes run after installation, concurrently if both apply, with private
+temporary stores. Mapped inputs under src/tui/ run the TUI smoke. Mapped
+inputs under src/repl/ or at src/repl.zig run the REPL smoke. Each changed
+smoke script runs its own smoke. Shared src/main.zig, src/sim/cli.zig,
+src/sim/queries.zig and src/sim/commands.zig and Global paths trigger both.
 
 Discovery: a filtered test build finds a file's tests only when it analyses
 the file. src/root.zig exports most game files (analysed through its
@@ -93,9 +98,7 @@ Flags:
   --dry-run          print the classification and selection; run nothing.
                      Its output is marked NOT GATE EVIDENCE.
   --changed PATH...  use these paths instead of the derived change set and
-                     run the gate on them. Its output is marked SCENARIO RUN:
-                     acceptance evidence for a named change, never a commit's
-                     gate evidence.
+                     run checks on them. SCENARIO RUN is not commit evidence.
   --self-test        run this script's own checks
   --measure          regenerate docs/test-costs.tsv: run the full test suite
                      with --test-timeout 50ms, 250ms and 1s and record the
@@ -125,12 +128,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 TARGET_S = 90
 COSTS_PATH = "docs/test-costs.tsv"
-GLOBAL_PATHS = ("build.zig", "build.zig.zon", "docs/scoped-gate.py")
+SELECTOR = "docs/scoped-gate.py"
+GLOBAL_PATHS = ("build.zig", "build.zig.zon")
 # The two barrels and the root each belongs to. A barrel is never counted as
 # an importer, and a changed barrel runs only its own tests.
 BARRELS = {"src/root.zig": "game", "src/main.zig": "client"}
 SMOKE_SCRIPTS = {"docs/tui_smoke.py": "tui", "docs/repl_smoke.sh": "repl"}
-SMOKE_TRIGGER_FILES = ("src/sim/cli.zig", "src/sim/queries.zig", "src/main.zig")
+SMOKE_TRIGGER_FILES = ("src/sim/cli.zig", "src/sim/commands.zig", "src/sim/queries.zig", "src/main.zig")
 ROOTS = ("game", "client")
 # The file holding each root's anonymous `test { ... }` block, which a test
 # filter never excludes.
@@ -319,14 +323,25 @@ def classify(path, repo):
         return Classified(path, "global", "build-wide", (), ("repl", "tui"))
     if path in SMOKE_SCRIPTS:
         return Classified(path, "smoke", "smoke script", (), (SMOKE_SCRIPTS[path],))
-    if not (path.startswith("src/") or path.startswith("data/")):
-        readers = repo.readers_of(path)
+    if not path.startswith(("src/", "data/")):
+        readers = tuple(sorted(set(repo.readers_of(path)) | repo.embedders.get(path, set())))
+        if path == SELECTOR:
+            return Classified(path, "selector", "run --self-test", readers, ())
+        if path.startswith(".codex/") and path.endswith(".toml"):
+            detail = "parse agent TOML" if repo.exists(path) else "deleted agent TOML, verify removal"
+            return Classified(path, "config", detail, readers, ())
         if readers:
             return Classified(path, "test-read", "", readers, ())
         return Classified(path, "none", "no build effect", (), ())
     if not repo.exists(path):
         return Classified(path, "global", "deleted", (), ("repl", "tui"))
-    smokes = ("repl", "tui") if path.startswith("src/tui/") or path in SMOKE_TRIGGER_FILES else ()
+    smokes = ()
+    if path in SMOKE_TRIGGER_FILES:
+        smokes = ("repl", "tui")
+    elif path.startswith("src/tui/"):
+        smokes = ("tui",)
+    elif path == "src/repl.zig" or path.startswith("src/repl/"):
+        smokes = ("repl",)
     if path in BARRELS:
         return Classified(path, "barrel", BARRELS[path], (path,), smokes)
     if path.startswith("src/") and path.endswith(".zig"):
@@ -376,8 +391,7 @@ def plan_run(changed, repo, costs):
     """Classify the change and select the scope; pure, so a dry run and a
     real run on the same tree select byte-identical scopes."""
     classified = [classify(p, repo) for p in sorted(set(changed))]
-    build = any(c.kind in ("source", "barrel", "embedded", "data", "test-read", "global", "smoke")
-                for c in classified)
+    build = any(c.seeds or c.smokes or c.kind == "data" for c in classified)
     if build:
         gaps = repo.discovery_gaps()
         if gaps:
@@ -547,11 +561,22 @@ def print_plan(plan, repo, costs, out):
         seeds = f" seeds: {', '.join(c.seeds)}" if c.seeds else ""
         smokes = f" smokes: {', '.join(c.smokes)}" if c.smokes else ""
         print(f"  {c.kind}{detail}: {c.path}{seeds}{smokes}", file=out)
-    print(f"code build: {'yes' if plan.build else 'no'}", file=out)
+    print("every commit: zig fmt --check build.zig src and ./docs/verify-contract.sh", file=out)
+    print("code build: " + ("install client and run data tests for inputs or smokes above"
+                            if plan.build else "no build inputs, readers or smokes"), file=out)
     print(f"smokes: {', '.join(plan.smokes) if plan.smokes else 'none'}", file=out)
     scope = "the seed files' tests and, for a source seed, its direct importers' (barrels excluded)"
     if plan.is_global:
-        scope += "; a build-wide change adds no named test (the full gate runs them)"
+        scope += " plus discovery and anonymous tests in both roots"
+        reasons = ", ".join(f"{c.path} ({c.detail})" for c in plan.classified if c.kind == "global")
+        print(f"full local gate: assess {reasons}. Required if suite-wide risk cannot be bounded.", file=out)
+    else:
+        print("full local gate: not triggered by paths (no build-wide change or deleted or unmapped game input).",
+              file=out)
+    if not plan.selected:
+        print("No named tests selected. Verify coverage separately before acceptance.", file=out)
+    print("Review indirect effects and coverage gaps. Requests, releases and unbounded suite-wide risk "
+          "require the full local gate.", file=out)
     print(f"scope: {scope}", file=out)
     artifacts = [r for r in ROOTS if any(fr == r for fr, _ in plan.filters)]
     print("test artifacts: " + (", ".join(SCOPED_STEP[r] for r in artifacts) or "none")
@@ -579,6 +604,28 @@ def print_plan(plan, repo, costs, out):
           + (", ".join(f"{r} {plan.expected[r]}" for r in ROOTS if r in plan.expected) or "none"), file=out)
     for root, flt in plan.filters:
         print(f"  {root}\t{flt}", file=out)
+
+
+def check_gate_inputs(plan, repo_root, runner, out):
+    for c in plan.classified:
+        if c.kind == "config":
+            path = os.path.join(repo_root, c.path)
+            if not os.path.lexists(path):
+                continue
+            try:
+                import tomllib
+                with open(path, "rb") as f:
+                    tomllib.load(f)
+            except ImportError as e:
+                raise GateError(f"{c.path}: parsing agent TOML requires Python 3.11+") from e
+            except (OSError, ValueError) as e:
+                raise GateError(f"{c.path}: {e}") from e
+            print(f"parsed {c.path}. Verify settings against approval.", file=out)
+        elif c.kind == "selector":
+            [(code, output)] = runner([[sys.executable, SELECTOR, "--self-test"]], False)
+            out.write(output)
+            if code != 0:
+                raise GateError(f"{SELECTOR} --self-test")
 
 
 def gate(args, runner=run_commands, clock=time.monotonic, out=sys.stdout, repo_root=REPO):
@@ -622,8 +669,9 @@ def gate(args, runner=run_commands, clock=time.monotonic, out=sys.stdout, repo_r
         if vc_code != 0:
             raise GateError("./docs/verify-contract.sh")
 
-        tmp = tempfile.mkdtemp(prefix="scoped-gate-")
+        check_gate_inputs(plan, repo_root, runner, out)
         if plan.build:
+            tmp = tempfile.mkdtemp(prefix="scoped-gate-")
             scope_path = os.path.join(tmp, "scope.txt")
             with open(scope_path, "w", encoding="utf-8") as f:
                 f.write("# docs/scoped-gate.py scope file\n")
@@ -727,6 +775,84 @@ def measure(out=sys.stdout, runner=run_commands, repo_root=REPO):
 
 # --- Self-test ------------------------------------------------------------
 
+def check_impact(check, root):
+    """Exercise the default gate with a fixture worktree and recorded commands."""
+    selector = "docs/scoped-gate.py"
+    config = ".codex/config.toml"
+    fixed = ["fmt", "./docs/verify-contract.sh"]
+    both = ["docs/repl_smoke.sh", "docs/tui_smoke.py"]
+
+    def run(paths, expected=None, fail=None, dry=False):
+        calls = []
+
+        def fake(cmds, stream):
+            results = []
+            for cmd in cmds:
+                if cmd[0] == "git":
+                    response = {"merge-base": "base\n", "diff": "\0".join(paths) + "\0", "ls-files": ""}
+                    results.append((0, response[cmd[1]]))
+                    continue
+                name = cmd[1] if len(cmd) > 1 else cmd[0]
+                calls.append(name)
+                output = ""
+                if name == "build":
+                    output = "Build Summary:\n"
+                    for artifact, count in (expected or {}).items():
+                        output += f"+- run test scoped-{artifact} {count} pass ({count} total)\n"
+                if name == selector:
+                    check(cmd == [sys.executable, selector, "--self-test"], "selector runs only its self-test")
+                results.append((1 if name == fail else 0, output))
+            return results
+
+        out = io.StringIO()
+        status = gate(argparse.Namespace(dry_run=dry, changed=None), runner=fake, out=out, repo_root=root)
+        return status, calls, out.getvalue()
+
+    status, calls, report = run([selector], {"game": 2, "client": 2})
+    check(status == 0 and calls == fixed + [selector], f"selector alone runs fixed checks and one self-test: {calls}")
+    check("full local gate: not triggered" in report and "no build-wide change" in report
+          and "Verify coverage separately" in report,
+          "selector alone has a bounded decision")
+    cases = [
+        ([config], {}, [], "parse agent TOML"),
+        (["TODO.md"], {}, [], "no build effect"),
+        (["docs/tui.md"], {"client": 3}, ["build"], "src/tui/app.zig"),
+        ([selector, config, "src/b.zig"], {"game": 5}, [selector, "build"], "c1"),
+        (["src/tui/app.zig"], {"client": 4}, ["build", both[1]], "v1"),
+        (["src/repl.zig"], {}, ["build", both[0]], "repl"),
+        ([both[0]], {}, ["build", both[0]], "smoke script"),
+        ([both[1]], {}, ["build", both[1]], "smoke script"),
+        ([both[0], "src/tui/app.zig"], {"client": 4}, ["build", *both], "v1"),
+    ]
+    for paths, counts, extra, reason in cases:
+        status, calls, report = run(paths, counts)
+        check(status == 0 and calls == fixed + extra and reason in report,
+              f"checks for {paths}: {calls}, expected {fixed + extra} and {reason}")
+        if config in paths:
+            check(f"parsed {config}" in report, f"agent settings parsed for {paths}")
+
+    for path, counts in [("src/main.zig", {"client": 3}), ("src/sim/queries.zig", {"game": 3}),
+                         ("src/sim/commands.zig", {}), ("src/sim/cli.zig", {})]:
+        status, calls, report = run([path], counts)
+        check(status == 0 and calls == fixed + ["build", *both] and "global" not in report,
+              f"shared source triggers both smokes: {path}")
+    for path, reason in [("build.zig", "build-wide"), ("data/music/x.ogg", "unmapped"), ("src/gone.zig", "deleted")]:
+        status, calls, report = run([path], {"game": 2, "client": 2})
+        check(status == 0 and calls == fixed + ["build", *both]
+              and "full local gate: assess" in report and f"{path} ({reason})" in report,
+              f"explicit full-gate assessment for {path}")
+    for failure in (selector, "build", *both):
+        status, calls, report = run([selector, *both], fail=failure)
+        check(status == 1 and "SCOPED GATE FAILED" in report and failure in calls,
+              f"failure propagates from {failure}")
+    with open(os.path.join(root, config), "w", encoding="utf-8") as f:
+        f.write("invalid =")
+    status, calls, report = run([config])
+    check(status == 1 and config in report and "SCOPED GATE FAILED" in report, "invalid agent TOML fails")
+    status, calls, report = run([config, selector, *both], dry=True)
+    check(status == 0 and not calls and "NOT GATE EVIDENCE" in report, "dry run executes no checks")
+
+
 def self_test(out=sys.stdout):
     checks = 0
 
@@ -817,6 +943,16 @@ def self_test(out=sys.stdout):
     dist = distances([classify("data/tables/tuning.zon", repo)], repo.importers)
     check(dist == {"src/a.zig": 0}, f"a data seed adds no importer hop: {dist}")
 
+    with tempfile.TemporaryDirectory() as root:
+        fixture = {**texts, "build.zig": build_zig, ".codex/config.toml": 'name = "fixture"',
+                   "src/sim/cli.zig": "", "src/sim/commands.zig": "", "src/repl.zig": "", "data/music/x.ogg": ""}
+        for path, content in fixture.items():
+            full = os.path.join(root, path)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(content)
+        check_impact(check, root)
+
     # Every classification row.
     def cls(path):
         return classify(path, repo)
@@ -825,15 +961,14 @@ def self_test(out=sys.stdout):
     check(cls(".github/workflows/ci.yml").kind == "none", "CI workflow has no build effect")
     check(cls("src/domain/award.zig")[1:] == ("source", "", ("src/domain/award.zig",), ()), "plain source")
     check(cls("src/sim/queries.zig").smokes == ("repl", "tui"), "queries.zig triggers smokes")
-    check(cls("src/tui/app.zig")[1:] == ("source", "", ("src/tui/app.zig",), ("repl", "tui")), "tui source")
+    check(cls("src/tui/app.zig")[1:] == ("source", "", ("src/tui/app.zig",), ("tui",)), "tui source")
     check(cls("data/tables/tuning.zon")[1:] == ("data", "tuning_zon", ("src/a.zig",), ()), "data table")
     check(cls("data/logos/a.png")[1:] == ("data", "logos_zon", ("src/e.zig",), ()), "logo")
     check(cls("src/tui/testdata/rgb4x3.png")[1:3] == (
         "embedded", "") and cls("src/tui/testdata/rgb4x3.png").seeds == (
         "src/tui/emblem.zig", "src/tui/png.zig", "src/tui/screen.zig"), "embedded file")
     check(cls("build.zig")[1:] == ("global", "build-wide", (), ("repl", "tui")), "build.zig is global")
-    for p in ("build.zig.zon", "docs/scoped-gate.py"):
-        check(cls(p).kind == "global", f"{p} is global")
+    check(cls("build.zig.zon").kind == "global", "build.zig.zon is global")
     check(cls(COSTS_PATH).kind == "none", "the cost table has no build effect")
     check(cls("src/root.zig")[1:] == ("barrel", "game", ("src/root.zig",), ()), "src/root.zig is a barrel")
     check(cls("src/main.zig")[1:] == ("barrel", "client", ("src/main.zig",), ("repl", "tui")),
@@ -861,7 +996,7 @@ def self_test(out=sys.stdout):
           f"a file with data: tests is filtered per test; root.zig and app (via game) are not importers: {p.filters}")
     check(all(not t.name.startswith("data: ") for _, t in p.selected), "data: tests are never selected")
     p = plan_run(["src/tui/app.zig"], repo, {})
-    check([(d, t.name) for d, t in p.selected] == [(0, "t1"), (1, "v1")] and p.smokes == ("repl", "tui")
+    check([(d, t.name) for d, t in p.selected] == [(0, "t1"), (1, "v1")] and p.smokes == ("tui",)
           and "game" not in p.expected, f"a client file: its tests and its direct client importers': {p.selected}")
     p = plan_run(["data/tables/tuning.zon"], repo, {})
     check([t.name for _, t in p.selected] == ["a1"], "a data change runs its importers' own tests only")
@@ -983,7 +1118,7 @@ def main(argv=None):
         prog="python3 docs/scoped-gate.py",
         description=__doc__.split("\n\n")[0] + " See the module docstring for the full rules.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__[__doc__.index("Classification"):])
+        epilog=__doc__.split("\n\n", 1)[1])
     parser.add_argument("--dry-run", action="store_true", help="print the classification and selection; run nothing")
     parser.add_argument("--changed", nargs="+", metavar="PATH", help="use these paths instead of the derived change set")
     parser.add_argument("--self-test", action="store_true", help="run this script's own checks")

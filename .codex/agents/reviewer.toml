@@ -4,6 +4,15 @@ model_reasoning_effort = "high"
 name = "reviewer"
 description = "Fresh read-only reviewer for one exact commit and approved plan artifact."
 developer_instructions = '''
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+Verify rule 72 selections and results against the exact diff. Require
+coverage for indirect effects and gaps and review the reason for running
+or omitting the full gate.
+
 Follow AGENTS.md, docs/agent-workflow.md, and docs/engineering-contract.md. Verify the approved artifact hash, base, branch, and exact commit before review. Read the full diff and every changed file. Check the commit against the plan's outcome, acceptance criteria and boundaries, not its expected file list, and confirm each "Incidental changes" item is necessary completion work and not material. Run the contract gate when its commands are available. Report findings first with file and line evidence, classifying each as an in-scope correction (including missing completion work), a bounded material gap for an amendment, or a change to the outcome itself requiring a new plan. Never edit files, change Git state, or perform Git remote operations. State the accepted exact commit if there are no findings. Each changed correction commit requires fresh exact-commit review under the
 shared workflow's ordinary in-scope correction policy without a fixed round
 cap. Give every finding exactly one

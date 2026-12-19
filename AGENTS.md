@@ -6,6 +6,12 @@
 `docs/engineering-contract.md`; `docs/agent-workflow.md` owns role boundaries and
 local delivery. `CLAUDE.md` is the Claude entry point to this shared guide.
 
+John may act directly without project restrictions. Preserve his work.
+For any departure from project rules, agents must follow the
+[project override procedure](docs/agent-workflow.md#project-overrides).
+Verify John's explicit confirmation and its scope, retain actual results
+and honor effective permissions. Ordinary approval alone grants no override.
+
 The seven-role workflow and `.ai/plans/` are active; the scaffold-alignment
 migration is integrated.
 
@@ -74,8 +80,8 @@ contract already requires is completion work.
 ## Commands
 
 - `python3 docs/scoped-gate.py` — the commit gate (contract rule 72):
-  derives its scope from the changed files and their direct importers, runs
-  every test in it; prints `SCOPED GATE OK in <n> s (target 90 s)`, noting a
+  explains checks selected by impact and the full-gate decision, runs
+  every selected test and prints `SCOPED GATE OK in <n> s (target 90 s)`, noting a
   run over target without failing
 - `python3 docs/scoped-gate.py --measure` — re-measures each test's cost
   class into `docs/test-costs.tsv` (informational: ordering and the printed
@@ -83,7 +89,7 @@ contract already requires is completion work.
 - `zig build test-scoped -Dtest-scope=<file>` — the client build plus only
   the tests a scope file names (the commit gate writes it)
 - `zig build test --summary all` — run all tests; part of the full gate
-  (contract rule 72), run on the accepted commit, in CI and on demand; it also
+  (contract rule 72), run when triggered on the accepted commit, in CI and on demand; it also
   builds and installs `zig-out/bin/game`, so a green run means the client
   compiles and the binary is current
 - `zig build -Ddata=<dir>` — build with a mod directory overlaying any
@@ -119,7 +125,7 @@ The loop, every time:
 git checkout main
 # A fresh branch-bootstrap runs the exact plan-authorized creation command.
 git checkout -b <area>/<short-name>         # tui/after-action, docs/git-workflow
-# …work; the commit gate (contract rule 72) is green on every commit; the full gate on the accepted commit…
+# …work; the commit gate (contract rule 72) is green on every commit; the full gate when triggered on the accepted commit…
 # commit, then obtain a fresh read-only review of the exact commit
 git checkout main && git merge --ff-only <branch>
 git branch -d <branch>

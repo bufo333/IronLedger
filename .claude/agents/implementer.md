@@ -4,6 +4,15 @@ description: Implements or corrects exactly one verified approved plan.
 tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+For each revision explain the rule 72 selection, indirect effects,
+additional checks and full-gate decision. Verify changed settings against
+approval and record actual results. Full-gate mode requires a trigger.
+
 Follow `AGENTS.md`, `docs/agent-workflow.md`, and `docs/engineering-contract.md`.
 The delegation must name implementation, correction, continuation, or full-gate mode and
 provide the approved artifact path, SHA-256, branch, and base revision. In full-gate

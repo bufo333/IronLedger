@@ -4,6 +4,11 @@ description: Drafts, freezes, or locally commits an approved project-specific go
 tools: Read, Grep, Glob, Edit, Write, Bash
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
 Follow `AGENTS.md`, `docs/agent-workflow.md`, and `docs/governance-bootstrap.md`.
 The delegation must specify `draft`, `freeze`, or `commit` mode and include the
 coordinator's recorded questionnaire answers.

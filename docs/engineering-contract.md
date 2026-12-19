@@ -17,6 +17,12 @@ entry each, in `docs/contract-exceptions.md` (rule 87).
 
 ## 0. Governing principles
 
+**Human authority.** Project rules place no restrictions or approval steps
+on John acting directly. For agent work John may override any combination
+of project rules through [explicit confirmation](agent-workflow.md#project-overrides).
+This applies across the project, including this contract and architecture.
+Higher-priority instructions and effective runtime controls remain binding.
+
 ### 1. No partial truth
 
 A failed command changes nothing. A saved campaign preserves everything. A
@@ -52,6 +58,7 @@ does not exempt code from preserving invariants.
 
 **Reviewer checks**
 
+- Does each departure have confirmation for that action and scope?
 - Can any error leave money without an asset, stock without a job, a removed
   listing without a result, an advanced ID without an entity, or a chosen
   event without its effects?
@@ -862,32 +869,46 @@ fixtures cannot prove locality.
 
 ### 72. The gate is complete
 
-The project has two gates.
+Run the **commit gate** on every commit with `python3 docs/scoped-gate.py`.
+Use the actual diff from the merge base with local `main`, including committed,
+staged, unstaged and untracked paths. Neither `--dry-run` nor `--changed`
+supplies commit evidence. Always run `zig fmt --check build.zig src` and
+`./docs/verify-contract.sh`. Explain and run the union of applicable checks.
 
-The **commit gate** runs on every commit: `python3 docs/scoped-gate.py`.
-It derives its scope from the paths that differ between the working tree and
-its merge base with local `main`, tracked and untracked. It always runs
-`zig fmt --check build.zig src` and `./docs/verify-contract.sh`. When a path
-under `src/` or `data/`, `build.zig` or `build.zig.zon` changes, it builds and
-installs the client (running the `data: ` tests) and runs the tests of each
-changed file and of every file that imports its path directly; `src/root.zig`
-and `src/main.zig` are barrels, never counted as importers, and a changed
-barrel runs only its own tests. A change it cannot map runs no named test;
-the full gate runs them. Changes under `src/tui`, `src/sim/cli.zig`,
-`src/sim/queries.zig` or `src/main.zig`, or a change it cannot map, run both
-smoke scripts. It runs every selected test whatever its cost. Its target is
-90 seconds of wall time on the project's development host; it prints the
-measured time and notes a run over the target, which never fails the gate or
-skips a test; the scope is never overridden for gate evidence.
+- Run the selector's self-test once for changes to the selector. Parse changed
+  agent TOML and verify settings against the approved change. Check for Zig
+  readers before excluding documents. Unconsumed documents, agent settings
+  and the selector alone require no Zig build, Zig tests or smokes.
+- Build and install the client with the data tests for source, data, build,
+  embedded input, test-read or smoke changes. Run changed sources' tests and
+  those of direct importers. Barrels `src/root.zig` and `src/main.zig` run
+  only their own tests when changed and never count as importers. Include
+  mapped data and logo consumers, embedders and document readers. Preserve
+  discovery, anonymous tests, filter checks and build summary count checks.
+- After installation run the TUI smoke for TUI-only paths, the REPL smoke for
+  REPL-only paths and each changed smoke script. Run both for `src/main.zig`,
+  `src/sim/queries.zig`, `src/sim/cli.zig` and `src/sim/commands.zig`.
+  Use private temporary stores and propagate failures.
+- Flag build-wide changes and deleted or unmapped game inputs for explicit
+  assessment. Keep both roots' discovery and anonymous tests and both smokes.
+  An empty selection proves nothing. Assess indirect effects and add the
+  checks needed to cover them and any plan or review requirements.
 
-The **full gate** runs on the exact commit a reviewer accepts, before
-integration (`docs/agent-workflow.md`), in CI, and for release validation:
+Run every selected test. Measured costs and the reported 90-second target
+are informational. Time over target never fails the gate or reduces scope.
+
+Print the diff-based **full gate** decision and reason. Require it locally
+on explicit request, for release validation or for concrete suite-wide risk
+that cannot be bounded, such as changing how all tests are built or discovered.
+Record the reviewed reason for running or omitting it. When triggered for
+delivery, run it on the exact accepted commit before integration
+([workflow step 7](agent-workflow.md#delivery)). CI always runs the full gate.
 
 ```sh
 zig fmt --check build.zig src
 zig build test --summary all
-python3 docs/tui_smoke.py zig-out/bin/game /tmp/x.db
-bash docs/repl_smoke.sh zig-out/bin/game /tmp/r.db
+python3 docs/tui_smoke.py zig-out/bin/game
+bash docs/repl_smoke.sh zig-out/bin/game
 ./docs/verify-contract.sh
 ```
 
@@ -917,6 +938,8 @@ built to catch lazily analyzed frontend code.
 - Which test fails if an allocation occurs one step later?
 - Does the locality fixture contain two unequal sites?
 - Does a new source file appear in the reachability check?
+- Does the selection cover the exact diff, including readers and indirect
+  effects? What supports the full-gate decision and any additional checks?
 - Do the smokes exercise every new textual verb and its refusal path?
 
 ---
@@ -1124,8 +1147,8 @@ A change lands on `main` before the next starts. Branches are sequential,
 never stacked. A branch is complete only when its exact reviewed commit is
 fast-forwarded into local `main` and the local branch is deleted.
 
-- The commit gate runs on every commit, and the full gate on the exact
-  accepted commit (rule 72).
+- The commit gate runs on every commit, and the full gate runs on the exact
+  accepted commit when [rule 72](#72-the-gate-is-complete) requires it.
 - A fresh read-only reviewer checks the committed diff against the approved
   plan and this contract before integration.
 - Local integration uses `git merge --ff-only`; it never creates a merge
@@ -1146,6 +1169,10 @@ ownership, unless the move is required to make the behavior fix safe. A
 schema change and its migration (rule 51) are one deliverable.
 
 ### 87. Exceptions are explicit debt
+
+A [confirmed one-off override](agent-workflow.md#project-overrides) changes
+no standing rule. Record it with delivery evidence. Any ongoing debt still
+requires an exception under this rule.
 
 Every open exception is an entry in `docs/contract-exceptions.md`, and
 closing its deliverable deletes the entry. An exception to this contract
@@ -1195,9 +1222,10 @@ Every branch answers before integration:
     reproduces the reported failure, with fail-before/pass-after evidence?
 14. Which applicable existing or new refusal and failure-injection coverage
     under rule 69 proves complete state equality after failure?
-15. Is the commit gate green on every commit, and are the full gate on the
-    accepted commit, both smokes when required, the clean package build and
-    relevant target builds green?
+15. What ran and why on each commit, including additional checks and smokes?
+    Why was the full gate run or omitted on the accepted commit? Report actual
+    results, including applicable package and target builds, confirmed
+    overrides, omissions, failures, unresolved findings and accepted risks.
 16. For each changed function over approximately 100 lines, does it remain
     cohesive and legible, or does the branch decompose it by responsibility?
 
@@ -1213,5 +1241,6 @@ git log --oneline main..HEAD
 - Does this change combine unrelated audit deliverables?
 - Does a claimed exception satisfy rule 87?
 - Is the reviewed commit exactly the commit that passed the commit gate, and
-  is the full gate green on it before integration?
+  do the reviewed reasons and results cover every required check before
+  integration? Are any overrides documented within their confirmed scope?
 - Can local `main` reach the reviewed commit by fast-forward only?

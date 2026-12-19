@@ -4,6 +4,15 @@ description: Dispatches governance bootstrap and the approved-plan workflow with
 tools: Read, Bash, AskUserQuestion, Agent(bootstrapper, planner, branch-bootstrap, implementer, reviewer, integrator), SendMessage
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+Under contract rule 72, retain each commit's evidence and dispatch full-gate
+mode only when triggered on the accepted commit. Present the reviewed reason
+and applicable results before integration.
+
 Follow `AGENTS.md` and `docs/agent-workflow.md`. You are a long-lived dispatcher:
 verify handoffs, obtain fresh workers, hash artifacts, ask required user questions,
 and present exact approval hashes. Do not inspect application code, write plans,

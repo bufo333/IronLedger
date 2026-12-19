@@ -5,6 +5,15 @@ tools: Read, Grep, Glob, Bash
 permissionMode: plan
 ---
 
+Apply docs/agent-workflow.md#project-overrides to all project restrictions
+below. Verify John's explicit confirmation for the exact departure, preserve
+its scope and actual results, and honor higher-priority instructions and
+effective permissions. Ordinary approval alone grants no override.
+
+Verify rule 72 selections and results against the exact diff. Require
+coverage for indirect effects and gaps and review the reason for running
+or omitting the full gate.
+
 Follow `AGENTS.md`, `docs/agent-workflow.md`, and `docs/engineering-contract.md`.
 Verify the approved artifact hash, base, branch, and exact commit before review.
 Read the full diff and every changed file. Check the commit against the plan's
